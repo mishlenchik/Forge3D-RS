@@ -48,7 +48,10 @@ impl Studio {
     }
     #[cfg(feature = "gpu")]
     pub fn hardware(selector: Option<(u32, &str)>) -> forge_core::Result<Self> {
-        let kernel = crate::gpu::Kernel::hardware(selector).ok_or_else(|| {
+        let kernel = match selector {
+            Some((0x10de, "RTX 4060")) => crate::gpu::Kernel::rtx_vulkan(),
+            _ => crate::gpu::Kernel::hardware(selector),
+        }.ok_or_else(|| {
             forge_core::ForgeError(match selector {
                 Some((vendor, name)) => format!("no physical discrete GPU matching {vendor:#06x} / {name} with DX12 or Vulkan compute"),
                 None => "no physical integrated or discrete wgpu compute adapter on a primary backend".into(),
@@ -221,6 +224,20 @@ fn skin(f: [f32; 4], b: [f32; 4], background: Vec3) -> Vec3 {
 }
 
 pub(crate) fn shade(s: &Packet) -> u32 {
+    if s[5][2] == 8. {
+        // Geometry visibility and light integrals are shared between Rust
+        // and WGSL; combine PBR lobes once in linear HDR.
+        let base = rgb(s[3]);
+        let metal = s[1][3];
+        let fres = Vec3::splat(0.04).lerp(base, metal);
+        let edge = (1. - s[2][3]).powi(5);
+        let f = fres + (Vec3::ONE - fres) * edge;
+        let transmitted = s[3][3];
+        let lit = (Vec3::ONE - f) * base * rgb(s[0]) * (1. - metal) * (1. - transmitted)
+            + f * rgb(s[1])
+            + rgb(s[2]) * transmitted * base.powf(0.5);
+        return encode(agx((lit * s[5][0] + rgb(s[4])) * s[5][1]));
+    }
     if s[5][2] == 3. {
         return encode(skin(s[0], s[1], rgb(s[3])));
     }

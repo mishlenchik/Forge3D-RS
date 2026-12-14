@@ -1,4 +1,4 @@
-# Forge3D-RS · v0.7.0
+# Forge3D-RS · v0.8.0
 
 [English](README.md) · [Инструкция для агента](.agents/skills/forge3d-rs/SKILL.md) · [CLI](crates/forge-cli/USAGE.md) · [Архитектура](PLAN.md)
 
@@ -21,6 +21,25 @@ forge3d render lamp.glb lamp.png 1280 960
 ```
 
 Команда `forge3d preview --live lamp.glb` открывает интерактивное окно. Не закрывайте stdin. Для фонового теста IPC без окна запустите `forge3d preview --live-bench lamp.glb`.
+
+## Winter City и декларативные сцены
+
+В корне репозитория выполните `forge3d validate examples/winter_city_v08.yaml`, затем `forge3d render examples/winter_city_v08.yaml city.png 1600 1000 --beauty --camera street`. Без `--beauty` получится диагностический лист из четырёх панелей. Внутренние тестовые сцены перенесены в `forge3d bench --help`.
+
+Для короткого примера откройте пустую папку с доступным через PATH бинарником. В [рецепте YAML](crates/forge-agent/src/mcp/example.yaml) есть поворот XYZ в градусах, фаски, небо, три вида света, именованная камера, процедурный снег и рисунок на стене. Последняя команда повторяет тот же сценарий через MCP: две картинки и GLB попадут в отдельную папку.
+
+```sh
+forge3d schema > recipe.schema.json
+forge3d schema --format yaml-example > dusk.yaml
+forge3d validate dusk.yaml
+forge3d render dusk.yaml dusk.png 960 640 --beauty --camera street
+forge3d render dusk.yaml sheet.png 1280 960 --diagnostic
+forge3d export dusk.yaml dusk.glb
+mkdir dusk-session
+forge3d schema --format mcp-example | forge3d mcp dusk-session Dusk
+```
+
+Схема описывает последовательность команд, а не готовый меш. В MCP значение `op` становится именем инструмента, остальные поля передаются как аргументы. [Примеры YAML и MCP](.agents/skills/forge3d-rs/SKILL.md). Ссылки на детали, связи шейдеров и пути к файлам проверяются при выполнении. Глубокие пересечения остаются в `overlap_warnings`, а касания менее 5 мм попадают в `surface_contacts`. Стыки родителя и дочерней детали, а также явно прикреплённый декор не дают ложных предупреждений.
 
 ## От импорта GLB до анимации
 

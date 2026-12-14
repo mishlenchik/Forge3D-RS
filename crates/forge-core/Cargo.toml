@@ -8,3 +8,8 @@ description = "Shared scene, rigging, paint and simulation contracts for Forge3D
 [dependencies]
 serde.workspace = true
 glam.workspace = true
+png.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+serde_yaml.workspace = true

@@ -121,6 +121,7 @@ fn negative_scale_pivot_inverted_normal_and_winding_recovery_keep_indices() {
             },
             ..Default::default()
         }],
+        ..Default::default()
     };
     let report = analyze_imported_mesh(&scene, None).unwrap();
     assert_eq!(report.facts.connected_shells, 1);
@@ -232,6 +233,7 @@ fn full_deformed_skin_lands_on_floor_after_stepped_bezier_evaluation() {
                 mesh,
                 ..Default::default()
             }],
+            ..Default::default()
         },
         skeleton,
         skins: std::collections::BTreeMap::from([("body".into(), weights)]),

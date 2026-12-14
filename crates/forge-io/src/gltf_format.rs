@@ -61,6 +61,7 @@ fn unpack_transform(t: gltf::scene::Transform) -> Result<Transform> {
     }
     rotation = rotation.normalize();
     let result = Transform {
+        rotation_deg: None,
         translation: Vec3::from(p),
         rotation,
         scale: Vec3::from(s),
@@ -312,7 +313,11 @@ pub(crate) fn read_scene_with(
     if parts.is_empty() && parsed.nodes().count() > 0 && parsed.scenes().next().is_none() {
         return Err(error("glTF node graph has no roots"));
     }
-    Ok(Scene { name, parts })
+    Ok(Scene {
+        name,
+        parts,
+        ..Default::default()
+    })
 }
 
 #[derive(Default)]
@@ -616,6 +621,8 @@ fn encode_scene_document(
     authored: Option<Authoring>,
     rig: Option<&RigDocument>,
 ) -> Result<AssetBytes> {
+    scene.validate_declarative()?;
+    let mut maps = crate::declarative::Maps::default();
     let mut b = Binary::default();
     let mut nodes = Vec::new();
     let mut meshes = Vec::new();
@@ -648,7 +655,7 @@ fn encode_scene_document(
     };
     let mut detached_meshes = Vec::new();
     for (i, p) in scene.parts.iter().enumerate() {
-        let t = p.transform;
+        let t = p.transform.resolved();
         let name = if p.label.is_empty() { &p.id } else { &p.label };
         let mut node = json!({"name":name, "extras":{"forge_id":p.id}, "translation":t.translation.to_array(),
             "rotation":t.rotation.normalize().to_array(), "scale":t.scale.to_array()});
@@ -659,13 +666,32 @@ fn encode_scene_document(
             let mat_index = materials.len();
             materials.push(item_material(&p.material, &mut used));
             let mesh_index = meshes.len();
+            let mapped = maps.bake(&mut b, scene, p, &mut materials[mat_index])?;
             if let Some(weights) = weights_for(&p.id) {
                 // glTF applies joint transforms to geometry in scene-bind space. Mesh
                 // nodes are identity roots; original transforms remain as anchors only
                 // where descendants still need them.
                 let world = scene.world_matrix(&p.id)?;
-                let baked = crate::rig::bake_bind_mesh(&p.mesh, world, &p.id)?;
-                meshes.push(b.mesh(&baked, mat_index, name, Some(weights))?);
+                let baked =
+                    crate::rig::bake_bind_mesh(mapped.as_ref().unwrap_or(&p.mesh), world, &p.id)?;
+                if mapped.is_some() {
+                    let expanded: Vec<_> = p
+                        .mesh
+                        .triangles()
+                        .flatten()
+                        .map(|i| weights[i as usize])
+                        .collect();
+                    meshes.push(b.mesh_attributes(
+                        &baked,
+                        mat_index,
+                        name,
+                        Some(&expanded),
+                        None,
+                        false,
+                    )?);
+                } else {
+                    meshes.push(b.mesh(&baked, mat_index, name, Some(weights))?);
+                }
                 let mut skin_node = json!({
                     "name":name, "mesh":mesh_index,"skin":0,"extras":{"forge_id":p.id}
                 });
@@ -684,7 +710,11 @@ fn encode_scene_document(
                     detached_meshes.push(skin_node);
                 }
             } else {
-                meshes.push(b.mesh(&p.mesh, mat_index, name, None)?);
+                if let Some(mesh) = mapped {
+                    meshes.push(b.mesh_attributes(&mesh, mat_index, name, None, None, false)?);
+                } else {
+                    meshes.push(b.mesh(&p.mesh, mat_index, name, None)?);
+                }
                 node["mesh"] = json!(mesh_index);
             }
         }
@@ -708,6 +738,11 @@ fn encode_scene_document(
     }
     if let Some(rig) = rig {
         crate::rig::write_skeleton(rig, &mut b, &mut nodes, &mut roots, &mut doc)?;
+    }
+    maps.finish(&mut doc);
+    if !scene.lights.is_empty() {
+        used.insert("KHR_lights_punctual");
+        crate::declarative::lights(scene, &mut nodes, &mut roots, &mut doc);
     }
     if !roots.is_empty() {
         doc["scenes"][0]["nodes"] = json!(roots);

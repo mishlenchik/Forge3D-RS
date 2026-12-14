@@ -166,6 +166,7 @@ pub(crate) fn apply(scene: &mut Scene, id: &str, p: Placement) -> Result<()> {
             let t = checked_transform(Transform {
                 translation,
                 rotation,
+                rotation_deg: None,
                 scale,
             })?;
             let reconstructed = t.matrix().to_cols_array();

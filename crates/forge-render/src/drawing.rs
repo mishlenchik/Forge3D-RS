@@ -202,24 +202,61 @@ impl Canvas {
     }
 
     fn callouts(&mut self, frame: &Frame, model: &Model, origin: Vec2, span: Vec2, u: f32) {
-        let x = origin.x + (span.x * 0.76).max(frame.high.x + u * 1.08);
-        for (index, point) in leader_rows(&frame.anchors, u) {
+        // Normalise and deduplicate before spacing the leader rows.
+        let mut seen = std::collections::HashSet::new();
+        let candidates: Vec<_> = frame
+            .anchors
+            .iter()
+            .copied()
+            .filter(|(i, p)| {
+                p.y > span.y * 0.13
+                    && p.y < span.y * 0.90
+                    && p.x < span.x * 0.73
+                    && seen.insert(
+                        model.parts[*i]
+                            .label
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .to_lowercase(),
+                    )
+            })
+            .collect();
+        let x = origin.x + span.x * 0.748;
+        let available = span.x * 0.232;
+        for (index, point) in leader_rows(&candidates, u * 1.31) {
             let tail = Vec2::new(x - 0.39 * u, origin.y + point.y);
             let anchor = origin + point;
-            let text = self.fit(
-                model.parts[index].label,
-                u * 1.03,
-                origin.x + span.x * 0.982 - x,
-            );
-            self.line(anchor, tail, (u * 0.05).max(0.74), GREY);
-            self.dot(anchor, (u * 0.25).max(2.0), BLACK);
+            let text = model.parts[index].label.trim();
+            let font = (available / self.measure(text, 1.).max(0.01)).min(u * 1.03);
+            let mut lines = vec![text];
+            let mut size = font;
+            if font < u * 0.88 {
+                let split = text
+                    .match_indices(char::is_whitespace)
+                    .map(|(i, _)| i)
+                    .min_by_key(|i| i.abs_diff(text.len() / 2));
+                if let Some(idx) = split {
+                    lines = vec![text[..idx].trim_end(), text[idx..].trim_start()];
+                    let longest = lines
+                        .iter()
+                        .map(|s| self.measure(s, 1.))
+                        .fold(0.01, f32::max);
+                    size = (available / longest).min(u * 0.97);
+                }
+            }
+            if size < u * 0.65 {
+                continue;
+            }
+            self.line(anchor, tail, (u * 0.065).max(0.86), GREY);
+            self.dot(anchor, (u * 0.25).max(2.), BLACK);
             self.dot(anchor, (u * 0.162).max(1.3), ACCENT);
-            self.label(
-                Vec2::new(x, origin.y + point.y + u * 0.33),
-                &text,
-                u * 1.03,
-                WHITE,
-            );
+            let first = tail.y + size * (0.33 - 0.52 * (lines.len() - 1) as f32);
+            for (row, line) in lines.iter().enumerate() {
+                let pos = Vec2::new(x, first + size * row as f32 * 1.04);
+                self.label(pos + Vec2::splat(0.9), line, size, BLACK);
+                self.label(pos, line, size, WHITE);
+            }
         }
     }
 
@@ -389,7 +426,11 @@ pub fn sheet(
     ] {
         let fw = if x == 0 { w } else { width - x };
         let fh = if y == top { h } else { height - y };
-        let frame = raster::frame(model, view, fw, fh, studio, overlays.is_some());
+        let frame = if view == View::Hero && raster::scene::authored(model.scene) {
+            raster::scene::draw(model, fw, fh, studio, None, overlays.is_some())?
+        } else {
+            raster::frame(model, view, fw, fh, studio, overlays.is_some())
+        };
         for (j, row) in frame.rgb.chunks_exact(fw * 3).enumerate() {
             let p = ((j + y) * width + x) * 3;
             canvas.pixels[p..p + row.len()].copy_from_slice(row);

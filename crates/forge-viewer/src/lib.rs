@@ -477,6 +477,14 @@ impl Studio {
             Ok((World::from_scene(&scene)?, scene, doc))
         }) {
             Ok((world, scene, doc)) => {
+                // Some watchers deliver both rename-to and a second matching
+                // rename event on consecutive frames. Reload even when the file
+                // stamp matches (coarse timestamps), but keep the refinement
+                // frame when the decoded document is already on screen.
+                if !self.error && self.document == doc && self.scene == scene {
+                    self.stamp = next;
+                    return;
+                }
                 let selected = self
                     .selected
                     .and_then(|i| self.scene.parts.get(i))
@@ -911,6 +919,7 @@ mod tests {
                 },
                 ..Part::default()
             }],
+            ..Default::default()
         };
         let path =
             std::env::temp_dir().join(format!("forge-viewer-reload-{}.json", std::process::id()));
@@ -963,6 +972,7 @@ mod tests {
                 mesh: reference.clone(),
                 ..Part::default()
             }],
+            ..Default::default()
         };
         let state = forge_core::SculptState {
             reference,

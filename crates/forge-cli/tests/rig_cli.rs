@@ -175,7 +175,7 @@ fn native_smoke_rejects_invalid_or_existing_destinations_before_gpu() {
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_forge3d"))
             .current_dir(&dir.0)
-            .args(["gpu-smoke", path])
+            .args(["bench", "gpu-smoke", path])
             .output()
             .unwrap();
         assert!(!out.status.success());
@@ -196,14 +196,15 @@ fn surface_study_export_and_writes_fail_closed_before_baking() {
     fs::write(dir.0.join("occupied/previous"), b"keep").unwrap();
     for args in [
         &[
+            "bench",
             "surface-study",
             "absent",
             "2048",
             "--export-approved",
             "missing.png",
         ][..],
-        &["surface-study", "occupied", "2048", "--bake-only"][..],
-        &["surface-study", "invalid", "4097"][..],
+        &["bench", "surface-study", "occupied", "2048", "--bake-only"][..],
+        &["bench", "surface-study", "invalid", "4097"][..],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_forge3d"))
             .current_dir(&dir.0)
@@ -225,7 +226,7 @@ fn textured_rtx_smoke_rejects_invalid_glb_before_creating_frame() {
     fs::write(dir.0.join("fake.glb"), b"this is not a binary glTF").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_forge3d"))
         .current_dir(&dir.0)
-        .args(["gpu-smoke", "frame.png", "--input", "fake.glb"])
+        .args(["bench", "gpu-smoke", "frame.png", "--input", "fake.glb"])
         .output()
         .unwrap();
     assert!(!out.status.success());
@@ -233,4 +234,102 @@ fn textured_rtx_smoke_rejects_invalid_glb_before_creating_frame() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("not a binary glTF"));
     assert!(!dir.0.join("frame.png").exists());
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+}
+
+#[test]
+fn authoring_help_schema_and_executable_example() {
+    let dir = Temp::new();
+    let help = String::from_utf8(run(&dir, &["--help"]).stdout).unwrap();
+    let bench = String::from_utf8(run(&dir, &["bench", "--help"]).stdout).unwrap();
+    for hidden in [
+        "stage6-checkpoint",
+        "stage7-rtx",
+        "demo-owl",
+        "helio-v2",
+        "helio-pbr",
+    ] {
+        assert!(!help.contains(hidden));
+        assert!(bench.contains(hidden));
+    }
+    let schema: Value = serde_json::from_slice(&run(&dir, &["schema"]).stdout).unwrap();
+    assert_eq!(
+        schema["properties"]["commands"]["items"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .len(),
+        24
+    );
+    fs::write(
+        dir.0.join("dusk.yaml"),
+        run(&dir, &["schema", "--format", "yaml-example"]).stdout,
+    )
+    .unwrap();
+    let summary: Value =
+        serde_json::from_slice(&run(&dir, &["validate", "dusk.yaml"]).stdout).unwrap();
+    assert_eq!(summary["overlap_warnings"], json!([]));
+    assert!(summary["surface_contacts"].is_array());
+    assert_eq!(summary["watertight"], true);
+    for flags in [
+        vec!["--camera", "missing"],
+        vec!["--beauty", "--diagnostic"],
+        vec!["--camera"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_forge3d"))
+            .current_dir(&dir.0)
+            .args(["render", "dusk.yaml", "bad.png"])
+            .args(&flags)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(!dir.0.join("bad.png").exists());
+    }
+}
+
+#[test]
+fn mcp_recipe_example_produces_real_beauty_diagnostics_and_export() {
+    use std::{io::Write, process::Stdio};
+    let dir = Temp::new();
+    let requests = run(&dir, &["schema", "--format", "mcp-example"]).stdout;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_forge3d"))
+        .current_dir(&dir.0)
+        .env("FORGE_RENDER_BACKEND", "cpu")
+        .args(["mcp", ".", "Dusk"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Drain responses while writing to avoid Windows pipe capacity deadlock.
+    let mut input = child.stdin.take().unwrap();
+    let sender = std::thread::spawn(move || input.write_all(&requests));
+    let out = child.wait_with_output().unwrap();
+    sender.join().unwrap().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut replies = 0;
+    for packet in serde_json::Deserializer::from_slice(&out.stdout).into_iter::<Value>() {
+        let packet = packet.unwrap();
+        assert!(
+            packet.get("error").is_none() && packet["result"]["isError"] != true,
+            "{packet}"
+        );
+        if packet.get("id").is_some() {
+            replies += 1;
+        }
+    }
+    assert_eq!(
+        replies,
+        forge_agent::mcp::example_requests().unwrap().len() - 1
+    );
+    for name in ["dusk-beauty.png", "dusk-diagnostic.png"] {
+        assert!(fs::read(dir.0.join(name))
+            .unwrap()
+            .starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+    assert!(fs::read(dir.0.join("dusk.glb"))
+        .unwrap()
+        .starts_with(b"glTF"));
 }

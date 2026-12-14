@@ -168,6 +168,34 @@ impl Tree {
             branch,
         }
     }
+    /// Maximum scalar projection of the actual vertices, using the BVH
+    /// to skip subtrees that cannot improve the current support point.
+    fn support(&self, faces: &[Triangle], axis: DVec3, best: f64) -> f64 {
+        let upper = axis.dot(DVec3::select(
+            axis.cmpge(DVec3::ZERO),
+            self.bounds.hi,
+            self.bounds.lo,
+        ));
+        if upper <= best {
+            return best;
+        }
+        match &self.branch {
+            Some(children) => {
+                let [a, b] = children.as_ref();
+                let center_delta = (b.bounds.lo + b.bounds.hi) - (a.bounds.lo + a.bounds.hi);
+                let (first, second) = if center_delta.dot(axis) > 0. {
+                    (b, a)
+                } else {
+                    (a, b)
+                };
+                second.support(faces, axis, first.support(faces, axis, best))
+            }
+            None => faces[self.start..self.end]
+                .iter()
+                .fold(best, |m, f| m.max(f.range(axis).1)),
+        }
+    }
+
     fn compare(&self, rhs: &Self, a: &[Triangle], b: &[Triangle], t: f64, solid: bool) -> Contact {
         if !self.bounds.near(rhs.bounds, t) {
             return Contact::Separate;
@@ -296,6 +324,34 @@ impl Body {
         }
         omega.abs() > std::f64::consts::TAU
     }
+    /// A separating translation shorter than 5 mm certifies shallow contact.
+    /// Test the fitted OBB first. For sloping walls, chamfers and rounded
+    /// surfaces, use actual mesh support intervals as well. This is conservative
+    /// for non-convex interlocks: uncertain contacts stay warnings.
+    fn shallow(&self, b: &Self, obb_penetration: f32) -> bool {
+        // Reserve a fraction of a micron for f32 metre-to-vertex roundoff.
+        const LIMIT: f64 = 0.005 - 1e-7;
+        if (obb_penetration as f64) < LIMIT {
+            return true;
+        }
+        let support = |body: &Self, n: DVec3| body.tree.support(&body.faces, n, f64::NEG_INFINITY);
+        let separates = |n: DVec3| support(self, n) + support(b, -n) < LIMIT;
+        let aabb = self.tree.bounds;
+        let bb = b.tree.bounds;
+        let dir = (bb.hi + bb.lo) - (aabb.hi + aabb.lo);
+        if dir.try_normalize().is_some_and(separates) {
+            return true;
+        }
+        self.faces
+            .iter()
+            .filter(|f| f.bounds.near(bb, 0.))
+            .any(|f| separates(f.n))
+            || b.faces
+                .iter()
+                .filter(|f| f.bounds.near(aabb, 0.))
+                .any(|f| separates(-f.n))
+    }
+
     fn relation(&self, b: &Self, t: f64) -> Contact {
         let r = self.tree.compare(
             &b.tree,
@@ -325,6 +381,22 @@ pub fn diagnostics_excluding(
     tolerance: f32,
     intentional: &[[String; 2]],
 ) -> Result<Diagnostics> {
+    diagnose(scene, tolerance, intentional, false)
+}
+
+/// Human-facing recipe validation. Unlike strict [diagnostics], intentional
+/// geometry is still tested for connectivity but is not an overlap warning.
+/// Use strict diagnostics for physical constraints, rig audits and rollback.
+pub fn validation_diagnostics(scene: &Scene, tolerance: f32) -> Result<Diagnostics> {
+    diagnose(scene, tolerance, &[], true)
+}
+
+fn diagnose(
+    scene: &Scene,
+    tolerance: f32,
+    intentional: &[[String; 2]],
+    validation: bool,
+) -> Result<Diagnostics> {
     let mut bodies = BTreeMap::new();
     let mut result = Diagnostics {
         triangles: scene.triangle_count(),
@@ -338,23 +410,40 @@ pub fn diagnostics_excluding(
         result.non_manifold_edges += body.bad;
         result.quads += p.mesh.faces.iter().filter(|f| f.len() == 4).count();
         check(
-            bodies.insert(p.id.as_str(), body).is_none(),
+            bodies.insert(p.id.as_str(), (p, body)).is_none(),
             "duplicate part id",
         )?;
     }
-    result.report = spatial::report_with(scene, tolerance, |a, b, _| {
-        let left = &bodies[a];
-        let right = &bodies[b];
-        match left.relation(right, tolerance as f64) {
-            Contact::Separate => None,
-            Contact::Touch => Some(false),
-            Contact::Penetration => Some(
-                !intentional
+    let mut contacts = Vec::new();
+    result.report = spatial::report_with(scene, tolerance, |a, b, depth| {
+        let (pa, left) = &bodies[a];
+        let (pb, right) = &bodies[b];
+        let contact = left.relation(right, tolerance as f64);
+        if contact == Contact::Separate {
+            return None;
+        }
+        if validation {
+            if pa.parent.as_deref() == Some(b)
+                || pb.parent.as_deref() == Some(a)
+                || pa.is_surface_attached()
+                || pb.is_surface_attached()
+            {
+                return Some(false);
+            }
+            if contact == Contact::Touch || left.shallow(right, depth) {
+                contacts.push([a.min(b).to_owned(), a.max(b).to_owned()]);
+                return Some(false);
+            }
+        }
+        Some(
+            contact == Contact::Penetration
+                && !intentional
                     .iter()
                     .any(|[x, y]| (x == a && y == b) || (x == b && y == a)),
-            ),
-        }
+        )
     })?;
+    contacts.sort();
+    result.report.surface_contacts = contacts;
     result.floating_parts = result.report.floating.len();
     result.intersections = result.report.clipping.len();
     Ok(result)

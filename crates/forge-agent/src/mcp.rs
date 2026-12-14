@@ -11,6 +11,9 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+mod recipe;
+pub use recipe::{example_requests, recipe_schema, YAML_EXAMPLE};
+
 const MAX_LINE: usize = 4 * 1024 * 1024;
 const VERSION: &str = "2025-11-25";
 
@@ -79,7 +82,7 @@ fn tagged(tag: &str, keys: &[(&str, Value)], required: &[&str]) -> Value {
     schema(Value::Object(obj), &names)
 }
 fn primitive_schema() -> Value {
-    one_of(vec![
+    let mut variants = vec![
         tagged("box", &[("size", vecn(3))], &["size"]),
         tagged(
             "uv_sphere",
@@ -156,7 +159,16 @@ fn primitive_schema() -> Value {
             )],
             &["profiles"],
         ),
-    ])
+    ];
+    for (canonical, alias) in [("lathe", "revolve"), ("lathe_open", "open_lathe")] {
+        if let Some(shape) = variants
+            .iter_mut()
+            .find(|v| v["properties"]["type"]["const"] == canonical)
+        {
+            shape["properties"]["type"] = enum_of(&[canonical, alias]);
+        }
+    }
+    one_of(variants)
 }
 fn modifier_schema() -> Value {
     let faces = json!({"type":"array","items":integer()});
@@ -223,7 +235,7 @@ fn modifier_schema() -> Value {
                 ("plane", number()),
                 ("weld", number()),
             ],
-            &[],
+            &["axis"],
         ),
         tagged(
             "array",
@@ -486,6 +498,12 @@ pub const CORE_TOOLS: &[&str] = &[
     "attach_part",
     "boolean_op",
     "set_material",
+    "set_environment",
+    "add_light",
+    "set_camera",
+    "apply_decal",
+    "assign_shader_graph",
+    "offset_face_uv",
     "checkpoint",
     "rollback",
     "export_model",
@@ -525,6 +543,9 @@ pub(crate) fn visible_tool(profile: McpToolsetProfile, name: &str) -> bool {
         Paint => matches!(
             name,
             "uv_unwrap"
+                | "apply_decal"
+                | "assign_shader_graph"
+                | "offset_face_uv"
                 | "bake_pbr_maps"
                 | "import_asset"
                 | "analyze_imported_mesh"
@@ -550,6 +571,11 @@ pub(crate) fn visible_tool(profile: McpToolsetProfile, name: &str) -> bool {
         RenderQa => matches!(
             name,
             "render_preview"
+                | "set_environment"
+                | "add_light"
+                | "set_camera"
+                | "apply_decal"
+                | "assign_shader_graph"
                 | "render_closeup"
                 | "render_painted_preview"
                 | "render_animation_strip"
@@ -572,17 +598,46 @@ fn schemas(profile: McpToolsetProfile) -> Value {
             }
         };
     }
-    let material = json!({"oneOf":[enum_of(&["anodized_metal","matte_clay","brushed_steel","frosted_glass","satin_ceramic","emissive_accent","anodized_aluminum","matte_powdercoat","warm_brass","frosted_acrylic","emissive_led"]),schema(json!({"name":string(),"base_color":vecn(4),"metallic":number(),"roughness":number(),"emissive":vecn(3),"transmission":number()}), &[])]});
-    let transform = schema(
-        json!({"translation":vecn(3),"rotation":vecn(4),"scale":vecn(3)}),
-        &[],
+    let material = recipe::material();
+    let transform = recipe::transform();
+    add!(
+        "set_environment",
+        "Replace sky, HDRI, exposure and fog.",
+        schema(
+            json!({"environment":recipe::environment()}),
+            &["environment"]
+        )
+    );
+    add!(
+        "add_light",
+        "Add a uniquely named point, directional or spot source.",
+        schema(json!({"light":recipe::light()}), &["light"])
+    );
+    add!(
+        "set_camera",
+        "Create or replace a named perspective camera.",
+        schema(json!({"camera":recipe::camera()}), &["camera"])
+    );
+    add!("apply_decal","Add a local face or UV mural to an existing part. PNG files must be under the session root.",schema(json!({"decal":recipe::decal()}),&["decal"]));
+    add!(
+        "assign_shader_graph",
+        "Bind or replace a typed shader graph on one material name or part ID.",
+        schema(json!({"binding":recipe::binding()}), &["binding"])
+    );
+    add!(
+        "offset_face_uv",
+        "Offset one face whose UV corners are not shared.",
+        schema(
+            json!({"id":string(),"face":integer(),"offset":vecn(2)}),
+            &["id", "face", "offset"]
+        )
     );
     let placement = placement_schema();
     add!(
         "create_part",
         "Create a real primitive, optionally parent it and place it relative to an existing part.",
         schema(
-            json!({"id":string(),"label":string(),"parent":string(),"primitive":primitive_schema(),"transform":transform.clone(),"material":material.clone(),"placement":placement.clone()}),
+            json!({"id":string(),"label":string(),"parent":string(),"contact_role":enum_of(&["structural","parent_child","surface_attached","decal"]),"surface_attached":{"type":"boolean"},"primitive":primitive_schema(),"transform":transform.clone(),"material":material.clone(),"placement":placement.clone()}),
             &["id", "primitive"]
         )
     );
@@ -636,7 +691,7 @@ fn schemas(profile: McpToolsetProfile) -> Value {
         "boolean_op",
         "Evaluate world-space CSG. Keep the right operand with remove_operand=false.",
         schema(
-            json!({"left":string(),"right":string(),"operation":enum_of(&["union","difference","intersect"]),"result_id":string(),"remove_operand":{"type":"boolean","default":true}}),
+            json!({"left":string(),"right":string(),"operation":enum_of(&["union","difference","intersect","intersection"]),"result_id":string(),"remove_operand":{"type":"boolean","default":true}}),
             &["left", "right", "operation"]
         )
     );
@@ -665,9 +720,9 @@ fn schemas(profile: McpToolsetProfile) -> Value {
     );
     add!(
         "render_preview",
-        "Render four-panel PNG; optional world overlays and last section contour.",
+        "Render a four-panel PNG or a clean beauty frame; overlays require the diagnostic view.",
         schema(
-            json!({"path":string(),"width":integer(),"height":integer(),"overlays":overlays_schema(),"use_last_section":{"type":"boolean"},"posed_rig":{"type":"boolean"}}),
+            json!({"path":string(),"beauty":{"type":"boolean"},"camera":string(),"width":integer(),"height":integer(),"overlays":overlays_schema(),"use_last_section":{"type":"boolean"},"posed_rig":{"type":"boolean"}}),
             &["path"]
         )
     );
@@ -830,6 +885,18 @@ fn skinning_arg(args: &Value) -> Result<Option<SkinningMode>> {
         })
         .transpose()
 }
+fn resolve_assets(command: &mut Value, root: &Path) -> Result<()> {
+    for (path, extensions) in [
+        ("/decal/image", &["png"][..]),
+        ("/environment/hdri_path", &["hdr", "exr", "png"][..]),
+    ] {
+        if let Some(value) = command.pointer_mut(path).filter(|v| v.is_string()) {
+            *value = crate::asset_path(root, value.as_str().unwrap(), extensions)?.into();
+        }
+    }
+    Ok(())
+}
+
 fn run_tool(name: &str, args: Value, session: &mut Session, root: &Path) -> Result<Value> {
     if session.live.is_some() && !crate::live::permitted(name) {
         return Err(err(
@@ -854,7 +921,15 @@ fn run_tool(name: &str, args: Value, session: &mut Session, root: &Path) -> Resu
             Ok(json!({"profile":request.profile, "previous":previous,
                 "list_changed":previous != request.profile, "next":"tools/list"}))
         }
-        "plan_scene_edit" => crate::transaction::execute(args, session),
+        "plan_scene_edit" => {
+            let mut args = args;
+            if let Some(batch) = args.get_mut("commands").and_then(Value::as_array_mut) {
+                for command in batch {
+                    resolve_assets(command, root)?;
+                }
+            }
+            crate::transaction::execute(args, session)
+        }
         "propose_next_action" => crate::studio::propose(args, session),
         "import_asset"
         | "analyze_imported_mesh"
@@ -876,21 +951,25 @@ fn run_tool(name: &str, args: Value, session: &mut Session, root: &Path) -> Resu
             {
                 return Err(err("provide exactly one of document, source, or skeleton"));
             }
-            let doc: RigDocument = if let Some(path) = args.get("source").and_then(Value::as_str) {
-                rig::read_json(&output_path(root, path, &["json"])?)?
-            } else if let Some(v) = args.get("document") {
-                serde_json::from_value(v.clone())
-                    .map_err(|e| err(format!("invalid rig document: {e}")))?
-            } else if let Some(v) = args.get("skeleton") {
-                RigDocument {
-                    scene: session.scene().clone(),
-                    skeleton: serde_json::from_value(v.clone())
-                        .map_err(|e| err(format!("invalid skeleton: {e}")))?,
-                    ..Default::default()
-                }
-            } else {
-                return Err(err("source must be a JSON filename"));
-            };
+            let mut doc: RigDocument =
+                if let Some(path) = args.get("source").and_then(Value::as_str) {
+                    rig::read_json(&output_path(root, path, &["json"])?)?
+                } else if let Some(v) = args.get("document") {
+                    serde_json::from_value(v.clone())
+                        .map_err(|e| err(format!("invalid rig document: {e}")))?
+                } else if let Some(v) = args.get("skeleton") {
+                    RigDocument {
+                        scene: session.scene().clone(),
+                        skeleton: serde_json::from_value(v.clone())
+                            .map_err(|e| err(format!("invalid skeleton: {e}")))?,
+                        ..Default::default()
+                    }
+                } else {
+                    return Err(err("source must be a JSON filename"));
+                };
+            if args.get("skeleton").is_none() {
+                crate::resolve_scene_assets(&mut doc.scene, root)?;
+            }
             let active = rig::ActiveRig::activate(doc)?;
             let result = json!({"bones":active.document.skeleton.bones.iter().map(|b| &b.name).collect::<Vec<_>>(),
                 "skinned_parts":active.document.skins.len(),"vertices":active.document.skins.values().map(Vec::len).sum::<usize>(),"pose":active.bone_pose});
@@ -957,7 +1036,7 @@ fn run_tool(name: &str, args: Value, session: &mut Session, root: &Path) -> Resu
                 .iter()
                 .map(|p| {
                     json!({
-                        "id":p.id,"label":p.label,"parent":p.parent,
+                        "id":p.id,"label":p.label,"parent":p.parent,"contact_role":p.contact_role,"surface_attached":p.surface_attached,"transform":p.transform,
                         "triangle_count":p.mesh.triangle_count(),"material":p.material.name,
                         "modifiers":session.modifiers(&p.id),
                         "world_sockets":session.sockets(&p.id).unwrap_or_default(),
@@ -966,9 +1045,18 @@ fn run_tool(name: &str, args: Value, session: &mut Session, root: &Path) -> Resu
                     })
                 })
                 .collect();
+            let mut metadata = forge_core::Scene {
+                environment: session.scene().environment.clone(),
+                decals: session.scene().decals.clone(),
+                ..Default::default()
+            };
+            crate::portable_assets(&mut metadata, &root.join("scene.json"))?;
             Ok(
                 json!({"name":session.scene().name,"parts":parts,"revision":session.revision(),
-                "joints":session.authoring.joints,"rig_active":session.active_rig.is_some()}),
+                "joints":session.authoring.joints,"rig_active":session.active_rig.is_some(),
+                "cameras":session.scene().cameras,"lights":session.scene().lights,
+                "environment":metadata.environment,"decals":metadata.decals,
+                "shader_bindings":session.scene().shader_bindings}),
             )
         }
         "render_preview" => {
@@ -1012,9 +1100,29 @@ fn run_tool(name: &str, args: Value, session: &mut Session, root: &Path) -> Resu
             } else {
                 session.scene()
             };
-            forge_render::render_diagnostic_sheet_with_overlays(target, &dest, &cfg, &overlays)?;
+            let beauty = match args.get("beauty") {
+                None => false,
+                Some(v) => v.as_bool().ok_or_else(|| err("beauty must be a boolean"))?,
+            };
+            let camera = args
+                .get("camera")
+                .map(|_| arg_string(&args, "camera"))
+                .transpose()?;
+            let has_overlay = args.get("overlays").is_some() || args["use_last_section"] == true;
+            if has_overlay && (beauty || camera.is_some()) {
+                return Err(err("overlays require the default diagnostic view"));
+            }
+            if beauty {
+                forge_render::render_beauty(target, &dest, &cfg, camera)?;
+            } else if has_overlay {
+                forge_render::render_diagnostic_sheet_with_overlays(
+                    target, &dest, &cfg, &overlays,
+                )?;
+            } else {
+                forge_render::render_diagnostic_camera(target, &dest, &cfg, camera)?;
+            }
             Ok(
-                json!({"path":path,"width":cfg.width,"height":cfg.height,"section_overlays":overlays.cross_sections.len()}),
+                json!({"path":path,"beauty":beauty,"camera":camera,"width":cfg.width,"height":cfg.height,"section_overlays":overlays.cross_sections.len()}),
             )
         }
         "export_model" => {
@@ -1033,14 +1141,23 @@ fn run_tool(name: &str, args: Value, session: &mut Session, root: &Path) -> Resu
                 {
                     forge_io::export_rig(&active.document, &dest)?;
                 } else {
+                    let mut doc = active.document.clone();
+                    crate::portable_assets(&mut doc.scene, &dest)?;
                     let mut out = std::io::BufWriter::new(std::fs::File::create(dest)?);
-                    serde_json::to_writer_pretty(&mut out, &active.document)
+                    serde_json::to_writer_pretty(&mut out, &doc)
                         .map_err(|e| err(format!("rig JSON export: {e}")))?;
                     out.flush()?;
                 }
             } else {
                 let dest = output_path(root, path, &["glb", "gltf", "json", "obj", "stl"])?;
-                forge_io::export_document(&session.document(), &dest)?;
+                let mut doc = session.document();
+                if dest
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                {
+                    crate::portable_assets(&mut doc.scene, &dest)?;
+                }
+                forge_io::export_document(&doc, &dest)?;
             }
             Ok(json!({"path":path,"rig":rig}))
         }
@@ -1095,6 +1212,12 @@ fn run_tool(name: &str, args: Value, session: &mut Session, root: &Path) -> Resu
             )
         }
         "create_part"
+        | "set_environment"
+        | "add_light"
+        | "set_camera"
+        | "apply_decal"
+        | "assign_shader_graph"
+        | "offset_face_uv"
         | "transform_part"
         | "apply_modifier"
         | "boolean_op"
@@ -1117,7 +1240,9 @@ fn run_tool(name: &str, args: Value, session: &mut Session, root: &Path) -> Resu
                 .cloned()
                 .ok_or_else(|| err("tool arguments must be an object"))?;
             obj.insert("op".into(), json!(name));
-            let command: Command = serde_json::from_value(Value::Object(obj))
+            let mut payload = Value::Object(obj);
+            resolve_assets(&mut payload, root)?;
+            let command: Command = serde_json::from_value(payload)
                 .map_err(|e| err(format!("invalid {name} arguments: {e}")))?;
             session.execute(command)?;
             Ok(json!({"operation":name}))
@@ -1429,9 +1554,25 @@ fn check_schema(s: &Value) -> Result<()> {
             return Err(err("empty oneOf"));
         }
         for variant in variants {
+            // XOR selectors on a single closed object can require a field
+            // without having to duplicate the full object schema.
+            if let (Some(fields), Some(required)) =
+                (s["properties"].as_object(), variant["required"].as_array())
+            {
+                if variant.as_object().is_some_and(|v| v.len() == 1)
+                    && !required.is_empty()
+                    && required
+                        .iter()
+                        .all(|k| k.as_str().is_some_and(|key| fields.contains_key(key)))
+                {
+                    continue;
+                }
+            }
             check_schema(variant)?;
         }
-        return Ok(());
+        if s.get("type").is_none() {
+            return Ok(());
+        }
     }
     if s.get("const").is_some() {
         return Ok(());

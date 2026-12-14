@@ -327,7 +327,11 @@ pub fn load(path: &Path, bytes: &[u8]) -> Result<Scene> {
         .enumerate()
         .map(|(i, g)| build_group(g, i, &points, &uvs, &normals, &materials))
         .collect::<Result<_>>()?;
-    Ok(Scene { name: label, parts })
+    Ok(Scene {
+        name: label,
+        parts,
+        ..Default::default()
+    })
 }
 
 fn clean(s: &str) -> String {

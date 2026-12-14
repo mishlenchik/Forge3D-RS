@@ -6,6 +6,7 @@ use crate::{
 };
 use forge_core::{Aabb, SculptRenderStyle, Vec2, Vec3};
 mod key;
+pub(crate) mod scene;
 pub(crate) mod skin;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,6 +36,7 @@ impl View {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Camera {
+    offset: Vec3,
     right: Vec3,
     up: Vec3,
     eye: Vec3,
@@ -44,6 +46,7 @@ pub(crate) struct Camera {
 }
 impl Camera {
     pub(crate) fn project(&self, p: Vec3) -> Vec3 {
+        let p = p - self.offset;
         let z = self.eye.dot(p);
         let d = self.scale / (1.0 - self.perspective * z);
         (self.center + Vec2::new(self.right.dot(p), -self.up.dot(p)) * d).extend(z)
@@ -61,6 +64,7 @@ impl Camera {
         let eye = eye.normalize();
         let right = Vec3::Y.cross(eye).normalize();
         let mut cam = Self {
+            offset: Vec3::ZERO,
             eye,
             right,
             up: eye.cross(right),
@@ -94,6 +98,7 @@ impl Camera {
         let right = Vec3::Y.cross(eye).normalize();
         let up = eye.cross(right);
         let mut cam = Self {
+            offset: Vec3::ZERO,
             right,
             up,
             eye,
@@ -122,6 +127,7 @@ impl Camera {
         let eye = view.direction();
         let right = Vec3::Y.cross(eye).normalize();
         let mut cam = Self {
+            offset: Vec3::ZERO,
             right,
             up: eye.cross(right),
             eye,
@@ -756,6 +762,7 @@ mod tests {
                     translation: Vec3::new(1.25, -3.0, 1.4),
                     rotation: Quat::from_rotation_y(0.53),
                     scale: Vec3::splat(ratio),
+                    rotation_deg: None,
                 },
                 ..Default::default()
             });
@@ -898,6 +905,7 @@ mod tests {
             let scene = Scene {
                 name: "thickness".into(),
                 parts,
+                ..Default::default()
             };
             let model = Model::new(&scene).unwrap();
             let (cam, _, _) = Camera::macro_camera(model.bounds, 32., 32.);

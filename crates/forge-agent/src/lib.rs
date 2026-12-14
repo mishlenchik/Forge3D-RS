@@ -59,8 +59,23 @@ impl MaterialInput {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    SetEnvironment {
+        environment: forge_core::SceneEnvironment,
+    },
+    AddLight {
+        light: forge_core::SceneLight,
+    },
+    SetCamera {
+        camera: forge_core::SceneCamera,
+    },
+    ApplyDecal {
+        decal: forge_core::SurfaceDecal,
+    },
+    AssignShaderGraph {
+        binding: forge_core::ShaderGraphBinding,
+    },
     /// Move a single split UV face; shared corners must be unwrapped first.
     OffsetFaceUv {
         id: String,
@@ -73,6 +88,10 @@ pub enum Command {
         label: Option<String>,
         #[serde(default)]
         parent: Option<String>,
+        #[serde(default)]
+        contact_role: forge_core::ContactRole,
+        #[serde(default)]
+        surface_attached: bool,
         primitive: Primitive,
         #[serde(default)]
         transform: Transform,
@@ -191,6 +210,7 @@ pub struct Telemetry {
     pub triangle_count: usize,
     pub bounding_box: Option<Aabb>,
     pub watertight: bool,
+    pub surface_contacts: Vec<[String; 2]>,
     pub overlap_warnings: Vec<[String; 2]>,
     pub part_count: usize,
     pub floating_candidates: Vec<String>,
@@ -208,12 +228,13 @@ pub fn telemetry(scene: &Scene) -> Result<Telemetry> {
             watertight &= forge_geom::is_watertight(&p.mesh);
         }
     }
-    let mut spatial = forge_geom::diagnostics(scene, 1.0e-4)?;
+    let mut spatial = forge_geom::validation_diagnostics(scene, 1.0e-4)?;
     spatial.report.clipping.truncate(128);
     Ok(Telemetry {
         triangle_count: spatial.triangles,
         bounding_box: scene.bounds()?,
         watertight: any && watertight,
+        surface_contacts: spatial.report.surface_contacts,
         overlap_warnings: spatial.report.clipping,
         floating_candidates: spatial.report.floating,
         disconnected_groups: spatial.report.disconnected,
@@ -579,7 +600,30 @@ fn apply(
     effect: &mut author_sculpt::EditEffect,
 ) -> Result<()> {
     match command {
+        Command::SetEnvironment { environment } => scene.environment = Some(environment),
+        Command::AddLight { light } => scene.lights.push(light),
+        Command::SetCamera { camera } => {
+            if let Some(existing) = scene.cameras.iter_mut().find(|c| c.name == camera.name) {
+                *existing = camera;
+            } else {
+                scene.cameras.push(camera);
+            }
+        }
+        Command::ApplyDecal { decal } => scene.decals.push(decal),
+        Command::AssignShaderGraph { binding } => {
+            if let Some(existing) = scene
+                .shader_bindings
+                .iter_mut()
+                .find(|b| b.part == binding.part && b.material == binding.material)
+            {
+                *existing = binding;
+            } else {
+                scene.shader_bindings.push(binding);
+            }
+        }
         Command::CreatePart {
+            contact_role,
+            surface_attached,
             id,
             label,
             parent,
@@ -602,6 +646,8 @@ fn apply(
             };
             let mesh = forge_geom::primitive(&primitive)?;
             scene.parts.push(Part {
+                contact_role,
+                surface_attached,
                 label: label.unwrap_or_else(|| id.clone()),
                 id: id.clone(),
                 parent,
@@ -902,7 +948,8 @@ fn transform_mesh(mesh: &Mesh, matrix: forge_core::Mat4) -> Mesh {
     out
 }
 
-pub(crate) fn checked_transform(mut t: Transform) -> Result<Transform> {
+pub(crate) fn checked_transform(t: Transform) -> Result<Transform> {
+    let mut t = t.resolved();
     if !t.translation.is_finite()
         || !t.rotation.is_finite()
         || !t.scale.is_finite()
@@ -935,6 +982,7 @@ fn validate_material(m: &Material) -> Result<()> {
     Ok(())
 }
 fn validate_scene(scene: &Scene) -> Result<()> {
+    scene.validate_declarative()?;
     let mut ids = HashSet::new();
     for p in &scene.parts {
         valid_id(&p.id)?;
@@ -1007,8 +1055,20 @@ pub fn read_document(path: &Path) -> Result<SculptDocument> {
                 serde_json::from_value(v).map_err(|e| err(format!("recipe: {e}")))?;
             let mut s = Session::new(recipe.name);
             for (i, cmd) in recipe.commands.into_iter().enumerate() {
-                s.execute(cmd)
-                    .map_err(|e| err(format!("command {}: {e}", i + 1)))?;
+                // The whole file is a private draft: an error drops it. Keep
+                // snapshot semantics, but skip clone + live volume telemetry
+                // on every offline edit of a scene with hundreds of commands.
+                let result = match cmd {
+                    Command::Checkpoint { .. } | Command::Rollback { .. } => s.execute(cmd),
+                    _ => apply(
+                        Arc::make_mut(&mut s.scene),
+                        Arc::make_mut(&mut s.authoring),
+                        cmd,
+                        &mut Default::default(),
+                    )
+                    .and_then(|_| validate_scene(s.scene())),
+                };
+                result.map_err(|e| err(format!("command {}: {e}", i + 1)))?;
             }
             s.document()
         } else if v.get("scene").is_some() {
@@ -1024,6 +1084,20 @@ pub fn read_document(path: &Path) -> Result<SculptDocument> {
     } else {
         forge_io::import_document(path)?
     };
+    if doc.scene.decals.iter().any(|d| d.image.is_some())
+        || doc
+            .scene
+            .environment
+            .as_ref()
+            .is_some_and(|env| env.hdri_path.is_some())
+    {
+        let base = path.canonicalize()?;
+        resolve_scene_assets(
+            &mut doc.scene,
+            base.parent()
+                .ok_or_else(|| err("expected a recipe directory"))?,
+        )?;
+    }
     for p in &mut doc.scene.parts {
         p.transform = checked_transform(p.transform)?;
     }
@@ -1031,13 +1105,69 @@ pub fn read_document(path: &Path) -> Result<SculptDocument> {
     Ok(doc)
 }
 
+/// Resolve untrusted authoring paths once, relative to their containing recipe or MCP root.
+/// Reuse the MCP extension and symlink checks; assets must already be regular files.
+fn asset_path(base: &Path, input: &str, extensions: &[&str]) -> Result<String> {
+    let asset = mcp::output_path(base, input, extensions)?;
+    if !asset.is_file() {
+        return Err(err(format!("missing scene asset: {input}")));
+    }
+    asset
+        .into_os_string()
+        .into_string()
+        .map_err(|_| err("scene asset path must be UTF-8"))
+}
+fn resolve_scene_assets(scene: &mut Scene, base: &Path) -> Result<()> {
+    for image in scene.decals.iter_mut().filter_map(|d| d.image.as_mut()) {
+        *image = asset_path(base, image, &["png"])?;
+    }
+    if let Some(path) = scene
+        .environment
+        .as_mut()
+        .and_then(|e| e.hdri_path.as_mut())
+    {
+        *path = asset_path(base, path, &["hdr", "exr", "png"])?;
+    }
+    Ok(())
+}
+
 pub fn read_scene(path: &Path) -> Result<Scene> {
     Ok(read_document(path)?.scene)
 }
 
+/// Do not persist private absolute lookup paths in editable JSON. Relative
+/// assets must be reachable below the output directory on the next load.
+pub fn portable_assets(scene: &mut Scene, path: &Path) -> Result<()> {
+    let refs = scene
+        .decals
+        .iter_mut()
+        .filter_map(|d| d.image.as_mut())
+        .chain(
+            scene
+                .environment
+                .as_mut()
+                .and_then(|e| e.hdri_path.as_mut()),
+        );
+    for asset in refs {
+        if Path::new(asset).is_absolute() {
+            let base = path
+                .parent()
+                .filter(|b| !b.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+                .canonicalize()?;
+            let relative = Path::new(asset).strip_prefix(&base)
+                .map_err(|_|err("save editable JSON alongside the referenced assets, or export a self-contained GLB"))?;
+            *asset = relative.to_string_lossy().replace('\\', "/");
+        }
+    }
+    Ok(())
+}
+
 pub fn write_scene_json(scene: &Scene, path: &Path) -> Result<()> {
     validate_scene(scene)?;
-    let bytes = serde_json::to_vec_pretty(scene).map_err(|e| err(e.to_string()))?;
+    let mut portable = scene.clone();
+    portable_assets(&mut portable, path)?;
+    let bytes = serde_json::to_vec_pretty(&portable).map_err(|e| err(e.to_string()))?;
     fs::write(path, bytes)?;
     Ok(())
 }

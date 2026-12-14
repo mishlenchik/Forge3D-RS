@@ -18,7 +18,37 @@ use std::{
     process::ExitCode,
 };
 
-const HELP: &str = "Forge3D-RS — deterministic modeling, diagnostics and MCP\n\nUSAGE\n  forge3d version\n  forge3d doctor [--gpu] [--filesystem]\n  forge3d gpu-smoke <output.png> [--input <helio_v2_textured.glb>]\n  forge3d textured-preview <output.png> --input <helio_v2_textured.glb>\n  forge3d helio-pbr <new-output-directory>\n  forge3d analyze-imported <asset.glb> <new-report.json>\n  forge3d retopo-compare <asset.glb> <new-output-directory> [--part <id>]\n  forge3d stage6-checkpoint <asset.glb> <new-output-directory>\n  forge3d stage6-rtx <asset.glb> <new-output-directory>\n  forge3d surface-study <new-output-directory> <2048|4096> [--preview-only|--raw-mesh-only|--bake-only|--export-approved <pbr-bake-02.png>]\n  forge3d eval autopilot [--seed <u64>] [--trace <new.jsonl>]\n  forge3d stage7-rtx <asset.glb> <output.png>\n  forge3d preview --live|--live-headless|--live-bench <asset.glb>\n  forge3d skill\n  forge3d inspect <scene.json|scene.yaml|model>\n  forge3d validate <scene.json|scene.yaml|model>\n  forge3d run <scene.json|scene.yaml> [output.json]\n  forge3d render <scene> <diagnostic.png> [width height]\n  forge3d export <scene> <output.glb|gltf|obj|stl>\n  forge3d preview <scene.json|model.glb>\n  forge3d render_closeup <scene> <part> <style> <output.png> [before-scene]\n  forge3d demo-owl <output-directory> [--no-render]\n  forge3d helio-v2 <output-dir> [--preview-only|--no-render] [--intentional-pairs <options.json>]\n  forge3d rig_auto_bind <rig.json> <bound.json>\n  forge3d pose_set <bound.json> <pose.json> <scene.json> [linear_blend|dual_quaternion]\n  forge3d pose_clearance_audit <bound.json> <pose.json> [linear_blend|dual_quaternion] [options.json]\n  forge3d mcp [output-directory] [scene-name]\n";
+const HELP: &str = "Forge3D-RS · declarative 3D authoring (YAML / JSON / MCP)
+
+USAGE
+  forge3d validate <scene>
+  forge3d export <scene> <output.glb|gltf|obj|stl>
+  forge3d render <scene> <output.png> [width height] [--beauty|--diagnostic] [--camera <name>]
+  forge3d mcp [output-directory] [scene-name]
+  forge3d preview <scene>  |  preview --live|--live-headless <asset.glb>
+  forge3d schema [--format json|yaml-example|mcp-example]
+  forge3d doctor [--gpu] [--filesystem]
+  forge3d skill
+  forge3d eval autopilot [--seed <u64>] [--trace <new.jsonl>]
+  forge3d bench --help
+
+Default render: four diagnostic panels. Use --beauty for a clean frame.
+Version: forge3d --version
+";
+
+const BENCH_HELP: &str = "USAGE: forge3d bench <command> [arguments]
+  gpu-smoke <output.png> [--input <helio_v2_textured.glb>]
+  textured-preview <output.png> --input <helio_v2_textured.glb>
+  helio-pbr <new-output-directory>
+  analyze-imported <asset.glb> <new-report.json>
+  retopo-compare <asset.glb> <new-output-directory> [--part <id>]
+  stage6-checkpoint <asset.glb> <new-output-directory>
+  stage6-rtx <asset.glb> <new-output-directory>
+  surface-study <new-output-directory> <2048|4096> [--preview-only|--raw-mesh-only|--bake-only|--export-approved <png>]
+  stage7-rtx <asset.glb> <output.png>
+  demo-owl <output-directory> [--no-render]
+  helio-v2 <output-dir> [--preview-only|--no-render] [--intentional-pairs <options.json>]
+";
 
 fn main() -> ExitCode {
     match run() {
@@ -31,7 +61,34 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<()> {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let argv: Vec<String> = env::args().skip(1).collect();
+    let bench = argv.first().is_some_and(|s| s == "bench");
+    let args = if bench { &argv[1..] } else { &argv[..] };
+    let command = args.first().map(String::as_str).unwrap_or("help");
+    if bench && matches!(command, "-h" | "--help" | "help") {
+        print!("{BENCH_HELP}");
+        return Ok(());
+    }
+    if bench
+        != matches!(
+            command,
+            "gpu-smoke"
+                | "textured-preview"
+                | "helio-pbr"
+                | "analyze-imported"
+                | "retopo-compare"
+                | "stage6-checkpoint"
+                | "stage6-rtx"
+                | "surface-study"
+                | "stage7-rtx"
+                | "demo-owl"
+                | "helio-v2"
+        )
+    {
+        return Err(ForgeError(format!(
+            "invalid scope for {command:?}; see forge3d bench --help"
+        )));
+    }
     let arg = |i: usize| -> Result<&str> {
         args.get(i).map(String::as_str).ok_or_else(|| {
             ForgeError(format!(
@@ -39,7 +96,7 @@ fn run() -> Result<()> {
             ))
         })
     };
-    match args.first().map(String::as_str).unwrap_or("help") {
+    match command {
         "-h" | "--help" | "help" if args.len() <= 1 => print!("{HELP}"),
         "-V" | "--version" | "version" if args.len() == 1 => {
             println!("forge3d {}", env!("CARGO_PKG_VERSION"))
@@ -211,7 +268,15 @@ fn run() -> Result<()> {
                 if doc.sculpt.is_empty() && doc.joints.is_empty() {
                     forge_agent::write_scene_json(s, Path::new(arg(2)?))?;
                 } else {
-                    forge_io::export_document(&doc, Path::new(arg(2)?))?;
+                    let mut doc = doc.clone();
+                    let path = Path::new(arg(2)?);
+                    if path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                    {
+                        forge_agent::portable_assets(&mut doc.scene, path)?;
+                    }
+                    forge_io::export_document(&doc, path)?;
                 }
             }
             println!(
@@ -220,25 +285,34 @@ fn run() -> Result<()> {
                     .map_err(|e| ForgeError(e.to_string()))?
             );
         }
-        "render" if args.len() == 3 || args.len() == 5 => {
-            let mut cfg = RenderOptions::default();
-            if args.len() == 5 {
-                cfg.width = arg(3)?
-                    .parse()
-                    .map_err(|_| ForgeError("invalid width".into()))?;
-                cfg.height = arg(4)?
-                    .parse()
-                    .map_err(|_| ForgeError("invalid height".into()))?;
-                forge_agent::validate_dimensions(cfg.width, cfg.height)?;
+        "render" => render(&args[1..])?,
+        "schema" => match &args[1..] {
+            [flag, fmt] if flag == "--format" && fmt == "mcp-example" => {
+                for message in forge_agent::mcp::example_requests()? {
+                    println!("{message}");
+                }
             }
-            forge_render::render_diagnostic_sheet(
-                &read_scene(Path::new(arg(1)?))?,
-                Path::new(arg(2)?),
-                &cfg,
-            )?;
-        }
+            [] => print_schema()?,
+            [flag, fmt] if flag == "--format" && fmt == "json" => print_schema()?,
+            [flag, fmt] if flag == "--format" && fmt == "yaml-example" => {
+                print!("{}", forge_agent::mcp::YAML_EXAMPLE)
+            }
+            _ => {
+                return Err(ForgeError(
+                    "usage: forge3d schema [--format json|yaml-example|mcp-example]".into(),
+                ))
+            }
+        },
         "export" if args.len() == 3 => {
-            forge_io::export_document(&read_document(Path::new(arg(1)?))?, Path::new(arg(2)?))?
+            let mut doc = read_document(Path::new(arg(1)?))?;
+            let dest = Path::new(arg(2)?);
+            if dest
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+            {
+                forge_agent::portable_assets(&mut doc.scene, dest)?;
+            }
+            forge_io::export_document(&doc, dest)?
         }
         "preview" if args.len() == 2 => preview(Path::new(arg(1)?))?,
         "mcp" if args.len() <= 3 => {
@@ -293,4 +367,100 @@ fn preview(_path: &Path) -> Result<()> {
     Err(ForgeError(
         "this build has no viewer; rebuild with --features viewer".into(),
     ))
+}
+
+fn print_schema() -> Result<()> {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&forge_agent::mcp::recipe_schema())
+            .map_err(|e| ForgeError(e.to_string()))?
+    );
+    Ok(())
+}
+
+fn render(args: &[String]) -> Result<()> {
+    let mut options = RenderOptions::default();
+    let mut mode = None;
+    let mut camera = None;
+    let mut native = false;
+    let mut paths = vec![];
+    let mut inputs = args.iter().map(String::as_str);
+    while let Some(token) = inputs.next() {
+        match token {
+            "--beauty" | "--diagnostic" if mode.is_none() => mode = Some(token),
+            "--camera" if camera.is_none() => {
+                camera = Some(
+                    inputs
+                        .next()
+                        .filter(|v| !v.starts_with('-') && !v.trim().is_empty())
+                        .ok_or_else(|| ForgeError("--camera needs a name".into()))?,
+                );
+            }
+            "--require-rtx4060" if !native => native = true,
+            flag if flag.starts_with('-') => {
+                return Err(ForgeError(format!(
+                    "invalid, conflicting or repeated render flag {flag:?}"
+                )))
+            }
+            value => paths.push(value),
+        }
+    }
+    if let [_, _, width, height] = paths.as_slice() {
+        options.width = width
+            .parse()
+            .map_err(|_| ForgeError("invalid width".into()))?;
+        options.height = height
+            .parse()
+            .map_err(|_| ForgeError("invalid height".into()))?;
+    } else if paths.len() != 2 {
+        return Err(ForgeError("usage: forge3d render <scene> <output.png> [width height] [--beauty|--diagnostic] [--camera <name>]".into()));
+    }
+    forge_agent::validate_dimensions(options.width, options.height)?;
+    let input = Path::new(paths[0]);
+    let output = Path::new(paths[1]);
+    if !surface::path_is_png(output) {
+        return Err(ForgeError(
+            "render output must have a .png extension".into(),
+        ));
+    }
+    let scene = read_scene(input)?;
+    if let Some(requested) = camera {
+        if !scene.cameras.iter().any(|c| c.name == requested) {
+            return Err(ForgeError(format!("unknown camera {requested:?}")));
+        }
+    }
+    let beauty = mode == Some("--beauty");
+    let mut report = serde_json::json!({
+        "input":input, "output":output, "camera":camera, "width":options.width, "height":options.height,
+        "mode":if beauty {"beauty"} else {"diagnostic"}, "headless":true
+    });
+    if native {
+        if !beauty || !cfg!(target_os = "windows") || output.try_exists()? {
+            return Err(ForgeError(
+                "--require-rtx4060 needs Windows, --beauty and a new output file".into(),
+            ));
+        }
+        let digest = sha::sha256(std::fs::File::open(input)?)?;
+        let adapter = forge_render::render_native_beauty_on(
+            &scene, output, &options, camera, 0x10de, "RTX 4060",
+        )?;
+        if !surface::is_rtx_4060(&adapter) || !adapter.backend.eq_ignore_ascii_case("vulkan") {
+            return Err(ForgeError("native NVIDIA RTX 4060 Vulkan required".into()));
+        }
+        if digest != sha::sha256(std::fs::File::open(input)?)? {
+            return Err(ForgeError("recipe changed during GPU render".into()));
+        }
+        report["adapter"] = serde_json::json!(adapter);
+        report["input_sha256"] = digest.into();
+        report["output_sha256"] = sha::sha256(std::fs::File::open(output)?)?.into();
+    } else {
+        let backend = if beauty {
+            forge_render::render_beauty(&scene, output, &options, camera)?
+        } else {
+            forge_render::render_diagnostic_camera(&scene, output, &options, camera)?
+        };
+        report["backend"] = format!("{backend:?}").into();
+    }
+    println!("{report}");
+    Ok(())
 }

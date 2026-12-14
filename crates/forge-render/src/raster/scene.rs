@@ -1,0 +1,720 @@
+//! Camera-space visibility on the host, deferred PBR on the selected device.
+//! All scene distances are in metres; only the depth and cavity buffers use
+//! the shared normalised model frame. This path never draws browser overlays.
+use super::*;
+use crate::stage7::{DevicePolicy, GraphProgram, Hdri};
+use forge_core::{
+    DecalImage, ForgeError, LightKind, Part, Result, Scene, SceneCamera, SceneEnvironment,
+    SceneLight, SurfaceDecal, Vec4,
+};
+mod shadow;
+use shadow::{clip_triangle, Light};
+
+pub(crate) fn authored(scene: &Scene) -> bool {
+    scene.environment.is_some()
+        || !scene.lights.is_empty()
+        || !scene.cameras.is_empty()
+        || !scene.decals.is_empty()
+        || !scene.shader_bindings.is_empty()
+}
+
+fn camera(model: &Model, lens: Option<&SceneCamera>, size: Vec2) -> Camera {
+    let Some(lens) = lens else {
+        return Camera::fit_points(
+            model.parts.iter().flat_map(|p| p.pos.iter().copied()),
+            View::Hero.direction(),
+            0.26,
+            size,
+            0.87,
+            0.49,
+        )
+        .0;
+    };
+    let eye = (lens.position - lens.target).normalize();
+    let reference = if eye.y.abs() > 0.999 {
+        Vec3::Z
+    } else {
+        Vec3::Y
+    };
+    let right = reference.cross(eye).normalize();
+    let perspective = model.scale / lens.position.distance(lens.target);
+    Camera {
+        offset: model.normalize(lens.target),
+        eye,
+        right,
+        up: eye.cross(right),
+        scale: size.y * 0.5 * perspective / (lens.fov_deg.to_radians() * 0.5).tan(),
+        center: size * 0.5,
+        perspective,
+    }
+}
+
+fn load_png(path: &str) -> Result<DecalImage> {
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
+        return Err(ForgeError(
+            "scene assets must be regular PNGs up to 64 MiB".into(),
+        ));
+    }
+    DecalImage::from_png(&std::fs::read(path)?)
+}
+fn environment(env: &SceneEnvironment) -> Result<Option<Hdri>> {
+    if let Some(path) = &env.hdri_path {
+        if std::path::Path::new(path)
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("hdr"))
+        {
+            use image::{codecs::hdr::HdrDecoder, ImageDecoder};
+            let err = |e| ForgeError(format!("Radiance HDR: {e}"));
+            let file = std::fs::File::open(path)?;
+            if !file.metadata()?.is_file() || file.metadata()?.len() > 64 * 1024 * 1024 {
+                return Err(ForgeError("expected Radiance HDR file up to 64 MiB".into()));
+            }
+            let dec = HdrDecoder::new(std::io::BufReader::new(file)).map_err(err)?;
+            let (w, h) = dec.dimensions();
+            if !(1..=4096).contains(&w) || !(1..=4096).contains(&h) {
+                return Err(ForgeError("expected HDR up to 4096x4096".into()));
+            }
+            let im = image::DynamicImage::from_decoder(dec)
+                .map_err(err)?
+                .into_rgb32f();
+            let mut hdr = Hdri::studio();
+            for (i, color) in hdr.linear_rgb.iter_mut().enumerate() {
+                let p = im.get_pixel((i as u32 % 128) * w / 128, (i as u32 / 128) * h / 64);
+                *color = Vec3::from_array(p.0).clamp(Vec3::ZERO, Vec3::splat(1e8));
+            }
+            return Ok(Some(hdr));
+        }
+        let im = load_png(path)?;
+        let mut hdr = Hdri::studio();
+        for (i, color) in hdr.linear_rgb.iter_mut().enumerate() {
+            let x = (i % 128) * im.width as usize / 128;
+            let y = (i / 128) * im.height as usize / 64;
+            *color = crate::paint::linear(&im.rgba[4 * (x + y * im.width as usize)..]).truncate();
+        }
+        return Ok(Some(hdr));
+    }
+    match env.hdri_preset.as_deref() {
+        None => Ok(None),
+        Some("studio" | "studio7") => Ok(Some(Hdri::studio())),
+        Some(v) => Err(ForgeError(format!(
+            "unknown HDRI preset {v:?}; use studio7 or hdri_path (lat-long HDR/PNG)"
+        ))),
+    }
+}
+struct Surface<'a> {
+    part: &'a Part,
+    bounds: Aabb,
+    decals: Vec<(&'a SurfaceDecal, Option<DecalImage>)>,
+    graph: Option<usize>,
+}
+impl Surface<'_> {
+    fn pigment(&self, local: Vec3, normal: Vec3, uv: Option<Vec2>, base: Vec3) -> Vec3 {
+        self.decals.iter().fold(base, |c, (decal, image)| {
+            if let Some(st) = forge_geom::decal_uv(decal, self.bounds, local, normal, uv) {
+                let ink = Vec4::from_array(forge_geom::decal_sample(decal, st, image.as_ref()));
+                c.lerp(ink.truncate(), ink.w)
+            } else {
+                c
+            }
+        })
+    }
+}
+fn surfaces<'a>(model: &Model<'a>) -> Result<Vec<Surface<'a>>> {
+    let scene = model.scene;
+    model
+        .parts
+        .iter()
+        .map(|p| {
+            let part = scene.part(p.id).unwrap();
+            let graph = scene.shader_for(part).and_then(|g| {
+                scene
+                    .shader_bindings
+                    .iter()
+                    .position(|b| std::ptr::eq(&b.graph, g))
+            });
+            let decals = scene
+                .decals
+                .iter()
+                .filter(|d| d.target == p.id)
+                .map(|d| {
+                    if d.face == forge_core::DecalFace::Uv
+                        && part.mesh.uvs.len() != part.mesh.positions.len()
+                    {
+                        return Err(ForgeError(format!(
+                            "{} has no UVs for decal projection",
+                            p.id
+                        )));
+                    }
+                    Ok((d, d.image.as_deref().map(load_png).transpose()?))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Surface {
+                part,
+                bounds: part
+                    .mesh
+                    .bounds()
+                    .ok_or_else(|| ForgeError("missing local bounds".into()))?,
+                decals,
+                graph,
+            })
+        })
+        .collect()
+}
+
+#[derive(Default, Clone, Copy)]
+struct Hit {
+    tri: u32,
+    wt: Vec3,
+}
+fn visibility(model: &Model, cam: &Camera, w: usize, h: usize) -> (Vec<Sample>, Vec<Hit>) {
+    let mut g = vec![CLEAR; w * h];
+    let mut hits = vec![Hit::default(); w * h];
+    for (idx, part) in model.parts.iter().enumerate() {
+        for (t, f) in part.faces.iter().enumerate() {
+            let [a, b, c] = f.map(|v| part.pos[v]);
+            let face =
+                (b - a).cross(c - a).normalize_or_zero() * if part.mirrored { -1. } else { 1. };
+            let [na, nb, nc] = f.map(|v| part.normal[v]);
+            let cv = Vec3::from_array(f.map(|v| part.curvature[v]));
+            clip_triangle(cam, [a, b, c], w, h, |i, q, z| {
+                if z <= g[i].z {
+                    return;
+                }
+                let pos = a * q.x + b * q.y + c * q.z;
+                let mut normal = (na * q.x + nb * q.y + nc * q.z)
+                    .try_normalize()
+                    .unwrap_or(face);
+                if normal.dot(cam.eye - (pos - cam.offset) * cam.perspective) < 0. {
+                    normal = -normal;
+                }
+                g[i] = Sample {
+                    part: idx as u32,
+                    z,
+                    pos,
+                    normal,
+                    curvature: cv.dot(q),
+                    edge: 0.,
+                };
+                hits[i] = Hit {
+                    tri: t as u32,
+                    wt: q,
+                };
+            });
+        }
+    }
+    (g, hits)
+}
+
+struct Lighting<'a> {
+    env: SceneEnvironment,
+    maps: Vec<Light<'a>>,
+    graphs: Vec<GraphProgram>,
+    sky: Option<Hdri>,
+    scale: f32,
+    origin: Vec3,
+    cam: Camera,
+    exposure: f32,
+}
+fn rgb(v: [f32; 4]) -> Vec3 {
+    Vec4::from_array(v).truncate()
+}
+impl Lighting<'_> {
+    fn background(&self, ray: Vec3, vertical: f32) -> Vec3 {
+        if self.env.world_light_path {
+            if let Some(graph) = self.graphs.first() {
+                let mut q = [[0.; 4]; 6];
+                q[0] = ray.extend(1.).to_array();
+                q[1] = Vec3::Y.extend(0.).to_array();
+                q[2] = (-ray).extend(0.).to_array();
+                return graph.evaluate_packet(&q).1;
+            }
+        }
+        if let Some(map) = &self.sky {
+            return map.sample(ray);
+        }
+        let bottom = Vec3::from_array(self.env.sky_color);
+        let top = Vec3::from_array(self.env.sky_top.unwrap_or(self.env.sky_color));
+        top.lerp(bottom, vertical.clamp(0., 1.))
+    }
+    fn packet(
+        &self,
+        s: &Sample,
+        part: &Surface,
+        face: [usize; 3],
+        wt: Vec3,
+        curvature: f32,
+        ao: f32,
+    ) -> studio::Packet {
+        let p = s.pos * self.scale + self.origin;
+        let v =
+            (self.cam.eye - (s.pos - self.cam.offset) * self.cam.perspective).normalize_or_zero();
+        let n = s.normal;
+        let mat = &part.part.material;
+        let mut q = studio::surface(mat, p, n, v, curvature, ao);
+        if let Some(id) = part.graph {
+            q = self.graphs[id].evaluate_packet(&q).0;
+            q[4] = (rgb(q[4]) + Vec3::from_array(mat.emissive))
+                .extend(0.)
+                .to_array();
+        }
+        let mut base = rgb(q[3]);
+        if !part.decals.is_empty() {
+            let mesh = &part.part.mesh;
+            let [a, b, c] = face.map(|i| mesh.positions[i]);
+            let uv = (mesh.uvs.len() == mesh.positions.len()).then(|| {
+                let [a, b, c] = face.map(|i| mesh.uvs[i]);
+                a * wt.x + b * wt.y + c * wt.z
+            });
+            base = part.pigment(
+                a * wt.x + b * wt.y + c * wt.z,
+                (b - a).cross(c - a).normalize_or_zero(),
+                uv,
+                base,
+            );
+        }
+        let grain = studio::noise(p * 130.);
+        let wear = studio::wear(p * 2.5);
+        let n = (n + Vec3::new(grain, wear, studio::noise(p * 64.)) * 0.018).normalize_or_zero();
+        base *= 1. + 0.045 * grain + 0.064 * wear;
+        let rough = (q[0][3] + 0.068 * wear + 0.038 * grain).clamp(0.10, 1.);
+        let nv = n.dot(v).clamp(0.01, 1.);
+        let dome = Vec3::from_array(self.env.sky_color);
+        let reflection = self
+            .sky
+            .as_ref()
+            .map_or(dome, |m| m.sample((-v).reflect(n)));
+        let mut diffuse = self.sky.as_ref().map_or(dome, |m| m.sample(n)) * (0.36 + 0.32 * n.y);
+        let mut specular = reflection * (1. - rough * 0.7);
+        if self.maps.is_empty() {
+            diffuse += Vec3::new(1., 0.94, 0.87) * n.dot(Vec3::new(-0.4, 0.8, 0.45)).max(0.);
+        }
+        for light in &self.maps {
+            let l = light.spec;
+            let to = if l.kind == LightKind::Directional {
+                -light.direction
+            } else {
+                l.position - p
+            };
+            let d2 = to.length_squared().max(1e-8);
+            if l.kind != LightKind::Directional && l.range > 0. && d2 >= l.range * l.range {
+                continue;
+            }
+            let dir = to / d2.sqrt();
+            let nl = n.dot(dir);
+            if nl <= 0. {
+                continue;
+            }
+            let mut k = l.intensity;
+            if l.kind != LightKind::Directional {
+                k /= d2 + l.radius * l.radius;
+                if l.range > 0. {
+                    k *= (1. - (d2 / (l.range * l.range)).powi(2)).powi(2);
+                }
+                if l.kind == LightKind::Spot {
+                    let outer = l.outer_cone_deg.to_radians().cos();
+                    let inner = l.inner_cone_deg.to_radians().cos();
+                    let cone = ((-dir.dot(light.direction) - outer) / (inner - outer).max(1e-7))
+                        .clamp(0., 1.);
+                    k *= cone * cone * (3. - 2. * cone);
+                }
+            }
+            if k <= 0. {
+                continue;
+            }
+            let visibility = light.visibility(s.pos, s.normal, to);
+            let energy = Vec3::from_array(l.color) * (nl * visibility * k);
+            diffuse += energy * std::f32::consts::FRAC_1_PI;
+            let nh = n.dot((dir + v).normalize_or_zero()).max(0.);
+            let a = rough.powi(4);
+            let g = (rough + 1.).powi(2) * 0.125;
+            let distribution =
+                a / (std::f32::consts::PI * (nh * nh * (a - 1.) + 1.).powi(2)).max(1e-6);
+            specular +=
+                energy * (distribution * 0.25 / ((nv * (1. - g) + g) * (nl * (1. - g) + g)));
+        }
+        let depth =
+            (self.cam.eye / self.cam.perspective + self.cam.offset - s.pos).length() * self.scale;
+        let visibility = (-self.env.fog_density * depth).exp();
+        let mist = Vec3::from_array(self.env.fog_color.unwrap_or(self.env.sky_color));
+        let emission = mist.lerp(rgb(q[4]), visibility);
+        [
+            diffuse.extend(rough).to_array(),
+            specular.extend(q[1][3]).to_array(),
+            reflection.extend(nv).to_array(),
+            base.extend((1. - q[3][3]).max(q[4][3])).to_array(),
+            emission.extend(0.).to_array(),
+            [ao * visibility, self.exposure, 8., 0.],
+        ]
+    }
+}
+
+/// Half-resolution glare pyramid. Threshold the actual visible emission
+/// (not the albedo), diffuse by repeated box convolutions in linear RGB,
+/// then add before the per-device AgX transform.
+fn bloom(model: &Model, g: &[Sample], w: usize, h: usize, lighting: &Lighting) -> Vec<Vec3> {
+    let bw = w.div_ceil(2);
+    let bh = h.div_ceil(2);
+    let mut out = vec![Vec3::ZERO; bw * bh];
+    let mut energy = vec![Vec3::ZERO; bw * bh];
+    for (i, s) in g.iter().enumerate().filter(|(_, s)| s.part != u32::MAX) {
+        let e = Vec3::from_array(model.parts[s.part as usize].material.emissive);
+        let peak = e.max_element();
+        if peak > 1. {
+            let cam = lighting.cam;
+            let dist = (cam.eye / cam.perspective + cam.offset - s.pos).length() * model.scale;
+            energy[(i / w / 2) * bw + (i % w / 2)] +=
+                e * ((1. - 1. / peak) * 0.25 * (-lighting.env.fog_density * dist).exp());
+        }
+    }
+    if !energy.iter().any(|x| x.max_element() > 0.) {
+        return out;
+    }
+    for (factor, strength) in [(0.004, 0.11), (0.015, 0.062), (0.047, 0.045)] {
+        let radius = ((bh as f32 * factor) as usize).clamp(1, bh.min(bw) - 1);
+        for c in 0..3 {
+            let mut layer = energy.iter().map(|v| v[c]).collect::<Vec<_>>();
+            blur(&mut layer, bw, bh, radius);
+            for (o, v) in out.iter_mut().zip(&layer) {
+                o[c] += strength * v.max(0.)
+            }
+        }
+    }
+    out
+}
+
+fn focus(
+    rgb: &mut [u32],
+    g: &[Sample],
+    w: usize,
+    h: usize,
+    model: &Model,
+    cam: Camera,
+    lens: &SceneCamera,
+) {
+    let Some(aperture) = lens.aperture.filter(|a| *a > 0.) else {
+        return;
+    };
+    let focus = lens
+        .focal_distance
+        .unwrap_or_else(|| lens.position.distance(lens.target));
+    let original = rgb.to_vec();
+    for (i, pixel) in rgb.iter_mut().enumerate() {
+        let z = (1. / cam.perspective - g[i].z) * model.scale;
+        let radius =
+            (cam.scale / cam.perspective * aperture * 0.5 * (z.recip() - focus.recip()).abs())
+                .min(18.);
+        if radius < 0.6 {
+            continue;
+        }
+        let mut color = Vec3::ZERO;
+        for j in 0..16 {
+            let offset =
+                Vec2::from_angle(j as f32 * 2.3999631) * (radius * ((j as f32 + 0.5) / 16.).sqrt());
+            let x = (i % w)
+                .saturating_add_signed(offset.x.round() as isize)
+                .min(w - 1);
+            let y = (i / w)
+                .saturating_add_signed(offset.y.round() as isize)
+                .min(h - 1);
+            color += Vec3::from_array(
+                original[x + y * w].to_le_bytes()[..3]
+                    .try_into()
+                    .map(|p: [u8; 3]| p.map(f32::from))
+                    .unwrap(),
+            );
+        }
+        *pixel = pack(color / 16.);
+    }
+}
+
+pub(crate) fn draw(
+    model: &Model,
+    width: usize,
+    height: usize,
+    studio: &mut Studio,
+    name: Option<&str>,
+    viewport: bool,
+) -> Result<Frame> {
+    let scene = model.scene;
+    scene.validate_declarative()?;
+    let lens = match name {
+        Some(n) => Some(
+            scene
+                .cameras
+                .iter()
+                .find(|c| c.name == n)
+                .ok_or_else(|| ForgeError(format!("unknown camera {n:?}")))?,
+        ),
+        None => scene.cameras.first(),
+    };
+    let fw = if viewport { width * 72 / 100 } else { width };
+    let fh = if viewport {
+        (height * 78 / 100).min(fw * 3 / 4)
+    } else {
+        height
+    };
+    let y0 = (height - fh) / 2;
+    let ss = if fw * fh <= 530_000 { 2 } else { 1 };
+    let (w, h) = (fw * ss, fh * ss);
+    let cam = camera(model, lens, Vec2::new(w as f32, h as f32));
+    let env = scene.environment.clone().unwrap_or_default();
+    let sky = environment(&env)?;
+    let surfaces = surfaces(model)?;
+    let graphs = scene
+        .shader_bindings
+        .iter()
+        .map(|b| {
+            let mut hdr = Hdri::studio();
+            if let Some(map) = &sky {
+                hdr.linear_rgb.clone_from(&map.linear_rgb);
+            }
+            hdr.key = b.graph.world.hdri_key.clone();
+            GraphProgram::new(b.graph.clone(), hdr, DevicePolicy::Cpu)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let area = scene.lights.len().max(1) as f32;
+    let maps = scene
+        .lights
+        .iter()
+        .map(|l| {
+            let side = if l.kind == LightKind::Directional {
+                1536
+            } else {
+                384
+            };
+            Light::new(
+                model,
+                l,
+                side.min((4200. / (area * 6.).sqrt()).max(64.) as usize),
+            )
+        })
+        .collect();
+    let lighting = Lighting {
+        graphs,
+        maps,
+        sky,
+        scale: model.scale,
+        origin: model.origin,
+        cam,
+        exposure: env.exposure.exp2(),
+        env,
+    };
+    let (g, hits) = visibility(model, &cam, w, h);
+    let glare = bloom(model, &g, w, h, &lighting);
+    let mut colors = Vec::with_capacity(g.len());
+    let mut anchors = vec![(Vec2::ZERO, 0usize); model.parts.len()];
+    let mut batch = Vec::with_capacity(65536);
+    for (i, s) in g.iter().enumerate() {
+        let x = i % w;
+        let y = i / w;
+        let xy = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+        let mut q = if s.part != u32::MAX {
+            let part = s.part as usize;
+            anchors[part].0 += xy;
+            anchors[part].1 += 1;
+            let (curv, ao) = cavity(&g, i, w, h, cam.scale);
+            let hit = hits[i];
+            let face = model.parts[part].faces[hit.tri as usize];
+            lighting.packet(s, &surfaces[part], face, hit.wt, curv, ao)
+        } else {
+            let delta = (xy - cam.center) * (cam.perspective / cam.scale);
+            let ray = (-cam.eye + delta.x * cam.right - delta.y * cam.up).normalize_or_zero();
+            let mut packet = [[0.; 4]; 6];
+            packet[4] = lighting
+                .background(ray, xy.y / h as f32)
+                .extend(0.)
+                .to_array();
+            packet[5] = [0., lighting.exposure, 8., 0.];
+            packet
+        };
+        q[4] = (rgb(q[4]) + glare[(y / 2) * w.div_ceil(2) + (x / 2)])
+            .extend(0.)
+            .to_array();
+        batch.push(q);
+        if batch.len() == 65536 || i + 1 == g.len() {
+            let pixels = studio.shade(&batch);
+            if pixels.len() != batch.len() {
+                return Err(ForgeError("incomplete beauty shading dispatch".into()));
+            }
+            colors.extend(pixels);
+            batch.clear();
+        }
+    }
+    if let Some(lens) = lens {
+        focus(&mut colors, &g, w, h, model, cam, lens);
+    }
+    let mut nearest = vec![(Vec2::ZERO, f32::INFINITY); anchors.len()];
+    if viewport {
+        for (i, s) in g.iter().enumerate().filter(|(_, s)| s.part != u32::MAX) {
+            let id = s.part as usize;
+            let (sum, count) = anchors[id];
+            let point = Vec2::new((i % w) as f32, (i / w) as f32);
+            let d = point.distance_squared(sum / count as f32);
+            if d < nearest[id].1 {
+                nearest[id] = (point, d)
+            }
+        }
+    }
+    let shift = Vec2::new(0., y0 as f32);
+    let anchors = nearest
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (_, d))| d.is_finite())
+        .map(|(id, (p, _))| (id, p / ss as f32 + shift))
+        .collect();
+    let mut rgb = [22, 30, 42].repeat(width * height);
+    for y in 0..fh {
+        for x in 0..fw {
+            let i = y * ss * w + x * ss;
+            let o = ((y + y0) * width + x) * 3;
+            let mut p = colors[i].to_le_bytes();
+            if ss == 2 {
+                for (k, c) in p.iter_mut().enumerate().take(3) {
+                    let sum = [i, i + 1, i + w, i + w + 1]
+                        .iter()
+                        .map(|j| colors[*j].to_le_bytes()[k] as u16)
+                        .sum::<u16>();
+                    *c = ((sum + 2) / 4) as u8;
+                }
+            }
+            rgb[o..o + 3].copy_from_slice(&p[..3]);
+        }
+    }
+    Ok(Frame {
+        rgb,
+        low: shift,
+        high: shift + Vec2::new(fw as f32, fh as f32),
+        anchors,
+        camera: Camera {
+            scale: cam.scale / ss as f32,
+            center: cam.center / ss as f32 + shift,
+            ..cam
+        },
+        viewport,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forge_core::{DecalPattern, Mesh, ShaderGraphBinding};
+
+    fn plaque() -> Scene {
+        Scene {
+            parts: vec![Part {
+                id: "panel".into(),
+                mesh: Mesh {
+                    positions: vec![
+                        Vec3::new(-1., -1., 0.),
+                        Vec3::new(1., -1., 0.),
+                        Vec3::new(1., 1., 0.),
+                        Vec3::new(-1., 1., 0.),
+                    ],
+                    faces: vec![vec![0, 1, 2, 3]],
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            cameras: vec![
+                SceneCamera {
+                    name: "front".into(),
+                    position: Vec3::Z * 4.,
+                    ..Default::default()
+                },
+                SceneCamera {
+                    name: "roof".into(),
+                    position: Vec3::Y * 4.,
+                    ..Default::default()
+                },
+            ],
+            environment: Some(SceneEnvironment {
+                sky_color: [0.21, 0.22, 0.34],
+                sky_top: Some([0.002, 0.004, 0.014]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+    fn still(s: &Scene, name: &str) -> Result<Vec<u8>> {
+        let m = Model::new(s)?;
+        Ok(draw(&m, 96, 64, &mut Studio::new(), Some(name), false)?.rgb)
+    }
+    #[test]
+    fn beauty_camera_and_surface_decal() -> Result<()> {
+        let mut scene = plaque();
+        let clean = still(&scene, "front")?;
+        assert!(still(&scene, "absent").is_err());
+        assert_ne!(still(&scene, "roof")?, clean);
+        assert!(clean[2] < clean[96 * 63 * 3 + 2]);
+        scene.decals.push(SurfaceDecal {
+            target: "panel".into(),
+            pattern: Some(DecalPattern::Stencil),
+            stencil: vec!["#".into()],
+            size: [0.6, 0.6],
+            color: [0., 0.15, 0.95, 1.],
+            ..Default::default()
+        });
+        let ink = still(&scene, "front")?;
+        let center = (32 * 96 + 48) * 3;
+        assert!(ink[center + 2] > clean[center + 2] && ink[center] < clean[center]);
+        assert_eq!(ink[..3], clean[..3]);
+        Ok(())
+    }
+    #[test]
+    fn glow_uses_hdr_emission_not_albedo() -> Result<()> {
+        let mut s = plaque();
+        let baseline = still(&s, "front")?;
+        s.parts[0].material.emissive = [1., 0., 0.];
+        let no_glare = still(&s, "front")?;
+        s.parts[0].material.emissive = [12., 0., 0.];
+        let bright = still(&s, "front")?;
+        let outside = (32 * 96 + 27) * 3;
+        assert_eq!(baseline[outside], no_glare[outside]);
+        assert!(bright[outside] > no_glare[outside]);
+        Ok(())
+    }
+    #[test]
+    fn shader_binding_and_world_path_are_independent() -> Result<()> {
+        let mut s = plaque();
+        let raw = still(&s, "front")?;
+        s.shader_bindings.push(ShaderGraphBinding {
+            part: Some("panel".into()),
+            material: None,
+            graph: crate::stage7::gauntlet_graph(),
+        });
+        let bound = still(&s, "front")?;
+        assert_ne!(raw, bound);
+        assert_eq!(raw[..3], bound[..3]);
+        s.environment.as_mut().unwrap().world_light_path = true;
+        let backdrop = still(&s, "front")?;
+        assert_ne!(bound[..3], backdrop[..3]);
+        let center = (32 * 96 + 48) * 3;
+        assert_eq!(bound[center..center + 3], backdrop[center..center + 3]);
+        Ok(())
+    }
+    #[test]
+    fn perspective_clips_the_near_plane() {
+        let s = plaque();
+        let model = Model::new(&s).unwrap();
+        let cam = camera(&model, s.cameras.first(), Vec2::splat(40.));
+        let mut hits = 0;
+        clip_triangle(
+            &cam,
+            [
+                Vec3::new(-0.8, -0.7, 0.),
+                Vec3::new(0.8, -0.7, 0.),
+                Vec3::new(0., 1., 3.),
+            ],
+            40,
+            40,
+            |_, q, z| {
+                hits += 1;
+                assert!(q.is_finite() && (q.element_sum() - 1.).abs() < 0.001);
+                assert!(z < 2.);
+            },
+        );
+        assert!(hits > 40);
+    }
+}

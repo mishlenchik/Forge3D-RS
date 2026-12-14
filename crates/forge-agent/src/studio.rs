@@ -178,6 +178,7 @@ pub fn retopologize_part(
             mesh,
             ..Default::default()
         }],
+        ..Default::default()
     };
     Ok((sample(before), sample(after)))
 }

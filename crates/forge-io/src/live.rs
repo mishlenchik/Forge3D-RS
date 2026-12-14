@@ -107,6 +107,7 @@ impl LiveAsset {
             .sample_pose(self.time.as_ref())?[node]
             .to_scale_rotation_translation();
         Ok(Transform {
+            rotation_deg: None,
             scale,
             rotation,
             translation,

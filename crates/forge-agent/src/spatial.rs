@@ -95,6 +95,7 @@ pub(crate) fn execute(session: &Session, query: SpatialQuery) -> Result<Value> {
                             ..Default::default()
                         },
                     ],
+                    ..Default::default()
                 };
                 let diagnostics = forge_geom::diagnostics(&pair, 1e-5)?;
                 let overlap = diagnostics.intersections > 0;

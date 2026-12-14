@@ -46,10 +46,15 @@ impl Mesh {
     }
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
+#[serde(
+    try_from = "declarative::TransformInput",
+    into = "declarative::TransformInput"
+)]
 pub struct Transform {
     pub translation: Vec3,
     pub rotation: Quat,
+    /// Optional fixed-axis X then Y then Z angles. Consumed on deserialization.
+    pub rotation_deg: Option<[f32; 3]>,
     pub scale: Vec3,
 }
 impl Default for Transform {
@@ -57,13 +62,18 @@ impl Default for Transform {
         Self {
             translation: Vec3::ZERO,
             rotation: Quat::IDENTITY,
+            rotation_deg: None,
             scale: Vec3::ONE,
         }
     }
 }
 impl Transform {
     pub fn matrix(self) -> Mat4 {
-        Mat4::from_scale_rotation_translation(self.scale, self.rotation, self.translation)
+        Mat4::from_scale_rotation_translation(
+            self.scale,
+            self.resolved_rotation(),
+            self.translation,
+        )
     }
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -155,6 +165,10 @@ pub struct Part {
     pub id: String,
     pub label: String,
     pub parent: Option<String>,
+    #[serde(skip_serializing_if = "ContactRole::is_structural")]
+    pub contact_role: ContactRole,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub surface_attached: bool,
     pub transform: Transform,
     pub mesh: Mesh,
     pub material: Material,
@@ -164,6 +178,16 @@ pub struct Part {
 pub struct Scene {
     pub name: String,
     pub parts: Vec<Part>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<SceneEnvironment>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lights: Vec<SceneLight>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cameras: Vec<SceneCamera>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub decals: Vec<SurfaceDecal>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shader_bindings: Vec<ShaderGraphBinding>,
 }
 impl Scene {
     pub fn part(&self, id: &str) -> Option<&Part> {
@@ -240,6 +264,7 @@ mod tests {
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         };
         assert_eq!(s.bounds().unwrap().unwrap().max, Vec3::ONE);
         s.parts[0].parent = Some("child".into());
@@ -261,3 +286,6 @@ pub use studio::*;
 
 mod stage7;
 pub use stage7::*;
+
+mod declarative;
+pub use declarative::*;

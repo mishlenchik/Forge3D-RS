@@ -90,7 +90,11 @@ impl<'a> Model<'a> {
             let (curvature, weighted) = curvature(&pos, &faces, mirrored);
             parts.push(Surface {
                 id: &p.id,
-                label: if p.label.is_empty() { &p.id } else { &p.label },
+                label: if p.label.trim().is_empty() {
+                    &p.id
+                } else {
+                    &p.label
+                },
                 material: &p.material,
                 pos,
                 normal,

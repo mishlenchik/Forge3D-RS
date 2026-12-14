@@ -189,6 +189,7 @@ pub(super) fn poses() -> Result<Vec<Scene>> {
         let mut scene = Scene {
             name: format!("KESTREL / F{frame:02}    {title}"),
             parts: vec![],
+            ..Default::default()
         };
         let mut part =
             |id: &str, m: &Mesh, translation: V, rotation: Quat, scale: V, material: &Material| {
@@ -199,6 +200,7 @@ pub(super) fn poses() -> Result<Vec<Scene>> {
                         translation,
                         rotation,
                         scale,
+                        rotation_deg: None,
                     },
                     material: material.clone(),
                     ..Default::default()

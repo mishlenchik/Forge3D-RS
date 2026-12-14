@@ -36,7 +36,7 @@ impl Hdri {
             linear_rgb: map,
         }
     }
-    fn sample(&self, d: Vec3) -> Vec3 {
+    pub(crate) fn sample(&self, d: Vec3) -> Vec3 {
         let u = (0.5 + d.z.atan2(d.x) / std::f32::consts::TAU).fract();
         let v = d.y.clamp(-1., 1.).acos() / std::f32::consts::PI;
         self.linear_rgb[((u * 128.) as usize).min(127) + 128 * ((v * 64.) as usize).min(63)]
@@ -308,6 +308,32 @@ impl GraphProgram {
         Ok(data.iter().map(|s| self.cpu(s)).collect())
     }
     fn cpu(&self, s: &Packet) -> u32 {
+        let (out, backdrop) = self.evaluate_packet(s);
+        if s[5][2] == 7. {
+            studio::encode(backdrop)
+        } else {
+            studio::shade(&out)
+        }
+    }
+    /// Shared linear surface parameters for texture baking. Backdrop, transmitted
+    /// lighting and view-dependent reflection do not belong in baseColor.
+    pub fn evaluate_material(
+        &self,
+        material: &Material,
+        world: Vec3,
+        normal: Vec3,
+        curvature: f32,
+    ) -> Material {
+        let packet = studio::surface(material, world, normal, normal, curvature, 1.);
+        let (out, _) = self.evaluate_packet(&packet);
+        Material {
+            base_color: out[3],
+            metallic: out[1][3],
+            roughness: out[0][3],
+            ..material.clone()
+        }
+    }
+    pub(crate) fn evaluate_packet(&self, s: &Packet) -> (Packet, Vec3) {
         use ShaderNode::*;
         let vec3 = |q: [f32; 4]| Vec4::from_array(q).truncate();
         let p = vec3(s[0]);
@@ -386,12 +412,12 @@ impl GraphProgram {
                 }
             };
         }
-        if s[5][2] == 7. {
-            return studio::encode(match self.g.world.camera_backdrop {
+        (
+            out,
+            match self.g.world.camera_backdrop {
                 ColorSocket::Constant(c) => Vec3::from_array(c),
                 ColorSocket::Node(i) => values[i.0 as usize],
-            });
-        }
-        studio::shade(&out)
+            },
+        )
     }
 }

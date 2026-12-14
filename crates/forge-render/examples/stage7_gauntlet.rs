@@ -13,7 +13,7 @@ fn png_donor(data: &[u8]) -> Fallible<(Vec<u8>, u32, u32)> {
     let mut decoder = png::Decoder::new(Cursor::new(data.get(base..base + len).ok_or("chunk")?));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info()?;
-    let mut rgb = vec![0; reader.output_buffer_size()];
+    let mut rgb = vec![0; reader.output_buffer_size().ok_or("oversized PNG")?];
     let frame = reader.next_frame(&mut rgb)?;
     let out = match frame.color_type {
         png::ColorType::Rgb => rgb

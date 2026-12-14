@@ -511,6 +511,7 @@ mod tests {
                 id: "seam".into(),
                 ..Default::default()
             }],
+            ..Default::default()
         };
         let p = BakedPbr {
             width: 64,

@@ -3,10 +3,10 @@
 The engine is Rust. Optional external verification is PowerShell for hidden Windows child launches and the 21-process wall-clock measurement, and Khronos glTF-Validator for interoperability.
 
 ```text
-forge3d analyze-imported input.glb ImportedAssetReport.json
-forge3d retopo-compare input.glb new-retopo-proof [--part <id>]
-forge3d stage6-checkpoint helio_v2_textured.glb new-cloud-proof
-forge3d stage6-rtx helio_v2_textured.glb new-native-proof
+forge3d bench analyze-imported input.glb ImportedAssetReport.json
+forge3d bench retopo-compare input.glb new-retopo-proof [--part <id>]
+forge3d bench stage6-checkpoint helio_v2_textured.glb new-cloud-proof
+forge3d bench stage6-rtx helio_v2_textured.glb new-native-proof
 ```
 
 All are file-only. The Windows benchmark uses the strict RTX route; it will not substitute an iGPU, a 4060 Ti, CPU, or llvmpipe for the requested NVIDIA RTX 4060. The native proof launcher is `forge-viewer/windows-stage6-checkpoint.ps1` and records executable/input SHA-256 and child output. The scene and original GLB do not change in the checkpoint run. Painted Helio and the six-frame Kestrel timing experiment are distinct outputs.

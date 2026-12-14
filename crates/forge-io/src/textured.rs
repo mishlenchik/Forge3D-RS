@@ -543,6 +543,7 @@ pub(crate) fn decode_frame(
     let scene = Scene {
         name: scene.name().unwrap_or("Baked PBR").into(),
         parts,
+        ..Default::default()
     };
     validate_scene(&scene)?;
     let result = TexturedPbrGlb {

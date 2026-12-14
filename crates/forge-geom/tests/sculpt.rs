@@ -340,6 +340,7 @@ fn joint_limits_keep_socket_anchor() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
     let mut j = KinematicJoint {
         id: "hinge".into(),

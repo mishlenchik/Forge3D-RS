@@ -1,4 +1,4 @@
-# Forge3D-RS · v0.7.0
+# Forge3D-RS · v0.8.0
 
 [Русский](README.ru.md) · [Agent skill](.agents/skills/forge3d-rs/SKILL.md) · [CLI](crates/forge-cli/USAGE.md) · [Architecture](PLAN.md)
 
@@ -21,6 +21,25 @@ forge3d render lamp.glb lamp.png 1280 960
 ```
 
 Run `forge3d preview --live lamp.glb` to open the interactive viewport. Keep stdin open. Use `forge3d preview --live-bench lamp.glb` for a windowless IPC test.
+
+## Winter City and declarative recipes
+
+From the repository root, run `forge3d validate examples/winter_city_v08.yaml`, then `forge3d render examples/winter_city_v08.yaml city.png 1600 1000 --beauty --camera street`. Omit `--beauty` for the four-panel sheet. Internal fixtures are under `forge3d bench --help`.
+
+For a smaller scene, run the following in a fresh directory with the binary on PATH. The [YAML example](crates/forge-agent/src/mcp/example.yaml) includes Euler XYZ degrees, bevels, sky, point/spot/directional lights, a named camera, a procedural snow shader and a projected mural. The last command replays the same operations over MCP and writes two PNGs and a GLB to a separate folder.
+
+```sh
+forge3d schema > recipe.schema.json
+forge3d schema --format yaml-example > dusk.yaml
+forge3d validate dusk.yaml
+forge3d render dusk.yaml dusk.png 960 640 --beauty --camera street
+forge3d render dusk.yaml sheet.png 1280 960 --diagnostic
+forge3d export dusk.yaml dusk.glb
+mkdir dusk-session
+forge3d schema --format mcp-example | forge3d mcp dusk-session Dusk
+```
+
+The schema describes ordered **recipes**, not resolved meshes. Each `op` becomes the MCP tool name; pass the rest of that mapping as its arguments. See [exact YAML and MCP inputs](.agents/skills/forge3d-rs/SKILL.md). Geometry references, shader wiring and file access are checked at runtime. Review deep `overlap_warnings` separately from shallow `surface_contacts` (<5 mm); explicit parent/child joints and attached decorations are filtered.
 
 ## A GLB through the pipeline
 

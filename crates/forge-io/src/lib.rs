@@ -1,6 +1,7 @@
 //! Local, pure-Rust glTF 2.0, OBJ and binary STL interchange.
 mod animated;
 mod baked;
+mod declarative;
 mod document;
 mod gltf_format;
 mod live;

@@ -9,6 +9,7 @@ fn figure(mesh: Mesh) -> Scene {
             mesh,
             ..Default::default()
         }],
+        ..Default::default()
     }
 }
 fn limb() -> Mesh {

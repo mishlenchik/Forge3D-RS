@@ -71,7 +71,7 @@ pub fn pose_world_matrices(s: &Skeleton, pose: &BonePose) -> Result<Vec<Mat4>> {
     }
     let mut out = Vec::with_capacity(s.bones.len());
     for b in &s.bones {
-        let mut t = b.bind;
+        let mut t = b.bind.resolved();
         let q = bounded(
             pose.get(&b.name).copied().unwrap_or(Quat::IDENTITY),
             b.limits,

@@ -13,6 +13,7 @@ fn scene(parts: Vec<Part>, sha: &str) -> Scene {
     Scene {
         name: format!("Barramundi / {sha}"),
         parts,
+        ..Default::default()
     }
 }
 fn uv_band(m: &Mesh, offset: u32, height: u32) -> Any<(Mesh, usize)> {

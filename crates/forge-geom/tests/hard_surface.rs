@@ -28,6 +28,7 @@ fn scene(a: Mesh, b: Mesh) -> Scene {
     Scene {
         name: "join".into(),
         parts: vec![part("target", a, Vec3::ZERO), part("child", b, Vec3::ZERO)],
+        ..Default::default()
     }
 }
 fn near(a: f64, b: f64) {

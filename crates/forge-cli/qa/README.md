@@ -1,8 +1,8 @@
 # Rig and release probes
 ```sh
-forge3d helio-v2 out --preview-only
-forge3d helio-v2 out                  # complete render/export and raw diagnostics
-forge3d helio-v2 out --no-render      # quicker geometric checks and animated GLB only
+forge3d bench helio-v2 out --preview-only
+forge3d bench helio-v2 out                  # complete render/export and raw diagnostics
+forge3d bench helio-v2 out --no-render      # quicker geometric checks and animated GLB only
 forge3d rig_auto_bind in.json bound.json
 forge3d pose_set bound.json pose.json posed.json dual_quaternion
 forge3d pose_clearance_audit bound.json pose.json dual_quaternion reviewed_options.json
@@ -40,12 +40,12 @@ included in the five-millisecond wall-time target.
 ## Stage 5: surface pipeline
 
 ```bash
-forge3d surface-study output/surface-2k 2048 --preview-only
-forge3d surface-study output/surface-2k 2048
-forge3d surface-study output/surface-4k 4096
+forge3d bench surface-study output/surface-2k 2048 --preview-only
+forge3d bench surface-study output/surface-2k 2048
+forge3d bench surface-study output/surface-4k 4096
 NODE_PATH=/path/to/node_modules \
   node crates/forge-io/qa/validate_baked_glb.cjs output/surface-2k/surface_study.glb output/surface-2k/khronos.json 2048
-forge3d gpu-smoke output/native_gpu_frame.png
+forge3d bench gpu-smoke output/native_gpu_frame.png
 ```
 
 The coupon fuses a chamfered hard-surface plate and organic sphere, cuts a real bore, unwraps

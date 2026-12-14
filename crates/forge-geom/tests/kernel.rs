@@ -347,6 +347,7 @@ fn spatial_contacts_and_separation() {
     let mut scene = Scene {
         name: "contacts".into(),
         parts: vec![part("a", 0.), part("b", 0.9), part("c", 1.9), part("d", 4.)],
+        ..Default::default()
     };
     let report = spatial_report(&scene, 0.001).unwrap();
     assert_eq!(report.clipping, vec![["a".to_string(), "b".to_string()]]);

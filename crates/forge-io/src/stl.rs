@@ -98,6 +98,7 @@ pub fn load(path: &Path, bytes: &[u8]) -> Result<Scene> {
             mesh,
             ..Part::default()
         }],
+        ..Default::default()
     })
 }
 fn print_mesh(scene: &Scene) -> Result<Mesh> {

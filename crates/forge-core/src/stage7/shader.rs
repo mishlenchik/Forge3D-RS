@@ -6,15 +6,46 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShaderNodeId(pub u16);
 
+// Explicit single-key mappings keep YAML and JSON identical rather than
+// requiring YAML-specific !node tags for non-internally-tagged fields.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum SocketWire<T> {
+    Constant { constant: T },
+    Node { node: ShaderNodeId },
+}
+macro_rules! socket_wire {
+    ($socket:ident, $ty:ty) => {
+        impl From<SocketWire<$ty>> for $socket {
+            fn from(value: SocketWire<$ty>) -> Self {
+                match value {
+                    SocketWire::Constant { constant } => Self::Constant(constant),
+                    SocketWire::Node { node } => Self::Node(node),
+                }
+            }
+        }
+        impl From<$socket> for SocketWire<$ty> {
+            fn from(value: $socket) -> Self {
+                match value {
+                    $socket::Constant(constant) => Self::Constant { constant },
+                    $socket::Node(node) => Self::Node { node },
+                }
+            }
+        }
+    };
+}
+socket_wire!(ScalarSocket, f32);
+socket_wire!(ColorSocket, [f32; 3]);
+
 /// Linear, normalized scalar. Procedural scalar producers must return 0..=1.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(from = "SocketWire<f32>", into = "SocketWire<f32>")]
 pub enum ScalarSocket {
     Constant(f32),
     Node(ShaderNodeId),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(from = "SocketWire<[f32;3]>", into = "SocketWire<[f32;3]>")]
 pub enum ColorSocket {
     Constant([f32; 3]),
     Node(ShaderNodeId),

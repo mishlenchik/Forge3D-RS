@@ -42,6 +42,7 @@ fn transform(matrix: Mat4) -> Result<Transform> {
         return Err(error("GLB joint bind has shear"));
     }
     Ok(Transform {
+        rotation_deg: None,
         scale,
         rotation,
         translation,

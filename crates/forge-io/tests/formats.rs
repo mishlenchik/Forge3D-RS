@@ -60,8 +60,10 @@ fn fixture() -> Scene {
                     emissive: [0.12, 1.7, 0.2],
                     transmission: 0.6,
                 },
+                ..Default::default()
             },
         ],
+        ..Default::default()
     }
 }
 #[test]
@@ -605,6 +607,7 @@ fn textured_rig_roundtrip_decodes_exact_embedded_maps_materials_and_animated_pos
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         },
         skeleton: Skeleton {
             bones: vec![
@@ -946,4 +949,69 @@ fn live_projection_checks(path: &std::path::Path) {
         )
         .unwrap();
     assert_ne!(asset.local_pose(bone).unwrap(), pose);
+}
+
+#[test]
+fn declarative_punctual_lights_decals_and_graph_bake_to_standard_glb() {
+    use forge_core::{
+        DecalFace, DecalPattern, LightKind, SceneLight, ShaderGraphBinding, SurfaceDecal,
+    };
+    let mut s = fixture();
+    s.decals.push(SurfaceDecal {
+        target: "plate".into(),
+        face: DecalFace::PosY,
+        pattern: Some(DecalPattern::Rings),
+        color: [1., 0., 0., 1.],
+        ..Default::default()
+    });
+    s.shader_bindings.push(ShaderGraphBinding {
+        part: Some("plate".into()),
+        material: None,
+        graph: forge_render::stage7::gauntlet_graph(),
+    });
+    for kind in [LightKind::Point, LightKind::Spot, LightKind::Directional] {
+        s.lights.push(SceneLight {
+            kind,
+            name: format!("{kind:?}"),
+            ..Default::default()
+        });
+    }
+    let f = Fixtures::new();
+    let p = f.0.join("stage8.glb");
+    export_scene(&s, &p).unwrap();
+    let raw = fs::read(&p).unwrap();
+    let parsed = gltf::Gltf::from_slice(&raw).unwrap();
+    let len = u32::from_le_bytes(raw[12..16].try_into().unwrap()) as usize;
+    let doc: serde_json::Value = serde_json::from_slice(&raw[20..20 + len]).unwrap();
+    let lights = &doc["extensions"]["KHR_lights_punctual"]["lights"];
+    assert_eq!(lights[0]["type"], "point");
+    assert_eq!(lights[1]["type"], "spot");
+    assert_eq!(lights[2]["type"], "directional");
+    assert_eq!(
+        doc["nodes"][4]["extensions"]["KHR_lights_punctual"]["light"],
+        2
+    );
+    let mat = &doc["materials"][0];
+    assert!(
+        mat["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"]
+            .as_f64()
+            .unwrap()
+            > 1.
+    );
+    assert_eq!(mat["pbrMetallicRoughness"]["baseColorTexture"]["index"], 0);
+    assert_eq!(
+        mat["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"],
+        1
+    );
+    let view = &doc["bufferViews"][doc["images"][0]["bufferView"].as_u64().unwrap() as usize];
+    let off = view["byteOffset"].as_u64().unwrap() as usize;
+    let len = view["byteLength"].as_u64().unwrap() as usize;
+    let img = forge_core::DecalImage::from_png(&parsed.blob.unwrap()[off..off + len]).unwrap();
+    assert!(img
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|p| p[0] > 250 && p[1] < 5 && p[2] < 5));
+    assert!(img.rgba.as_chunks::<4>().0.iter().any(|p| p[1] > 15));
 }

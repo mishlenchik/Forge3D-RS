@@ -1,0 +1,45 @@
+name: Dusk
+commands:
+  - op: create_part
+    id: wall
+    label: Snowflake mural
+    primitive: {type: box, size: [3, 2, 0.2]}
+    transform: {translation: [0, 1, 0], rotation_deg: [0, -12, 0]}
+    material: {name: snow, roughness: 0.78, base_color: [0.67, 0.78, 0.95, 1]}
+  - {op: apply_modifier, id: wall, modifier: {type: bevel, width: 0.04}}
+  - op: create_part
+    id: sconce
+    parent: wall
+    contact_role: surface_attached
+    primitive: {type: cylinder, radius: 0.12, height: 0.08}
+    transform: {translation: [-1, 0.5, 0.14], rotation_deg: [90, 0, 0]}
+    material: {emissive: [8, 3, 0.7]}
+  - op: set_environment
+    environment: {sky_color: [0.13, 0.2, 0.36], sky_top: [0.012, 0.02, 0.08], fog_density: 0.01}
+  - op: add_light
+    light: {name: porch, kind: point, position: [-1, 1.5, 0.8], color: [1, 0.55, 0.19], intensity: 3, radius: 0.15}
+  - op: add_light
+    light: {name: moon, kind: directional, direction: [1, -2, -1], color: [0.44, 0.63, 1], intensity: 1}
+  - op: add_light
+    light: {name: accent, kind: spot, position: [2, 3, 3], direction: [-2, -2, -3], intensity: 7}
+  - op: set_camera
+    camera: {name: street, position: [0, 1.5, 4.5], target: [0, 1, 0], fov_deg: 39}
+  - op: assign_shader_graph
+    binding:
+      material: snow
+      graph:
+        nodes:
+          - {type: noise, scale: 28, octaves: 3, seed: 11}
+          - type: color_ramp
+            factor: {node: 0}
+            stops: [{at: 0, linear_rgb: [0.4, 0.5, 0.8]}, {at: 1, linear_rgb: [0.9, 0.95, 1]}]
+          - type: principled_bsdf
+            base_color: {node: 1}
+            roughness: {constant: 0.8}
+            metallic: {constant: 0}
+            subsurface: {weight: {constant: 0.1}, radius_m: [0.01, 0.02, 0.03]}
+            transmission: {weight: {constant: 0}, ior: 1.33}
+        surface: 2
+        world: {hdri_key: night, lighting_strength: 1, camera_backdrop: {constant: [0, 0, 0]}}
+  - op: apply_decal
+    decal: {target: wall, face: pos_z, pattern: snowflakes, center: [0.6, 0.5], size: [0.44, 0.66], color: [0.02, 0.08, 0.28, 1]}

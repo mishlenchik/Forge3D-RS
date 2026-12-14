@@ -10,11 +10,11 @@ target/release/forge3d preview lamp.glb
 python3 crates/forge-cli/examples/mcp_lamp.py target/release/forge3d output
 ```
 
-The CLI can read a resolved Forge3D Scene JSON/YAML file, a recipe with `name` and an ordered `commands` array, or a supported interchange asset selected by extension. `forge3d run recipe.yaml resolved.json` writes the editable scene. `forge3d validate` treats an empty or non-watertight scene as a nonzero exit code; AABB/OBB overlap candidates are reported but not treated as topology errors.
+The CLI can read a resolved Forge3D Scene JSON/YAML file, a recipe with `name` and an ordered `commands` array, or a supported interchange asset selected by extension. `forge3d run recipe.yaml resolved.json` writes the editable scene. `forge3d validate` treats an empty or non-watertight scene as a nonzero exit code; deep interpenetrations are listed in `overlap_warnings`; shallow contacts (<5 mm) are reported separately in `surface_contacts`.
 
-Each command is a mapping tagged by `op`: `create_part`, `transform_part`, `apply_modifier`, `boolean_op`, `set_material`, `checkpoint`, `rollback`. Primitives, modifiers and placements are tagged by `type`. See the example for JSON/YAML-compatible command structure, and request MCP `tools/list` for schema. Coordinates are right-handed and Y-up. TRS translation, rotation ([x,y,z,w] quaternion), and scale are relative to parent; placement is evaluated in world space. Transform fields default to identity as a replacement; placement-only leaves other fields unchanged. Direct children move with a transformed parent. `flush_with` solves exact support contact from projected world triangles, `snap_to_surface` casts to actual target triangles, and `mirror_across` reflects geometry across a world axis plane. A failed edit leaves the scene untouched.
+Run `forge3d schema` for the complete Draft 2020-12 recipe schema or `forge3d schema --format yaml-example` for a runnable recipe. Use `render <input.yaml> <output.png> --beauty --camera street` for a clean frame or `--diagnostic` for four views. Each command is a mapping tagged by `op`, for example: `create_part`, `transform_part`, `apply_modifier`, `boolean_op`, `set_material`, `checkpoint`, `rollback`. Primitives, modifiers and placements are tagged by `type`. See the example for JSON/YAML-compatible command structure, and request MCP `tools/list` for schema. Coordinates are right-handed and Y-up. TRS translation, rotation (`rotation_deg` fixed XYZ or `rotation` [x,y,z,w] quaternion), and scale are relative to parent; placement is evaluated in world space. Transform fields default to identity as a replacement; placement-only leaves other fields unchanged. Direct children move with a transformed parent. `flush_with` solves exact support contact from projected world triangles, `snap_to_surface` casts to actual target triangles, and `mirror_across` reflects geometry across a world axis plane. A failed edit leaves the scene untouched.
 
-MCP uses one UTF-8 JSON-RPC message per line, no stdout progress logs, and standard initialize / initialized notification / tools/list / tools/call. Start it with `forge3d mcp OUTPUT_DIRECTORY [SCENE_NAME]`; the directory must exist. Output paths are relative to it, cannot escape via symlinks or traversal, and only allowed mesh/image extensions are accepted. All tool results, including tool execution errors, include triangle count, world-space bounding box, watertight status and possible oriented-bounds overlap pairs in `structuredContent.telemetry`. Potential floating parts and disconnected assemblies are also listed. These proximity warnings can include intentional mechanical joints, are capped at 128, and are not narrow-phase intersection proofs. `checkpoint` saves an in-memory revision (up to 128); `rollback` restores a named revision. Use CLI `--no-default-features` at build time to omit the optional GUI:
+MCP uses one UTF-8 JSON-RPC message per line, no stdout progress logs, and standard initialize / initialized notification / tools/list / tools/call. Start it with `forge3d mcp OUTPUT_DIRECTORY [SCENE_NAME]`; the directory must exist. Output paths are relative to it, cannot escape via symlinks or traversal, and only allowed mesh/image extensions are accepted. All tool results, including tool execution errors, include triangle count, world-space bounding box, watertight status and deep overlap pairs in `structuredContent.telemetry`. Potential floating parts and disconnected assemblies are also listed. Overlap warnings exclude declared parent/child and attached parts and are capped at 128. Use the conservative pose audit for engineering checks. `checkpoint` saves an in-memory revision (up to 128); `rollback` restores a named revision. Use CLI `--no-default-features` at build time to omit the optional GUI:
 
 ```sh
 cargo build --release -p forge-cli --no-default-features
@@ -40,7 +40,7 @@ The industrial lamp demo writes `lamp_final.glb`, `lamp_diagnostic_4view.png` an
 
 ```sh
 forge3d skill
-forge3d demo-owl output
+forge3d bench demo-owl output
 forge3d inspect output/hybrid_hero_recipe.json
 forge3d render_closeup output/hybrid_hero.glb cranium matcap_terracotta_clay closeup.png
 ```
@@ -63,8 +63,8 @@ rebuild the approved 607-chart HELIO atlas, bake its per-face materials at 2048Â
 with 64 ambient-occlusion samples, and export the embedded PBR rig:
 
 ```sh
-forge3d helio-pbr output-helio
-forge3d textured-preview presentation.png --input output-helio/helio_v2_textured.glb
+forge3d bench helio-pbr output-helio
+forge3d bench textured-preview presentation.png --input output-helio/helio_v2_textured.glb
 ```
 
 The bake records validated UV statistics, exact artifact SHA-256 hashes, and the
@@ -77,7 +77,7 @@ For Windows hardware evidence, run the headless native command on the RTX 4060
 host through the no-window wrapper, not through the interactive viewer:
 
 ```text
-forge3d.exe gpu-smoke frame.png --input output-helio/helio_v2_textured.glb
+forge3d.exe bench gpu-smoke frame.png --input output-helio/helio_v2_textured.glb
 ```
 
 The command requires the discrete NVIDIA RTX 4060 or Laptop GPU on Vulkan or

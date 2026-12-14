@@ -87,6 +87,15 @@ fn encode(film:vec3f)->u32{
 fn main(@builtin(global_invocation_id) id:vec3<u32>){
     if id.x>=arrayLength(&surfaces) {return;}
     let s=surfaces[id.x];
+    if s.detail.z==8.0 {
+        let metal=s.normal.w;
+        let f0=mix(vec3f(0.04),s.base.rgb,metal);
+        let f=f0+(vec3f(1.)-f0)*fifth(1.-s.eye.w);
+        let lit=(vec3f(1.)-f)*s.base.rgb*s.position.rgb*(1.-metal)*(1.-s.base.w)
+              +f*s.normal.rgb+s.eye.rgb*s.base.w*sqrt(s.base.rgb);
+        colors[id.x]=encode(agx((lit*s.detail.x+s.emission.rgb)*s.detail.y));
+        return;
+    }
     let p=s.position.xyz;
     let geometric=s.normal.xyz;
     let v=s.eye.xyz;

@@ -65,6 +65,7 @@ fn heat_binding_welds_uv_seams_and_rigid_parts_have_one_influence() {
         scene: Scene {
             name: "thermal".into(),
             parts: vec![p, q],
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -117,6 +118,7 @@ fn thickness_does_not_filter_misses_or_thin_hits() {
     let mut scene = Scene {
         name: "coupon".into(),
         parts: vec![thin],
+        ..Default::default()
     };
     let r = global_thickness(&scene, 2500, 0.002).unwrap();
     assert_eq!(r.attempted_rays, 2500);

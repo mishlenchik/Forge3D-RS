@@ -53,7 +53,9 @@ fn fixture_scene(mesh: Mesh) -> Scene {
             transform: Transform::default(),
             mesh,
             material: coupon_material(),
+            ..Default::default()
         }],
+        ..Default::default()
     }
 }
 

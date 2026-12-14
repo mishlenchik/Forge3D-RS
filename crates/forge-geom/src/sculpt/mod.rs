@@ -290,7 +290,7 @@ pub fn pose_joint_with_sockets(
         child.parent.as_deref() == Some(&j.parent),
         "joint child must be parented to joint parent",
     )?;
-    let mut trs = child.transform;
+    let mut trs = child.transform.resolved();
     let q = rotation(wanted) * rotation(j.angles_degrees).conjugate();
     trs.rotation = (q * trs.rotation).normalize();
     trs.translation = base - trs.rotation * (offset * trs.scale);

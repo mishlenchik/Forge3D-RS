@@ -1041,6 +1041,7 @@ pub fn helio_v2() -> Result<RigDocument> {
         scene: Scene {
             name: "HELIO v2 · Nocturnal survey automaton".into(),
             parts: vec![],
+            ..Default::default()
         },
         ..Default::default()
     };

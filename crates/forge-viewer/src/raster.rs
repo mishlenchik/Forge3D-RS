@@ -697,6 +697,7 @@ mod tests {
                 },
                 ..Part::default()
             }],
+            ..Default::default()
         };
         let world = World::from_scene(&s).unwrap();
         let camera = Camera::fit(world.bounds);

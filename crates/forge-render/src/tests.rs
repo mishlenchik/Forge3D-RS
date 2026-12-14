@@ -44,10 +44,10 @@ fn clean_suppresses_guides_in_every_panel() -> Result<()> {
     // Legacy mode must still emit the actual guides even if a clean frame
     // was requested just before it.
     render_diagnostic_sheet_with_overlays(&model, &path("guides"), &opts, &guides)?;
-    let mut reader = png::Decoder::new(File::open(path("guides"))?)
+    let mut reader = png::Decoder::new(std::io::BufReader::new(File::open(path("guides"))?))
         .read_info()
         .unwrap();
-    let mut pixels = vec![0; reader.output_buffer_size()];
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
     reader.next_frame(&mut pixels).unwrap();
     drop(reader);
     let mut blue = [0; 4];
@@ -128,8 +128,10 @@ fn posed_skin_heat_and_joint_overlay() -> Result<()> {
     };
     assert!(render_skin_weights(&rig, &pose, "unknown", &path, &opts).is_err());
     render_skin_weights(&rig, &pose, "pivot", &path, &opts)?;
-    let mut reader = png::Decoder::new(File::open(&path)?).read_info().unwrap();
-    let mut pixels = vec![0; reader.output_buffer_size()];
+    let mut reader = png::Decoder::new(std::io::BufReader::new(File::open(&path)?))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
     reader.next_frame(&mut pixels).unwrap();
     drop(reader);
     // Count pixels inside the mesh panel, excluding the legend and text.
@@ -279,6 +281,7 @@ pub(crate) fn fixture() -> Scene {
     Scene {
         name: "Optical module / 48".into(),
         parts,
+        ..Default::default()
     }
 }
 
@@ -304,8 +307,10 @@ fn headless_quad_render() -> Result<()> {
     };
     let backend = render_with_backend(&fixture(), &path, &options)?;
     eprintln!("Rendered {} on {backend:?}", path.display());
-    let mut reader = png::Decoder::new(File::open(&path)?).read_info().unwrap();
-    let mut out = vec![0; reader.output_buffer_size()];
+    let mut reader = png::Decoder::new(std::io::BufReader::new(File::open(&path)?))
+        .read_info()
+        .unwrap();
+    let mut out = vec![0; reader.output_buffer_size().unwrap()];
     let info = reader.next_frame(&mut out).unwrap();
     assert_eq!((info.width, info.height), (options.width, options.height));
     let stride = info.width as usize * 3;
@@ -386,6 +391,7 @@ pub(crate) fn relief(edited: bool) -> Scene {
             material: material_preset("anodized_aluminum").unwrap(),
             ..Default::default()
         }],
+        ..Default::default()
     }
 }
 
@@ -426,8 +432,10 @@ fn closeup_and_overlays() -> Result<()> {
         let backend =
             render_closeup_with_backend(&after, Some(&before), target, style, &out, &opts)?;
         eprintln!("{}: {backend:?}", out.display());
-        let mut reader = png::Decoder::new(File::open(&out)?).read_info().unwrap();
-        let mut pixels = vec![0; reader.output_buffer_size()];
+        let mut reader = png::Decoder::new(std::io::BufReader::new(File::open(&out)?))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut pixels).unwrap();
         assert_eq!((info.width, info.height), (opts.width, opts.height));
         let row = opts.width as usize * 3;

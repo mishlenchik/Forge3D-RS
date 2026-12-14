@@ -460,3 +460,79 @@ pub fn probe_cpu() -> Result<()> {
 pub fn probe_backend() -> Result<Backend> {
     studio::probe(false)
 }
+
+/// Full-bleed camera still. Uses the first camera unless selected by name.
+pub fn render_beauty(
+    scene: &Scene,
+    path: &Path,
+    options: &RenderOptions,
+    camera: Option<&str>,
+) -> Result<Backend> {
+    let mut studio = studio::Studio::new();
+    let rgb = beauty_pixels(scene, options, camera, &mut studio)?;
+    save_png(path, options, &rgb)?;
+    Ok(studio.backend())
+}
+fn beauty_pixels(
+    scene: &Scene,
+    options: &RenderOptions,
+    camera: Option<&str>,
+    studio: &mut studio::Studio,
+) -> Result<Vec<u8>> {
+    validate_single(options)?;
+    let model = mesh::Model::new(scene)?;
+    Ok(raster::scene::draw(
+        &model,
+        options.width as usize,
+        options.height as usize,
+        studio,
+        camera,
+        false,
+    )?
+    .rgb)
+}
+/// Requires at least one successful, device-verified surface dispatch.
+pub fn render_native_beauty_on(
+    scene: &Scene,
+    path: &Path,
+    options: &RenderOptions,
+    camera: Option<&str>,
+    vendor: u32,
+    device_name: &str,
+) -> Result<forge_core::GpuAdapterInfo> {
+    #[cfg(feature = "gpu")]
+    {
+        if vendor == 0 || device_name.trim().is_empty() {
+            return Err(ForgeError("expected GPU vendor and model".into()));
+        }
+        let mut studio = studio::Studio::hardware(Some((vendor, device_name)))?;
+        let rgb = beauty_pixels(scene, options, camera, &mut studio)?;
+        let info = studio.verified_hardware()?;
+        save_png(path, options, &rgb)?;
+        Ok(info)
+    }
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (scene, path, options, camera, vendor, device_name);
+        Err(ForgeError("requires GPU support".into()))
+    }
+}
+/// Select a lens for 01 Studio without changing the world-axis ortho panels.
+pub fn render_diagnostic_camera(
+    scene: &Scene,
+    path: &Path,
+    options: &RenderOptions,
+    camera: Option<&str>,
+) -> Result<Backend> {
+    let Some(name) = camera else {
+        return render_with_backend(scene, path, options);
+    };
+    let mut selected = scene.clone();
+    let idx = scene
+        .cameras
+        .iter()
+        .position(|c| c.name == name)
+        .ok_or_else(|| ForgeError(format!("unknown camera {name:?}")))?;
+    selected.cameras.swap(0, idx);
+    render_with_backend(&selected, path, options)
+}

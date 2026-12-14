@@ -65,6 +65,10 @@ impl Obb {
 pub struct SpatialReport {
     /// Candidate clipping pairs, not an exact triangle intersection test.
     pub clipping: Vec<[String; 2]>,
+    /// Contact (within tolerance) or shallow penetration in validation mode.
+    /// Intentional joints and surface overlays are excluded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surface_contacts: Vec<[String; 2]>,
     /// Isolated parts, relative to other geometric parts (no implicit ground).
     pub floating: Vec<String>,
     /// Connected components, empty for a single assembly.

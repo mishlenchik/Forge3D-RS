@@ -14,7 +14,8 @@ rav1e = { version = "=0.8.1", default-features = false }
 serde_json.workspace = true
 forge-core.workspace = true
 forge-geom.workspace = true
-png = "0.17"
+png.workspace = true
+image = { version = "0.25", default-features = false, features = ["hdr"] }
 ab_glyph = "0.2"
 wgpu = { version = "0.19", default-features = false, features = ["wgsl", "metal", "dx12"], optional = true }
 pollster = { version = "0.3", optional = true }
