@@ -1,0 +1,15 @@
+[package]
+name = "forge-io"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Scene serialization and glTF asset interchange for Forge3D-RS"
+
+[dependencies]
+forge-core.workspace = true
+forge-geom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+png = "0.18"
+gltf = { version = "1.4.1", default-features = false, features = ["utils", "names", "extras", "KHR_materials_transmission", "KHR_materials_emissive_strength"] }

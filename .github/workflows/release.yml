@@ -1,0 +1,71 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            binary: forge3d
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            binary: forge3d.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      TARGET: ${{ matrix.target }}
+      BIN: ${{ matrix.binary }}
+      RUSTFLAGS: -Dwarnings
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Linux windowing dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libegl1-mesa-dev
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET"
+      - run: cargo +stable build --locked --release -p forge-cli --bin forge3d --target "$TARGET"
+      - name: Package binary and license notices
+        run: |
+          mkdir -p dist package/crates/forge-render/assets
+          cp "target/$TARGET/release/$BIN" LICENSE LICENSE-MIT LICENSE-APACHE NOTICE THIRD-PARTY-NOTICES.txt package/
+          cp crates/forge-render/assets/LiberationSans-LICENSE.txt package/crates/forge-render/assets/
+          cd package
+          sha256sum "$BIN" > SHA256SUMS
+          python -m zipfile -c "../dist/forge3d-$TARGET.zip" "$BIN" SHA256SUMS LICENSE LICENSE-MIT LICENSE-APACHE NOTICE THIRD-PARTY-NOTICES.txt crates
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forge3d-${{ matrix.target }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: forge3d-*
+          merge-multiple: true
+          path: dist
+      - name: Publish checksummed release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum forge3d-x86_64-unknown-linux-gnu.zip forge3d-x86_64-pc-windows-msvc.zip > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes *.zip SHA256SUMS

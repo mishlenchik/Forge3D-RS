@@ -1,0 +1,88 @@
+# Forge3D command line and authoring protocol
+
+```sh
+cargo build --release
+target/release/forge3d version
+target/release/forge3d inspect crates/forge-cli/examples/studio-lamp.yaml
+target/release/forge3d export crates/forge-cli/examples/studio-lamp.yaml lamp.glb
+target/release/forge3d render crates/forge-cli/examples/studio-lamp.yaml lamp.png 1800 1200
+target/release/forge3d preview lamp.glb
+python3 crates/forge-cli/examples/mcp_lamp.py target/release/forge3d output
+```
+
+The CLI can read a resolved Forge3D Scene JSON/YAML file, a recipe with `name` and an ordered `commands` array, or a supported interchange asset selected by extension. `forge3d run recipe.yaml resolved.json` writes the editable scene. `forge3d validate` treats an empty or non-watertight scene as a nonzero exit code; AABB/OBB overlap candidates are reported but not treated as topology errors.
+
+Each command is a mapping tagged by `op`: `create_part`, `transform_part`, `apply_modifier`, `boolean_op`, `set_material`, `checkpoint`, `rollback`. Primitives, modifiers and placements are tagged by `type`. See the example for JSON/YAML-compatible command structure, and request MCP `tools/list` for schema. Coordinates are right-handed and Y-up. TRS translation, rotation ([x,y,z,w] quaternion), and scale are relative to parent; placement is evaluated in world space. Transform fields default to identity as a replacement; placement-only leaves other fields unchanged. Direct children move with a transformed parent. `flush_with` solves exact support contact from projected world triangles, `snap_to_surface` casts to actual target triangles, and `mirror_across` reflects geometry across a world axis plane. A failed edit leaves the scene untouched.
+
+MCP uses one UTF-8 JSON-RPC message per line, no stdout progress logs, and standard initialize / initialized notification / tools/list / tools/call. Start it with `forge3d mcp OUTPUT_DIRECTORY [SCENE_NAME]`; the directory must exist. Output paths are relative to it, cannot escape via symlinks or traversal, and only allowed mesh/image extensions are accepted. All tool results, including tool execution errors, include triangle count, world-space bounding box, watertight status and possible oriented-bounds overlap pairs in `structuredContent.telemetry`. Potential floating parts and disconnected assemblies are also listed. These proximity warnings can include intentional mechanical joints, are capped at 128, and are not narrow-phase intersection proofs. `checkpoint` saves an in-memory revision (up to 128); `rollback` restores a named revision. Use CLI `--no-default-features` at build time to omit the optional GUI:
+
+```sh
+cargo build --release -p forge-cli --no-default-features
+```
+
+## Hard-surface workflows
+
+```sh
+target/release/forge3d doctor
+FORGE_RENDER_BACKEND=wgpu target/release/forge3d doctor --gpu
+python3 crates/forge-cli/examples/mcp_industrial_lamp.py target/release/forge3d output --write-recipe output/lamp.json
+target/release/forge3d inspect output/lamp.json
+```
+
+The industrial lamp demo writes `lamp_final.glb`, `lamp_diagnostic_4view.png` and `lamp_qa.json` through real MCP calls. Its optional `lamp.json` captures the same declarative edit sequence for reproducible rebuilds. `doctor` uses an actual lightweight CPU shader packet, the real MCP dispatcher/schemas, and GLB/glTF exporter/importer round trips. `doctor --gpu` also probes the adapter, dispatch and readback; it can legitimately take longer than 50 ms or report CPU fallback. The JSON reports measured elapsed time and whether the latency target was reached, not a guarantee for other computers.
+
+- `add_modifier` appends to a live per-part stack and evaluates from its preserved base mesh. `remove_modifier` and `move_modifier` edit that stack with zero-based indices. Failed edits roll back atomically; checkpoints preserve both geometry and authoring metadata. Legacy `apply_modifier` and an in-place Boolean bake the evaluated geometry and clear the applicable stack. Mesh export and resolved Scene JSON bake final geometry; keep the original recipe for live-stack editing.
+- `set_socket` records a finite part-local position and optional unit direction under a name. Built-ins `top`, `bottom`, `front`, `back`, `left`, `right` and `center` come from evaluated geometry; `inspect_scene` returns world socket positions. `attach_part` moves a child socket to the target socket without rotation or implicit reparenting. Set the part's `parent` at creation when the connection should move as an assembly.
+- New presets: `anodized_aluminum`, `brushed_steel`, `matte_powdercoat`, `warm_brass`, `frosted_acrylic`, and `emissive_led`. Previous names remain valid.
+- Every MCP tool result includes `qa_diagnostics` with bounding box in metres and centimetres, triangle/quad budgets, watertight and non-manifold counts, and suggested commands for floating/clipping candidates. These suggestions are not automatically applied: intentional fastener fits and articulated joints may overlap.
+
+## AI sculpting and spatial workflow
+
+```sh
+forge3d skill
+forge3d demo-owl output
+forge3d inspect output/hybrid_hero_recipe.json
+forge3d render_closeup output/hybrid_hero.glb cranium matcap_terracotta_clay closeup.png
+```
+
+The demo is a Rust MCP client wired into the binary, and it needs no external interpreter. It requests the workflow prompt, uses real ray hits for sculpting, creates articulated hardware, checks the pose, and writes the final GLB, diagnostic sheet, MatCap and AgX close-ups, exact replayable JSON recipe and spatial observation report. Use `--no-render` for geometry-only smoke checks.
+
+MCP `initialize` exposes the same instructions as the CLI. Fetch `forge3d_sculpt_and_build_guide` with `prompts/get`. Detailed tool/input JSON schemas are in `tools/list`.
+
+- Sculpt strokes and stamps accept world coordinates by default, projected rays or UV, or `space: "local"` for model-space positions. World radius on a non-uniform scale is conservatively converted using its smallest axis, with a warning that falloff is elliptical. Mirror/radial axes are local. UV strokes need valid UVs.
+- Use `manage_mask_region` to define a named subset by world box, vertex IDs, or mask threshold. Activating it adds or replaces protected vertices. Restrict a brush's `region` to paint only a named subset; a named region and a painted mask are separate concepts.
+- `inspect_spatial` distinguishes exact triangle ray hits, exact mesh-to-mesh surface separation, and **sampled** wall thickness (exact hit distances on chosen rays, not a proof of global minimum). Its section result includes closed contours, metric area including holes, and reflected-boundary sample deviation. Use `render_preview` with `use_last_section: true` to overlay a section in the diagnostic sheet.
+- All committed MCP edits increment a revision and return a geometry delta. `get_changes_since` reads the last 96 reports with explicit history-truncation detection. Displacement counts are for matched vertices; re-indexed topology is flagged separately. Wall minima are sampled, and are absent when the scope or opposing surface cannot be measured.
+- Author joints on a real scene parent/child pair; `pose_joint` uses a rest definition and absolute bounded degrees requests. GLB/glTF preserve the posed hierarchy, joint metadata and linked sculpt state; preserve the authoring recipe to recover custom socket definitions for future re-posing. OBJ/STL are evaluated-mesh-only.
+- Use `render_closeup` to frame a part, named region, joint or last stroke. Compare-before uses one common camera; use the last stroke target to compare its pre-edit geometry rather than unrelated later operations.
+
+## Final Stage 5 HELIO v2 textures
+
+On a cloud or development host with WGPU, create a fresh directory and reproducibly
+rebuild the approved 607-chart HELIO atlas, bake its per-face materials at 2048²
+with 64 ambient-occlusion samples, and export the embedded PBR rig:
+
+```sh
+forge3d helio-pbr output-helio
+forge3d textured-preview presentation.png --input output-helio/helio_v2_textured.glb
+```
+
+The bake records validated UV statistics, exact artifact SHA-256 hashes, and the
+actual adapter. The camera uses the GLB's validated presentation key at
+`idle_and_scan` 1.65 s; the GLB also retains its playable rig/animation. Cloud
+preview may use a disclosed **software WGPU** adapter and is not native GPU
+evidence.
+
+For Windows hardware evidence, run the headless native command on the RTX 4060
+host through the no-window wrapper, not through the interactive viewer:
+
+```text
+forge3d.exe gpu-smoke frame.png --input output-helio/helio_v2_textured.glb
+```
+
+The command requires the discrete NVIDIA RTX 4060 or Laptop GPU on Vulkan or
+DX12, rejects fallback adapters, and refuses to declare success without the
+embedded 2K maps and pose. Its JSON ties the executable, GLB bytes consumed,
+and PNG produced together using SHA-256. The non-textured `gpu-smoke frame.png`
+remains available for legacy device diagnostics but is not Stage 5 release
+evidence. New outputs never overwrite existing files.

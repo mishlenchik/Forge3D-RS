@@ -1,0 +1,15 @@
+[package]
+name = "forge-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Scene transactions, MCP tools and workflow guidance for Forge3D-RS"
+
+[dependencies]
+forge-core.workspace = true
+forge-geom.workspace = true
+forge-render.workspace = true
+forge-io.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml = "0.9"

@@ -1,0 +1,24 @@
+[package]
+name = "forge-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command-line interface and MCP server for Forge3D-RS"
+
+[[bin]]
+name = "forge3d"
+path = "src/main.rs"
+
+[features]
+default = ["viewer"]
+viewer = ["dep:forge-viewer"]
+
+[dependencies]
+forge-core.workspace = true
+forge-agent.workspace = true
+forge-render.workspace = true
+forge-io.workspace = true
+forge-viewer = { workspace = true, optional = true }
+serde_json.workspace = true
+serde.workspace = true
+forge-geom.workspace = true

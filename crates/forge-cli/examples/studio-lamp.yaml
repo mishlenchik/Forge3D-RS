@@ -1,0 +1,227 @@
+# Nominal height 0.60 m, right-handed Y-up.
+name: Pivot 63 | articulated studio lamp
+commands:
+- op: create_part
+  id: plinth
+  label: Beveled anodized plinth
+  primitive:
+    type: box
+    size:
+    - 0.558
+    - 0.0648
+    - 0.3672
+  transform:
+    translation:
+    - 0.0
+    - 0.0324
+    - 0.0
+  material: anodized_metal
+- op: apply_modifier
+  id: plinth
+  modifier:
+    type: bevel
+    width: 0.0162
+- op: create_part
+  id: post
+  label: Brushed steel upright
+  primitive:
+    type: cylinder
+    radius: 0.0414
+    height: 0.2016
+    segments: 32
+  transform:
+    translation:
+    - -0.1404
+    - 0.0
+    - 0.0
+  placement:
+    type: place_on_top_of
+    target: plinth
+    center: false
+  material: brushed_steel
+- op: create_part
+  id: pivot
+  label: Lower pivot
+  primitive:
+    type: uv_sphere
+    radius: 0.054
+    segments: 28
+    rings: 14
+  transform:
+    translation:
+    - -0.1404
+    - 0.27
+    - 0.0
+  material: anodized_metal
+- op: create_part
+  id: lower-arm
+  label: Lower tension arm
+  primitive:
+    type: cylinder
+    radius: 0.02088
+    height: 0.2808
+    segments: 24
+  transform:
+    translation:
+    - -0.0846
+    - 0.3852
+    - 0.0
+    rotation:
+    - 0
+    - 0
+    - -0.217
+    - 0.9762
+  material: brushed_steel
+- op: create_part
+  id: elbow
+  label: Upper pivot
+  primitive:
+    type: uv_sphere
+    radius: 0.04464
+    segments: 28
+    rings: 14
+  transform:
+    translation:
+    - -0.0288
+    - 0.5112
+    - 0.0
+  material: anodized_metal
+- op: create_part
+  id: upper-arm
+  label: Upper tension arm
+  primitive:
+    type: cylinder
+    radius: 0.01872
+    height: 0.2592
+    segments: 24
+  transform:
+    translation:
+    - 0.09288
+    - 0.5472
+    - 0.0
+    rotation:
+    - 0
+    - 0
+    - -0.60182
+    - 0.79864
+  material: brushed_steel
+- op: create_part
+  id: shade
+  label: Revolved satin ceramic shade
+  primitive:
+    type: lathe
+    profile:
+    - - 0.0
+      - 0.0
+    - - 0.144
+      - 0.0
+    - - 0.1602
+      - 0.01008
+    - - 0.16272
+      - 0.0198
+    - - 0.1548
+      - 0.03024
+    - - 0.1332
+      - 0.045
+    - - 0.108
+      - 0.0702
+    - - 0.0846
+      - 0.0972
+    - - 0.06084
+      - 0.1152
+    - - 0.0468
+      - 0.1224
+    - - 0.0
+      - 0.1224
+    segments: 48
+  transform:
+    translation:
+    - 0.2124
+    - 0.468
+    - 0.0
+  material:
+    name: oxide_ceramic
+    base_color:
+    - 0.34
+    - 0.105
+    - 0.065
+    - 1
+    metallic: 0.04
+    roughness: 0.62
+- op: checkpoint
+  name: assembled
+- op: create_part
+  id: shade-cut
+  label: Temporary cutter
+  primitive:
+    type: cylinder
+    radius: 0.13356
+    height: 0.03852
+    segments: 48
+  transform:
+    translation:
+    - 0.2124
+    - 0.47268
+    - 0.0
+- op: boolean_op
+  left: shade
+  right: shade-cut
+  operation: difference
+- op: create_part
+  id: neck-collar
+  label: Arm mounting collar
+  parent: shade
+  primitive:
+    type: cylinder
+    radius: 0.0378
+    height: 0.04392
+    segments: 32
+  transform:
+    translation:
+    - 0.0036
+    - 0.1188
+    - 0.0
+  material: anodized_metal
+- op: create_part
+  id: shade-rim
+  label: Dark shade rim
+  parent: shade
+  primitive:
+    type: torus
+    major_radius: 0.14652
+    minor_radius: 0.0054
+    segments: 48
+    sides: 12
+  transform:
+    translation:
+    - 0.0
+    - 0.009
+    - 0.0
+  material: anodized_metal
+- op: create_part
+  id: diffuser
+  label: Warm diffuser
+  parent: shade
+  primitive:
+    type: cylinder
+    radius: 0.126
+    height: 0.00792
+    segments: 40
+  transform:
+    translation:
+    - 0.0
+    - 0.01692
+    - 0.0
+  material:
+    name: warm_diffuser
+    base_color:
+    - 0.85
+    - 0.57
+    - 0.27
+    - 1
+    metallic: 0
+    roughness: 0.58
+    emissive:
+    - 0.75
+    - 0.31
+    - 0.09

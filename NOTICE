@@ -1,0 +1,24 @@
+Forge3D-RS
+
+Design credit
+The pure-Rust sculta kernel by wrong-nebula inspired the headless modeling
+and CLI/MCP architecture. Forge3D-RS implements its own kernel; sculta is
+not vendored or linked. Upstream has its own GPL-3.0 license.
+https://github.com/wrong-nebula/sculta
+
+The studio tone mapper uses published AgX Base parameters in an independent
+analytic transform, not an upstream lookup table.
+https://github.com/EaryChow/AgX_LUT_Gen/blob/main/AgXBaseRec2020.py
+
+Sample and font credits
+Barramundi Fish by Microsoft, via Khronos glTF Sample Assets (2017, CC0 1.0).
+The gauntlet renders show a deliberately modified and retopologized specimen.
+https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/BarramundiFish
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Liberation Sans Bold: Google Corporation (2010) and Red Hat, Inc. (2012).
+The bundled font retains its SIL Open Font License 1.1 and reserved names.
+See crates/forge-render/assets/LiberationSans-LICENSE.txt.
+
+Rust dependencies and embedded fonts retain their own licenses.
+See THIRD-PARTY-NOTICES.txt for the Linux and Windows desktop builds.

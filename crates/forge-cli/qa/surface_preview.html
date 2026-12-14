@@ -1,0 +1,68 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>FORGE3D · Surface Lab / 05</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10131b;color:#ecedf2;font:16px Arial,sans-serif;width:1440px;height:900px;padding:52px 58px}
+header{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:28px}h1{font-size:56px;letter-spacing:-.055em;margin:8px 0 0;font-weight:700}
+small,.tag,.cap{font:12px ui-monospace,Consolas,monospace;letter-spacing:.15em;text-transform:uppercase}.red{color:#ff7763}
+header p{color:#a7b0c2;margin:0 0 4px;line-height:1.6}
+main{display:grid;grid-template-columns:900px 404px;gap:20px}.panel{height:625px;position:relative;border:1px solid #383f50;background:#191d2a;overflow:hidden}
+.cap{position:absolute;top:18px;left:20px;z-index:2;background:#171a23dd;padding:8px 10px;color:#dce0ec;pointer-events:none}
+canvas{display:block;width:100%;height:100%}footer{display:flex;justify-content:space-between;margin-top:21px;color:#a7b0c2}
+</style>
+<script type="importmap">{"imports":{"three":"/deps/build/three.module.js","three/addons/":"/deps/examples/jsm/"}}</script>
+<header><div><small class="red">FORGE3D / SURFACE LAB / 05</small><h1>Oxide gimbal seat</h1></div><p>Hard-surface × organic fusion<br><b>Textured GLB, rendered from the exported asset</b></p></header>
+<main><div class="panel" id="studio"><span class="cap">01 · Studio</span></div><div class="panel" id="detail"><span class="cap">02 · Bore / coating detail</span></div></main>
+<footer><small id="material">Loading material…</small><small>Linear maps · AgX display transform</small></footer>
+<script type="module">
+import * as T from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+try {
+  const asset = await new GLTFLoader().loadAsync('/asset.glb');
+  const material = [];
+  asset.scene.traverse(o => {
+    if (!o.isMesh) return;
+    if (!o.geometry.attributes.uv) throw Error('GLB geometry lacks TEXCOORD_0');
+    const entries = Array.isArray(o.material) ? o.material : [o.material];
+    for (const m of entries) {
+      const maps = [m?.map, m?.normalMap, m?.roughnessMap, m?.metalnessMap, m?.aoMap];
+      if (!maps.every(t => t?.image?.width > 0 && t?.image?.height > 0))
+        throw Error('GLB material inputs are missing or not decoded');
+      const [w,h] = [maps[0].image.width,maps[0].image.height];
+      if (!maps.every(t => t.image.width === w && t.image.height === h))
+        throw Error('GLB material texture dimensions disagree');
+      material.push(m);
+    }
+  });
+  if (!material.length) throw Error('GLB has no textured mesh');
+  const box = new T.Box3().setFromObject(asset.scene);
+  const center = box.getCenter(new T.Vector3()), d = box.getSize(new T.Vector3()).length();
+  if (!Number.isFinite(d) || d <= 0) throw Error('GLB bounds are empty or invalid');
+  const light = (color,intensity,pos) => {
+    const l = new T.DirectionalLight(color,intensity);
+    l.position.set(...pos); return l;
+  };
+  function view(id, offset, targetOffset, fov, intensity) {
+    const host = document.getElementById(id);
+    const model = asset.scene.clone();
+    const r = new T.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
+    r.setSize(host.clientWidth,host.clientHeight); host.appendChild(r.domElement);
+    r.toneMapping = T.AgXToneMapping; r.toneMappingExposure=1.22;
+    const s = new T.Scene(); s.background=new T.Color(0x191d2a);
+    const g = new T.PMREMGenerator(r), ambient = new RoomEnvironment();
+    s.environment = g.fromScene(ambient,0.075).texture;
+    s.environmentIntensity=intensity;
+    s.add(model,light(0xd6e5ff,3.9,[-1.5,2.9,1.6]),light(0xffad97,2.4,[1.3,1.7,-2.5]));
+    const camera = new T.PerspectiveCamera(fov,host.clientWidth/host.clientHeight,d*0.005,d*30);
+    camera.position.copy(center).addScaledVector(new T.Vector3(...offset),d);
+    camera.lookAt(center.clone().addScaledVector(new T.Vector3(...targetOffset),d));
+    r.render(s,camera);
+  }
+  view('studio',[0.76,0.86,1.13],[0,0.018,0],32,1.12);
+  view('detail',[0.19,0.52,0.44],[0.04,0.11,0.015],35,1.28);
+  const tex = material[0].map.image;
+  document.getElementById('material').textContent = `${tex.width} × ${tex.height} / Albedo · Normal · Roughness · Metallic · AO`;
+  window.previewReport = {width:tex.width,height:tex.height,materials:material.length,allMaps:true};
+} catch (e) { window.previewError=String(e); throw e; }
+</script>
