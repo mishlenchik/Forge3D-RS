@@ -7,8 +7,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag to publish
-        required: true
+        description: Existing version tag (defaults to the selected ref name)
+        required: false
         type: string
 
 permissions:
@@ -20,12 +20,7 @@ concurrency:
 
 jobs:
   source:
-    # Recover the original missed tag event once, only on the direct fix to main.
-    if: >-
-      github.ref_type == 'tag' ||
-      (github.ref == 'refs/heads/main' &&
-        (github.event_name == 'workflow_dispatch' ||
-         github.event.before == 'd6d8a22cba0703883681f8ccc4f5d87fded503e0'))
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
@@ -34,7 +29,7 @@ jobs:
       - id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || 'v0.7.0' }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           [[ "$TAG" =~ ^v[0-9][0-9A-Za-z._+-]*$ ]]
           sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha)
@@ -126,3 +121,35 @@ jobs:
           sha256sum forge3d-x86_64-unknown-linux-gnu.zip forge3d-x86_64-pc-windows-msvc.zip > SHA256SUMS
           cat SHA256SUMS
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --notes "Built from $SOURCE_SHA" *.zip SHA256SUMS
+
+  checksums:
+    needs: [source, publish]
+    # Backfill the two sidecars once for the release already running at 8381fa9.
+    if: >-
+      !cancelled() && (needs.publish.result == 'success' ||
+        (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+         github.event.before == '8381fa9ced78ecd04b4b43cc8f9c3a2e3e92c6dd'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.source.outputs.tag || 'v0.7.0' }}
+      SOURCE_SHA: ${{ needs.source.outputs.sha || 'd6d8a22cba0703883681f8ccc4f5d87fded503e0' }}
+    steps:
+      - name: Cross-check published assets and attach per-archive SHA-256
+        run: |
+          test "$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)" = "$SOURCE_SHA"
+          gh api "repos/$GH_REPO/releases/tags/$TAG" > release.json
+          for file in SHA256SUMS forge3d-x86_64-unknown-linux-gnu.zip forge3d-x86_64-pc-windows-msvc.zip; do
+            gh release download "$TAG" --pattern "$file"
+            digest=$(sha256sum "$file" | cut -d' ' -f1)
+            test "$(jq -r --arg f "$file" '.assets[] | select(.name == $f) | .digest' release.json)" = "sha256:$digest"
+            if [[ "$file" == *.zip ]]; then
+              test "$(unzip -p "$file" SOURCE_COMMIT)" = "$SOURCE_SHA"
+              sha256sum "$file" > "$file.sha256"
+              grep -Fx -f "$file.sha256" SHA256SUMS
+            fi
+          done
+          gh release upload "$TAG" *.zip.sha256
