@@ -2,13 +2,25 @@
 
 `forge3d preview model.glb` (or a scene JSON file) opens the optional winit/egui studio viewport. Linux needs a graphical X11 session or XWayland; headless modeling and diagnostic rendering do not need a window. The CLI can omit the viewer with `--no-default-features`.
 
-Drag to orbit, right-drag or middle-drag to pan, and scroll to zoom. Use the top bar to switch between Studio PBR, Cavity Clay and depth-tested Wireframe. Click a part in the scene tree to inspect and highlight it. **Frame all** recenters the camera; **Frame selected** or **F** focuses the selected part. With **Live reload** enabled, an atomic replacement of the source file refreshes geometry, materials and scene tree while keeping the camera. A temporarily invalid file leaves the last valid scene visible and reports the parse error. Use **Reload** after editing just an external glTF buffer or MTL.
+Drag to orbit, right-drag or middle-drag to pan, and scroll to zoom. Use the top bar to switch between Beauty AgX, Cavity Clay, Curvature, depth-tested Wireframe and AOV passes. Click a part in the scene tree to inspect and highlight it. **Frame all** recenters the camera; **Frame selected** or **F** focuses the selected part. With **Live reload** enabled, an atomic replacement of the source file refreshes geometry, materials and scene tree while keeping the camera. A temporarily invalid file leaves the last valid scene visible and reports the parse error. Use **Reload** after editing just an external glTF buffer or MTL.
 
 The viewport employs a bounded software rasterizer for scene shading and presents it in the native egui window using OpenGL. It is separate from the high-resolution diagnostic renderer. The in-memory viewport and egui draw tests do not require a native display.
 
+## Live editing and headless passes
+
+`forge3d preview --live model.glb` opens a Studio replica over private pipes. Keep stdin open for the MCP authority. The viewport signals readiness only after native initialization; an unavailable display is an error, not a successful start. `preview --live-headless` replays the same protocol without a window. `preview --live-bench` measures delivery and application, not frame rate or display latency.
+
+Use **Cameras** to recall an authored lens or store up to 16 session-local views. Bookmarks preserve the target, orbit, distance and vertical field of view; they do not rewrite the model. **Play** loops the selected clip locally. A pinned bone pose survives playback and a protected paint region remains a viewport-only tint. Mutations are applied only after the authority acknowledges the edit. Per-primitive embedded UV0 PNG materials are read-only, not one shared editable atlas.
+
+```sh
+forge3d preview --snapshot north.glb mural.png --mode albedo --camera postcard
+```
+
+The 1280×800 snapshot uses the named GLB camera, otherwise the first lens or a fit view. Modes: `beauty`, `clay`, `wireframe`, `curvature`, `albedo`, `normal`, `depth`, `roughness`, `metallic`, `occlusion`, `emission`. Depth is displayed as white near the eye, mid-grey at the target and black by twice the target distance. Emission uses the display transform. These are inspection images, not HDR passes. Use `forge3d render … --beauty` for scene lights, volumetric fog, bloom and indirect lighting.
+
 ## Sculpt inspection
 
-When opening SculptDocument JSON or a Forge-authored GLB/glTF, select a sculpted part to expose its real **Sculpt Layers** weights (0–1) and mute controls. Geometry recalculates immediately; invalid combinations preserve the last valid result. Slider edits are preview-local and do not overwrite the source file. Reloading restores the values authored on disk. The render bar includes **AgX PBR**, view-relative **MatCap Clay**, and **Curvature Heatmap** (blue concave bends and warm convex ridges), alongside wireframe.
+When opening SculptDocument JSON or a Forge-authored GLB/glTF, select a sculpted part to expose its real **Sculpt Layers** weights (0–1) and mute controls. Geometry recalculates immediately; invalid combinations preserve the last valid result. Slider edits are preview-local and do not overwrite the source file. Reloading restores the values authored on disk. The render bar includes **Beauty AgX**, view-relative **Cavity Clay**, and **Curvature** (blue concave bends and warm convex ridges), alongside wireframe.
 
 A native directory watcher requests a repaint on writes and atomic replacements. The first changed frame uses a reduced pixel budget and requests the next frame immediately at the original full resolution; when no watcher is available the app checks file timestamps every 12 ms. Larger textures use up to four CPU row ranges, producing the same color and depth as the single-threaded pass. Run `cargo test --release -p forge-viewer repeated_atomic_save_reloads_preview_and_reports_latency -- --nocapture` for 20 atomic writes on the same 800×530 layout. The test reports reduced and full-resolution egui texture submission separately and verifies both texture sizes. It does not measure native display scan-out or set an upper bound for arbitrary-sized documents.
 

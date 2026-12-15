@@ -24,7 +24,19 @@ Run `forge3d preview --live lamp.glb` to open the interactive viewport. Keep std
 
 ## Winter City and declarative recipes
 
-From the repository root, run `forge3d validate examples/winter_city_v08.yaml`, then `forge3d render examples/winter_city_v08.yaml city.png 1600 1000 --beauty --camera street`. Omit `--beauty` for the four-panel sheet. Internal fixtures are under `forge3d bench --help`.
+Start with [Midnight Line 24](examples/winter_city_showcase.yaml): a tram on wet rails below a clock tower, a tiled fox mural and snow-covered roofs. Run from the repository root with fresh output names.
+
+```sh
+forge3d validate examples/winter_city_showcase.yaml
+forge3d render examples/winter_city_showcase.yaml north.png 1920 1200 --beauty --samples 4 --camera street
+forge3d render examples/winter_city_showcase.yaml sheet.png 2240 1440 --diagnostic --label-page 1 --camera street
+forge3d export examples/winter_city_showcase.yaml north.glb
+forge3d preview --snapshot north.glb mural.png --camera postcard --mode albedo
+```
+
+The scene has 99 parts, 38,104 triangles, four named cameras and ten lights. The diagnostic JSON reports `label_pages`; increase `--label-page` to inspect the remaining labels. The albedo snapshot reads the exported textures through the Studio viewport without opening a window. For the original smaller street, use [winter_city_v08.yaml](examples/winter_city_v08.yaml).
+
+The lit frame combines height-dependent fog and light shafts with a single indirect bounce, screen-space contact shadows, reflections and HDR glare. Occluded and off-screen contributions use a bounded voxel approximation. The GLB carries meshes, embedded maps, perspective cameras and punctual lights. Other viewers need not reproduce Forge's fog, reflections or post-processing.
 
 For a smaller scene, run the following in a fresh directory with the binary on PATH. The [YAML example](crates/forge-agent/src/mcp/example.yaml) includes Euler XYZ degrees, bevels, sky, point/spot/directional lights, a named camera, a procedural snow shader and a projected mural. The last command replays the same operations over MCP and writes two PNGs and a GLB to a separate folder.
 
@@ -40,6 +52,19 @@ forge3d schema --format mcp-example | forge3d mcp dusk-session Dusk
 ```
 
 The schema describes ordered **recipes**, not resolved meshes. Each `op` becomes the MCP tool name; pass the rest of that mapping as its arguments. See [exact YAML and MCP inputs](.agents/skills/forge3d-rs/SKILL.md). Geometry references, shader wiring and file access are checked at runtime. Review deep `overlap_warnings` separately from shallow `surface_contacts` (<5 mm); explicit parent/child joints and attached decorations are filtered.
+
+## A smaller context for agents
+
+```sh
+forge3d schema --list
+forge3d schema --op geo_node_graph --format yaml-example > parcel.yaml
+forge3d validate --preflight parcel.yaml
+forge3d schema --op physics_sim --format mcp-example
+```
+
+`schema --list` summarizes all 26 operations. Use `schema --op NAME` for the exact fields, profile and runnable example, or ask MCP for the `forge3d_recipe` prompt with `{"op":"physics_sim"}`. With an existing part named `parcel`, call `plan_scene_edit` with `{"preflight":{"op":"physics_sim","parts":["parcel"],"steps":40}}`. It estimates cost without allocating output geometry, stepping the solver or replacing an existing preview token. Review the returned limits rather than treating the estimate as success. Then preview `commands` and commit only the reviewed `planHash`.
+
+The [hanging sleeve example](examples/hanging_sleeve.yaml) drives two cloth pins with a Bezier curve and drops a soft body. Its intentionally open cloth is not a printable solid: use `render` or `export` rather than expecting the watertightness gate to pass.
 
 ## A GLB through the pipeline
 

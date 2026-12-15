@@ -14,11 +14,39 @@ The CLI can read a resolved Forge3D Scene JSON/YAML file, a recipe with `name` a
 
 Run `forge3d schema` for the complete Draft 2020-12 recipe schema or `forge3d schema --format yaml-example` for a runnable recipe. Use `render <input.yaml> <output.png> --beauty --camera street` for a clean frame or `--diagnostic` for four views. Each command is a mapping tagged by `op`, for example: `create_part`, `transform_part`, `apply_modifier`, `boolean_op`, `set_material`, `checkpoint`, `rollback`. Primitives, modifiers and placements are tagged by `type`. See the example for JSON/YAML-compatible command structure, and request MCP `tools/list` for schema. Coordinates are right-handed and Y-up. TRS translation, rotation (`rotation_deg` fixed XYZ or `rotation` [x,y,z,w] quaternion), and scale are relative to parent; placement is evaluated in world space. Transform fields default to identity as a replacement; placement-only leaves other fields unchanged. Direct children move with a transformed parent. `flush_with` solves exact support contact from projected world triangles, `snap_to_surface` casts to actual target triangles, and `mirror_across` reflects geometry across a world axis plane. A failed edit leaves the scene untouched.
 
-MCP uses one UTF-8 JSON-RPC message per line, no stdout progress logs, and standard initialize / initialized notification / tools/list / tools/call. Start it with `forge3d mcp OUTPUT_DIRECTORY [SCENE_NAME]`; the directory must exist. Output paths are relative to it, cannot escape via symlinks or traversal, and only allowed mesh/image extensions are accepted. All tool results, including tool execution errors, include triangle count, world-space bounding box, watertight status and deep overlap pairs in `structuredContent.telemetry`. Potential floating parts and disconnected assemblies are also listed. Overlap warnings exclude declared parent/child and attached parts and are capped at 128. Use the conservative pose audit for engineering checks. `checkpoint` saves an in-memory revision (up to 128); `rollback` restores a named revision. Use CLI `--no-default-features` at build time to omit the optional GUI:
+MCP uses one UTF-8 JSON-RPC message per line, no stdout progress logs, and standard initialize / initialized notification / tools/list / tools/call. Start it with `forge3d mcp OUTPUT_DIRECTORY [SCENE_NAME]`; the directory must exist. Output paths are relative to it, cannot escape via symlinks or traversal, and only allowed mesh/image extensions are accepted. Full scene-edit results, including tool execution errors, include triangle count, world-space bounding box, watertight status and deep overlap pairs in `structuredContent.telemetry`. Read-only cost queries, discovery and live sync omit this full telemetry. Potential floating parts and disconnected assemblies are also listed. Overlap warnings exclude declared parent/child and attached parts and are capped at 128. Use the conservative pose audit for engineering checks. `checkpoint` saves an in-memory revision (up to 128); `rollback` restores a named revision. Use CLI `--no-default-features` at build time to omit the optional GUI:
 
 ```sh
 cargo build --release -p forge-cli --no-default-features
 ```
+
+## Agent discovery and read-only cost checks
+
+Start with `forge3d schema --list`, then use `schema --op <name>` for just one JSON Schema and its example. `--format yaml-example` emits a runnable recipe; `--format mcp-example` emits newline-delimited requests including prerequisites. In MCP, `prompts/get` with `name: forge3d_recipe` returns the same catalog; add `arguments: {op: ...}` for one entry. `load_toolset` filters discovery, not permissions.
+
+```sh
+forge3d schema --op geo_node_graph --format yaml-example > parcel.yaml
+forge3d validate --preflight parcel.yaml
+printf '%s\n' '{"op":"physics_sim","parts":["parcel"],"steps":40}' > fall.json
+forge3d validate --preflight fall.json --scene parcel.yaml
+```
+
+The command file accepts one tagged command or a one-command YAML/JSON recipe (4 MiB maximum). Only an explicit `--scene` is evaluated to build context. Physics checks transformed meshes, colliders and pins without advancing time. Geometry estimates count generated vertices and polygon corners without materializing meshes. Bounds can be conservative, deferred geometry may still fail and contacts can raise simulation cost.
+
+Use the equivalent MCP call against the active scene. Omit `--scene`; MCP does not read a base file. A cost query never issues or invalidates `planHash`.
+
+```json
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"plan_scene_edit","arguments":{"preflight":{"op":"physics_sim","parts":["parcel"],"steps":40}}}}
+```
+
+Inspect `structuredContent.result.estimate` on success or `structuredContent.diagnostic` on failure. The JSON Pointer identifies the rejected field (e.g. `/preflight/parts/0`); check `code`, `hint` and optional `requested`/`limit`. CLI failures print the diagnostic as JSON on stdout and exit nonzero. To preview actual edits, send `commands` instead. Review the edits, QA and optional `auto_fix` adjustments, then submit the exact token alone as `{"planHash":"…"}`. No file exports are allowed inside the transaction.
+
+## Lights, effects and output
+
+- Use `set_environment` for sky, relative HDRI and height fog. Fog density is specified at `fog_base_height` and falls exponentially with `fog_height_falloff` per metre above it. `add_light` supports point, directional and spot lights. `set_camera` uses a named perspective camera.
+- `apply_decal` projects an image or a built-in pattern without a second coplanar mesh. Use `assign_shader_graph` for procedural material graphs. A `brick` node samples the dominant world-normal projection and outputs zero at mortar joints.
+- `render --beauty --samples 4` supersamples at twice each dimension (up to 3 MP output); `--samples 1` requests a single sample. For the default diagnostic sheet use `--label-page N` (one-based) and read `label_pages` from the result. In MCP, set `beauty: true` with `samples: 4` or pass `label_page` to `render_preview`.
+- `forge3d preview --snapshot scene.glb albedo.png --camera postcard --mode albedo` checks embedded GLB maps headlessly. It uses the [viewport](../forge-viewer/README.md), not the lit renderer. `forge3d bench --help` lists development-only studies.
 
 ## Hard-surface workflows
 
@@ -34,7 +62,7 @@ The industrial lamp demo writes `lamp_final.glb`, `lamp_diagnostic_4view.png` an
 - `add_modifier` appends to a live per-part stack and evaluates from its preserved base mesh. `remove_modifier` and `move_modifier` edit that stack with zero-based indices. Failed edits roll back atomically; checkpoints preserve both geometry and authoring metadata. Legacy `apply_modifier` and an in-place Boolean bake the evaluated geometry and clear the applicable stack. Mesh export and resolved Scene JSON bake final geometry; keep the original recipe for live-stack editing.
 - `set_socket` records a finite part-local position and optional unit direction under a name. Built-ins `top`, `bottom`, `front`, `back`, `left`, `right` and `center` come from evaluated geometry; `inspect_scene` returns world socket positions. `attach_part` moves a child socket to the target socket without rotation or implicit reparenting. Set the part's `parent` at creation when the connection should move as an assembly.
 - New presets: `anodized_aluminum`, `brushed_steel`, `matte_powdercoat`, `warm_brass`, `frosted_acrylic`, and `emissive_led`. Previous names remain valid.
-- Every MCP tool result includes `qa_diagnostics` with bounding box in metres and centimetres, triangle/quad budgets, watertight and non-manifold counts, and suggested commands for floating/clipping candidates. These suggestions are not automatically applied: intentional fastener fits and articulated joints may overlap.
+- Full scene-edit results include `qa_diagnostics` with bounding box in metres and centimetres, triangle/quad budgets, watertight and non-manifold counts, and suggested commands for floating/clipping candidates. These suggestions are not automatically applied: intentional fastener fits and articulated joints may overlap.
 
 ## AI sculpting and spatial workflow
 

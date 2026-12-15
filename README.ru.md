@@ -24,7 +24,19 @@ forge3d render lamp.glb lamp.png 1280 960
 
 ## Winter City и декларативные сцены
 
-В корне репозитория выполните `forge3d validate examples/winter_city_v08.yaml`, затем `forge3d render examples/winter_city_v08.yaml city.png 1600 1000 --beauty --camera street`. Без `--beauty` получится диагностический лист из четырёх панелей. Внутренние тестовые сцены перенесены в `forge3d bench --help`.
+В [«Полуночном маршруте № 24»](examples/winter_city_showcase.yaml) трамвай едет мимо часовой башни, мозаики с лисой и заснеженных крыш. Запускайте из корня репозитория. Для результатов выбирайте новые имена файлов.
+
+```sh
+forge3d validate examples/winter_city_showcase.yaml
+forge3d render examples/winter_city_showcase.yaml north.png 1920 1200 --beauty --samples 4 --camera street
+forge3d render examples/winter_city_showcase.yaml sheet.png 2240 1440 --diagnostic --label-page 1 --camera street
+forge3d export examples/winter_city_showcase.yaml north.glb
+forge3d preview --snapshot north.glb mural.png --camera postcard --mode albedo
+```
+
+В сцене 99 деталей, 38 104 треугольника, четыре камеры и десять источников света. В JSON-отчёте диагностического листа поле `label_pages` показывает число страниц с подписями. Меняйте `--label-page`, чтобы посмотреть остальные. Снимок альбедо читает текстуры из экспортированного GLB без открытия окна. Первая версия улицы: [winter_city_v08.yaml](examples/winter_city_v08.yaml).
+
+В кадре учитываются высотный туман, лучи света, один отскок непрямого освещения, контактные тени, отражения и свечение ярких источников. Для скрытых поверхностей и объектов за границами кадра используется приближённая воксельная модель. GLB хранит геометрию, встроенные текстуры, перспективные камеры и источники света. Туман, отражения и постобработка в стороннем просмотрщике могут отличаться.
 
 Для короткого примера откройте пустую папку с доступным через PATH бинарником. В [рецепте YAML](crates/forge-agent/src/mcp/example.yaml) есть поворот XYZ в градусах, фаски, небо, три вида света, именованная камера, процедурный снег и рисунок на стене. Последняя команда повторяет тот же сценарий через MCP: две картинки и GLB попадут в отдельную папку.
 
@@ -40,6 +52,19 @@ forge3d schema --format mcp-example | forge3d mcp dusk-session Dusk
 ```
 
 Схема описывает последовательность команд, а не готовый меш. В MCP значение `op` становится именем инструмента, остальные поля передаются как аргументы. [Примеры YAML и MCP](.agents/skills/forge3d-rs/SKILL.md). Ссылки на детали, связи шейдеров и пути к файлам проверяются при выполнении. Глубокие пересечения остаются в `overlap_warnings`, а касания менее 5 мм попадают в `surface_contacts`. Стыки родителя и дочерней детали, а также явно прикреплённый декор не дают ложных предупреждений.
+
+## Как сократить контекст агента
+
+```sh
+forge3d schema --list
+forge3d schema --op geo_node_graph --format yaml-example > parcel.yaml
+forge3d validate --preflight parcel.yaml
+forge3d schema --op physics_sim --format mcp-example
+```
+
+`schema --list` кратко описывает все 26 операций. Команда `schema --op ИМЯ` выводит поля, профиль и пример. Через MCP можно запросить подсказку `forge3d_recipe` с `{"op":"physics_sim"}`. Если деталь `parcel` уже существует, передайте в `plan_scene_edit` только `{"preflight":{"op":"physics_sim","parts":["parcel"],"steps":40}}`. Предварительная оценка не строит выходной меш, не запускает решатель и не заменяет токен текущего плана. Проверьте ограничения: прогноз не гарантирует успех. Затем отправьте `commands` для просмотра и подтвердите проверенный план, передав только `planHash`.
+
+В [примере с подвешенной тканью](examples/hanging_sleeve.yaml) кривая Безье двигает две закреплённые точки рукава, рядом падает мягкое тело. Ткань намеренно открытая, поэтому проверку герметичности она не пройдёт. Для просмотра используйте `render` или `export`.
 
 ## От импорта GLB до анимации
 
