@@ -4,8 +4,8 @@
 use super::{check_hierarchy, world_mesh, Budget, Drive, Elastic, Frame, HalfEdgeMesh, Rigid};
 use crate::{preflight::Forecast, topology, KernelDiagnostic};
 use forge_core::{
-    AnimationCurveBinding, AnimationCurveChannel, PhysicsSimConfig, Result, Scene, SceneBody,
-    SceneBodyKind, Vec3,
+    AnimationCurveBinding, AnimationCurveChannel, KernelSuggestion, PhysicsSimConfig, Result,
+    Scene, SceneBody, SceneBodyKind, Vec3,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -166,19 +166,27 @@ fn body_parameters(i: usize, b: &SceneBody, n: usize, driven: bool) -> Forecast<
 fn check_work(per_step: u64, steps: u32) -> Forecast<u32> {
     let maximum = (WORK / per_step).min(u64::from(MAX_STEPS)) as u32;
     if steps > maximum {
+        // The upper step count assumes no dynamic contact costs. A first
+        // trial uses at most half the fixed budget (or one indivisible step).
+        let trial = (maximum / 2).max(1);
         let hint = if maximum > 0 {
-            format!("reduce to at most {maximum} steps; leave headroom for dynamic contacts")
+            format!("at most {maximum} steps before contacts; try {trial} and recheck dynamic work")
         } else {
             "even one step exceeds the budget; reduce bodies, mesh density, iterations or substeps"
                 .into()
         };
-        return Err(KernelDiagnostic::new(
+        let issue = KernelDiagnostic::new(
             "simulation.work_limit",
             "/steps",
             "simulation work budget exceeded",
             hint,
         )
-        .budget(per_step * u64::from(steps), WORK));
+        .budget(per_step * u64::from(steps), WORK);
+        return Err(if maximum == 0 {
+            issue
+        } else {
+            issue.suggest("/steps", KernelSuggestion::Integer(u64::from(trial)))
+        });
     }
     Ok(maximum)
 }
@@ -216,8 +224,9 @@ pub(super) fn prepare(
         MAX_STEPS as usize,
         "simulation.steps",
         "/steps",
-        "request at most 4096 steps",
-    )?;
+        "request at most 4096 steps; recheck the fixed and dynamic work budgets",
+    )
+    .map_err(|e| e.suggest("/steps", KernelSuggestion::Integer(u64::from(MAX_STEPS))))?;
     limit(
         bindings.len(),
         MAX_BODIES * 6,

@@ -551,6 +551,10 @@ fn detailed_evaluation_keeps_static_and_deferred_budget_fields_intact() {
     let error = g.evaluate_detailed().unwrap_err();
     assert!(g.preflight_detailed().is_ok());
     assert_eq!(
+        serde_json::to_value(&error).unwrap()["suggested_values"]["/nodes/3/grid"],
+        json!([144, 144])
+    );
+    assert_eq!(
         (error.code, error.path.as_str()),
         ("graph.vertex_limit", "/nodes/3/grid")
     );
@@ -580,4 +584,90 @@ fn detailed_evaluation_preserves_dynamic_transform_and_sweep_paths() {
         "graph.sweep",
         "/nodes/0/primitive/path",
     );
+}
+
+fn replay_budget_edit(nodes: Value, path: &str) -> (Value, forge_geom::GeoGraphEstimate) {
+    let g = graph(nodes);
+    let e = g.preflight_detailed().unwrap_err();
+    let mut wire = serde_json::to_value(&g).unwrap();
+    let report = serde_json::to_value(&e).unwrap();
+    let edit = report["suggested_values"][path].clone();
+    assert!(!edit.is_null(), "{e}");
+    *wire.pointer_mut(path).unwrap() = edit.clone();
+    let fixed: GeoNodeGraph = serde_json::from_value(wire).unwrap();
+    let counts = fixed.preflight_detailed().unwrap();
+    assert!(counts.work_units.max <= counts.limits.work_units);
+    assert!(counts.output.vertices.max <= counts.limits.vertices_per_mesh);
+    assert!(counts.output.faces.max <= counts.limits.faces_per_mesh);
+    assert!(counts.output.corners.max <= counts.limits.corners_per_mesh);
+    (edit, counts)
+}
+
+#[test]
+fn repeat_budget_edits_respect_mesh_work_and_shape_instead_of_only_copy_count() {
+    for (grid, want) in [
+        ([256, 256], [204, 204]),
+        ([u32::MAX, 1], [41666, 1]),
+        ([1, u32::MAX], [1, 41666]),
+        ([512, 256], [288, 144]),
+    ] {
+        let (edit, _) = replay_budget_edit(
+            json!([cube(),
+                {"type":"city","input":0,"grid":grid,"spacing":[2,3],"floors":[1,7]}
+            ]),
+            "/nodes/1/grid",
+        );
+        assert_eq!(edit, json!(want));
+    }
+    let (depth, _) = replay_budget_edit(
+        json!([cube(),
+            {"type":"recursive","input":0,"branches":[{},{}],"depth":24,"include_intermediate":true}
+        ]),
+        "/nodes/1/depth",
+    );
+    assert_eq!(depth, 14);
+    let (count, _) = replay_budget_edit(
+        json!([cube(),
+            {"type":"scatter","surface":0,"instance":0,"count":100001,"min_distance":0.005}
+        ]),
+        "/nodes/1/count",
+    );
+    assert_eq!(count, 41666);
+    // A source with seam splits has only a three-vertex lower bound.
+    // A copy limit based on that bound would be too high.
+    let (count, _) = replay_budget_edit(
+        json!([cube(),
+            {"type":"modifier","input":0,"modifier":{"type":"weighted_normals"}},
+            {"type":"scatter","surface":0,"instance":1,"count":100001,"min_distance":0.005}
+        ]),
+        "/nodes/2/count",
+    );
+    assert_eq!(count, 41666);
+
+    let mut nodes = json!([cube()]);
+    for _ in 0..13 {
+        nodes.as_array_mut().unwrap().push(json!({
+            "type":"city","input":0,"grid":[200,200],"spacing":[1,1],"floors":[1,1]
+        }));
+    }
+    let (last, count) = replay_budget_edit(nodes, "/nodes/13/grid");
+    assert_eq!(last, json!([141, 141]));
+    assert_eq!(count.work_units.max, 23_994_336);
+}
+
+#[test]
+fn no_unproven_repeat_edit_when_prior_uncertainty_already_spans_the_work_limit() {
+    let mut nodes = json!([cube()]);
+    for _ in 0..4 {
+        nodes
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"boolean","left":0,"right":0,"op":"union"}));
+    }
+    nodes.as_array_mut().unwrap().push(json!({
+        "type":"city","input":0,"grid":[256,256],"spacing":[1,1],"floors":[1,7]
+    }));
+    let e = graph(nodes).preflight_detailed().unwrap_err();
+    assert_eq!(e.code, "graph.vertex_limit");
+    assert!(e.suggested_values.is_none());
 }

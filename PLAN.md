@@ -60,6 +60,8 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   When offered, `suggested_values` maps graph-relative JSON Pointers to
   candidate replacements. Review them together and re-evaluate the full graph.
   `KernelDiagnostic::under` relocates both error and suggestion pointers.
+  Repeat budgets use upper bounds through the failing node, preserving the
+  longer grid axis. These edits cannot predict later nodes or packing success.
 - `MeshletHierarchy` is a separate, render-only preprocessing path, not a
   replacement for editable topology. It accepts up to 8,388,608 input triangles
   subject to vertex and cluster budgets. Leaf clusters preserve fan triangles;
@@ -93,7 +95,9 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   editing the scene. A diagnostic points into the original request, not the
   solver's sorted order. `minimum_work_units` includes mandatory particle
   probes and grid walks. `max_steps_before_contacts` is optimistic: reserve
-  headroom for actual contacts, sweep iterations and BVH traversal.
+  headroom for actual contacts, sweep iterations and BVH traversal. A suggested
+  step count on a work-limit error is a shorter trial, not a guarantee. No
+  step edit is offered if even one step exceeds the fixed budget.
 - `auto_skin_parts` binds a selection in world space without replacing other
   assignments. `solve_ik_chains` seeds analytic/FABRIK chains and jointly
   refines up to 32 distinct effectors under joint limits. Inspect per-effector
