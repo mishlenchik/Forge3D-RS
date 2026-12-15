@@ -78,6 +78,12 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   vertices. Translation (m) and rotation (rad)
   curves drive rigid motion or pin positions about the initial center, never
   rest scale. No part is published on validation or solver failure.
+  `preflight_scene_motion_detailed` stages the same body geometry and pin
+  constraints without advancing time, creating the static collision BVH or
+  editing the scene. A diagnostic points into the original request, not the
+  solver's sorted order. `minimum_work_units` includes mandatory particle
+  probes and grid walks. `max_steps_before_contacts` is optimistic: reserve
+  headroom for actual contacts, sweep iterations and BVH traversal.
 - `auto_skin_parts` binds a selection in world space without replacing other
   assignments. `solve_ik_chains` seeds analytic/FABRIK chains and jointly
   refines up to 32 distinct effectors under joint limits. Inspect per-effector

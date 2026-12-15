@@ -99,7 +99,9 @@ impl Rigid {
     pub fn new(slot: usize, spec: &SceneBody, top: &HalfEdgeMesh, driver: Drive) -> Result<Self> {
         let mesh = &top.mesh;
         check(
-            top.closed() && mesh.positions.len() <= 2048 && mesh.faces.len() <= 4096,
+            top.closed()
+                && mesh.positions.len() <= super::estimate::RIGID_VERTICES
+                && mesh.faces.len() <= super::estimate::RIGID_FACES,
             "expected closed convex body (at most 2048 welded vertices and 4096 faces)",
         )?;
         let (origin, inverse_inertia) = mass_properties(mesh, f64::from(spec.mass_kg))?;
