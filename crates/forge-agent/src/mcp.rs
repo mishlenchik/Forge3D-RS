@@ -837,7 +837,7 @@ fn tool_list(query: ToolQuery<'_>) -> Vec<Value> {
     }
     add!("load_toolset","Change which Forge3D tool schemas tools/list advertises. The schema order is stable for each profile.",
         schema(json!({"profile":enum_of(&["core","sculpt","paint","rig_anim","render_qa"])}),&["profile"]));
-    add!("plan_scene_edit","Pass preflight alone to estimate one primitive, graph or simulation. Preview commands against if_revision from inspect_scene. Use review_only:true to compare candidates with QA and critique without issuing or cancelling a planHash. auto_fix shows proposed repairs. Commit with the exact planHash alone.",{
+    add!("plan_scene_edit","Pass preflight alone to estimate one primitive, graph or simulation. Preview commands against if_revision from inspect_scene. Use review_only:true to compare candidates with QA and critique without issuing or cancelling a planHash. auto_fix shows proposed repairs. Commit with the exact planHash alone. Preview again after changing any referenced image.",{
         let mut input=schema(json!({"commands":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"object","properties":{"op":string()},"required":["op"],"additionalProperties":true}},
             "preflight":{"type":"object","properties":{"op":enum_of(crate::preflight::OPS)},"required":["op"],"additionalProperties":true,
                 "description":"Same fields as the named MCP tool plus op. For physics, supply active part ids. Costs are bounds, not a topology guarantee."},

@@ -81,6 +81,8 @@ For `simulation.invalid_curve`, inspect `suggested_values`. A proposed `null` re
 3. Compare `result.candidate` (bounds and counts), `qa`, `critique` and `planned_adjustments`. This evaluates the real commands, unlike a cost estimate. It cannot publish a scene, issue a token or invalidate another plan. On a QA refusal, inspect `diagnostic.qa`: counts cover all detected failures, with up to four examples per category. On `transaction.stale_revision`, inspect again and reassess the proposed edit instead of incrementing the revision yourself.
 4. Send the chosen commands with the same `if_revision` and no `review_only` flag to request a new plan. An ordinary preview replaces the pending plan. Review its exact result, then send only `{"planHash":"…"}`. A token is single-use, and no other field is accepted on commit.
 
+Image-backed plans include a content check for every distinct decal and environment image referenced by the candidate, including unchanged parts. `result.checked_assets` reports file count and encoded bytes, not private paths. Limit: 128 files, 64 MiB per file, 128 MiB combined. A geometry-only `review_only` neither reads image bytes nor creates a token. If the file changes or vanishes before commit, `transaction.asset_changed` leaves the scene untouched and consumes the token. Restore or update the image and review a new plan. Committing does not embed or freeze files for later renders.
+
 ### Review an image without writing a file
 
 Add `"frame":"image"` to a `plan_scene_edit` preview to see the candidate **after** any reviewed adjustments. Keep `"review_only":true` while comparing alternatives. Use `"frame":"metrics"` instead for a text-only client. To inspect the current scene, pass these arguments to `inspect_scene`:

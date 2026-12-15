@@ -6,6 +6,9 @@ use crate::diagnostic::field;
 use forge_core::Scene;
 use serde::Deserialize;
 
+mod asset;
+pub(crate) use asset::AssetSeal;
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Mode {
@@ -45,8 +48,12 @@ impl<'a> Recorder<'a> {
     }
     /// A scene might predate the current request. Recheck root confinement
     /// and regular files before a new read, not just when an edit is parsed.
-    fn assets(&self, scene: &Scene) -> DiagnosticResult<()> {
-        let check = |raw: &str, extensions: &[&str]| {
+    fn visit_assets<'s>(
+        &self,
+        scene: &'s Scene,
+        mut visit: impl FnMut(&'s str) -> DiagnosticResult<()>,
+    ) -> DiagnosticResult<()> {
+        let mut check = |raw: &'s str, extensions: &[&str]| {
             let reject = || {
                 field("frame.asset","","image asset is missing or outside this session",
                 "Supply a regular image under this session directory and update the decal or environment.")
@@ -62,7 +69,7 @@ impl<'a> Recorder<'a> {
             if Path::new(&current) != file {
                 return Err(reject());
             }
-            Ok(())
+            visit(raw)
         };
         if let Some(path) = scene
             .environment
@@ -100,7 +107,7 @@ impl<'a> Recorder<'a> {
                 "Inspect summary or parts first, then measure a simplified study.",
             ));
         }
-        self.assets(scene)?;
+        self.visit_assets(scene, |_| Ok(()))?;
         let probe=forge_render::probe_beauty(scene,camera,aspect.unwrap_or(4./3.)).map_err(|_|field(
             "frame.render","","could not render this scene",
             "Validate geometry and source images. Try an existing camera and a supported HDR or PNG asset."))?;

@@ -1,5 +1,6 @@
 //! In-memory two-phase edits: canonical hash, exact revision, scratch QA,
 //! and one atomic publication. No files or non-scene tool side effects.
+use crate::mcp::frame::AssetSeal;
 use crate::{diagnostic, err, spatial, validate_scene, Command, DiagnosticResult, Session};
 use forge_core::{Result, Scene};
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,7 @@ const COLLISION_TOLERANCE_M: f32 = 0.000_001;
 
 pub(crate) struct PendingEdit {
     hash: String,
+    assets: Option<AssetSeal>,
     revision: u64,
     floor_y_m: f32,
     commands: Vec<Value>,
@@ -192,10 +194,17 @@ fn candidate(session: &Session, commands: &[Value]) -> DiagnosticResult<Session>
     Ok(scratch)
 }
 
-fn plan_hash(revision: u64, sequence: u64, floor: f32, commands: &[Value]) -> Result<String> {
+fn plan_hash(
+    revision: u64,
+    sequence: u64,
+    floor: f32,
+    commands: &[Value],
+    assets: Option<&AssetSeal>,
+) -> Result<String> {
     let bytes = serde_json::to_vec(&json!({
-        "domain":"forge3d-plan-scene-edit-v1",
-        "revision":revision,"sequence":sequence,"floor_y_m":floor,"commands":commands
+        "domain":"forge3d-plan-scene-edit-v2",
+        "revision":revision,"sequence":sequence,"floor_y_m":floor,"commands":commands,
+        "assets":assets
     }))
     .map_err(|e| err(e.to_string()))?;
     Ok(crate::sha256(bytes.as_slice())?)
@@ -350,6 +359,16 @@ pub(crate) fn execute_resolving(
                 "candidate":{"part_count":proposed.scene.parts.len(),"triangle_count":proposed.scene.triangle_count(),
                     "world_aabb_m":proposed.scene.bounds()?,"lights":proposed.scene.lights.len(),"cameras":proposed.scene.cameras.len()},
                 "floor":{"axis":"world_y","height_m":floor,"tolerance_m":FLOOR_TOLERANCE_M}});
+            // Only a preview that can issue a token needs to seal external
+            // inputs. A metrics-free, read-only review never reads images.
+            let assets = if request.review_only {
+                None
+            } else {
+                recorder.asset_seal(&proposed.scene)?
+            };
+            if let Some(seal) = &assets {
+                report["checked_assets"] = seal.summary();
+            }
             if let Some(mode) = request.frame {
                 report["frame"] = recorder.capture(
                     &proposed.scene,
@@ -357,6 +376,9 @@ pub(crate) fn execute_resolving(
                     request.aspect_ratio,
                     mode,
                 )?;
+                if assets.is_some() {
+                    recorder.verify_assets(&proposed.scene, assets.as_ref(), false)?;
+                }
             }
             if request.review_only {
                 report["phase"] = "reviewed".into();
@@ -367,11 +389,18 @@ pub(crate) fn execute_resolving(
                 .plan_sequence
                 .checked_add(1)
                 .ok_or_else(|| err("scene plan sequence exhausted"))?;
-            let hash = plan_hash(revision, session.plan_sequence, floor, &commands)?;
+            let hash = plan_hash(
+                revision,
+                session.plan_sequence,
+                floor,
+                &commands,
+                assets.as_ref(),
+            )?;
             report["phase"] = "planned".into();
             report["planHash"] = hash.clone().into();
             session.pending_edit = Some(PendingEdit {
                 hash,
+                assets,
                 revision,
                 commands,
                 floor_y_m: floor,
@@ -392,6 +421,7 @@ pub(crate) fn execute_resolving(
                     session.plan_sequence,
                     pending.floor_y_m,
                     &pending.commands,
+                    pending.assets.as_ref(),
                 )? != pending.hash
             {
                 session.pending_edit = None;
@@ -408,6 +438,7 @@ pub(crate) fn execute_resolving(
             if !qa.passed() {
                 return Err(qa.refusal(false));
             }
+            recorder.verify_assets(&proposed.scene, pending.assets.as_ref(), true)?;
             // None of the scratch state becomes visible until re-application and
             // geometry QA have both succeeded. Checkpoint/rig/UV files and state
             // are not copied back; these commands can only edit scene authorship.

@@ -1324,3 +1324,107 @@ fn shader_socket_suggestions_are_scoped_to_the_draft_and_replay_explicitly() {
     assert_eq!(scene["result"]["revision"], 1);
     assert_eq!(scene["result"]["shader_bindings"], json!([]));
 }
+
+#[test]
+fn plan_hash_tracks_image_bytes_and_existing_scene_assets_not_just_paths() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let file = dir.0.join("poster.png");
+    let paint = |rgba: [u8; 4]| {
+        forge_io::write_baked_png(&file, 1, 1, &rgba, true).unwrap();
+        fs::metadata(&file).unwrap().len()
+    };
+    let red = [255, 16, 24, 255];
+    let blue = [24, 16, 255, 255];
+    let size = paint(red);
+    let request = json!({"commands":[
+        {"op":"create_part","id":"wall","primitive":{"type":"box","size":[1,1,1]},"transform":{"translation":[0,0.5,0]}},
+        {"op":"apply_decal","decal":{"target":"wall","image":"poster.png"}},
+        {"op":"set_environment","environment":{"hdri_path":"poster.png"}}
+    ],"frame":"image","if_revision":0});
+    let token = |reply: &Value| {
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(
+            reply["result"]["checked_assets"],
+            json!({"files":1,"bytes":size})
+        );
+        assert!(!reply.to_string().contains(dir.0.to_str().unwrap()));
+        reply["result"]["planHash"].as_str().unwrap().to_owned()
+    };
+    let refused = |reply: &Value| {
+        assert_eq!(
+            reply["diagnostic"]["code"], "transaction.asset_changed",
+            "{reply}"
+        );
+        assert_eq!(reply["diagnostic"]["path"], "/planHash");
+        assert!(reply.get("state_delta").is_none());
+        assert!(!reply.to_string().contains(dir.0.to_str().unwrap()));
+    };
+    let first = token(&rpc.plan(request.clone()));
+    let picture = rpc.last_image.take().unwrap();
+    // Equal lengths must not be mistaken for equal reviews.
+    assert_eq!(paint(blue), size);
+    refused(&rpc.plan(json!({"planHash":first})));
+    assert!(rpc.last_image.is_none());
+    assert_eq!(
+        rpc.tool("inspect_scene", json!({"view":"summary"}))["result"]["part_count"],
+        0
+    );
+    // A refusal consumes the stale token, even if the previous bytes return.
+    paint(red);
+    assert_eq!(rpc.plan(json!({"planHash":first}))["ok"], false);
+    paint(blue);
+    let second = token(&rpc.plan(request));
+    assert_ne!(rpc.last_image.take().unwrap(), picture);
+    assert_ne!(first, second);
+    // Rewriting the very same image, or editing an unrelated file, is safe.
+    paint(blue);
+    fs::write(dir.0.join("other.txt"), "updated").unwrap();
+    let accepted = rpc.plan(json!({"planHash":second}));
+    assert_eq!(accepted["result"]["revision"], 3);
+    let camera =
+        json!({"commands":[{"op":"set_camera","camera":{"name":"review"}}],"if_revision":3});
+    let missing = token(&rpc.plan(camera.clone()));
+    fs::rename(&file, dir.0.join("old.png")).unwrap();
+    refused(&rpc.plan(json!({"planHash":missing})));
+    paint(blue);
+    let changed = token(&rpc.plan(camera.clone()));
+    paint(red);
+    refused(&rpc.plan(json!({"planHash":changed})));
+    #[cfg(unix)]
+    {
+        let linked = token(&rpc.plan(camera.clone()));
+        fs::hard_link(&file, dir.0.join("alias.png")).unwrap();
+        refused(&rpc.plan(json!({"planHash":linked})));
+    }
+    let current = rpc.tool("inspect_scene", json!({}));
+    assert_eq!(current["result"]["revision"], 3);
+    assert_eq!(current["result"]["cameras"], json!([]));
+    assert_eq!(current["result"]["environment"]["hdri_path"], "poster.png");
+}
+
+#[test]
+fn asset_budget_rejects_before_hashing_or_decoding_an_oversize_preview() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let file = fs::File::create(dir.0.join("large.png")).unwrap();
+    file.set_len(64 * 1024 * 1024 + 1).unwrap();
+    drop(file);
+    let commands = json!([
+        {"op":"create_part","id":"wall","primitive":{"type":"box","size":[1,1,1]},"transform":{"translation":[0,0.5,0]}},
+        {"op":"apply_decal","decal":{"target":"wall","image":"large.png"}}
+    ]);
+    let review = rpc.plan(json!({"commands":commands,"review_only":true}));
+    assert_eq!(review["ok"], true, "{review}");
+    assert!(review["result"].get("checked_assets").is_none());
+    let refused = rpc.plan(json!({"commands":commands,"frame":"image"}));
+    assert_eq!(
+        refused["diagnostic"]["code"], "transaction.asset_limit",
+        "{refused}"
+    );
+    assert!(rpc.last_image.is_none());
+    assert_eq!(
+        rpc.tool("inspect_scene", json!({}))["result"]["revision"],
+        0
+    );
+}
