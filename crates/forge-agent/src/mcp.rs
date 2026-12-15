@@ -17,6 +17,7 @@ mod inspect;
 mod recipe;
 mod world;
 pub use catalog::{command_catalog, command_requests, command_schema, command_yaml};
+pub(crate) use recipe::MATERIAL_PRESETS;
 pub use recipe::{example_requests, recipe_schema, YAML_EXAMPLE};
 
 const MAX_LINE: usize = 4 * 1024 * 1024;
@@ -836,9 +837,9 @@ fn tool_list(query: ToolQuery<'_>) -> Vec<Value> {
     }
     add!("load_toolset","Change which Forge3D tool schemas tools/list advertises. The schema order is stable for each profile.",
         schema(json!({"profile":enum_of(&["core","sculpt","paint","rig_anim","render_qa"])}),&["profile"]));
-    add!("plan_scene_edit","Pass preflight alone to estimate one graph or simulation. Preview commands against if_revision from inspect_scene. Use review_only:true to compare candidates with QA and critique without issuing or cancelling a planHash. auto_fix shows proposed repairs. Commit with the exact planHash alone.",{
+    add!("plan_scene_edit","Pass preflight alone to estimate one primitive, graph or simulation. Preview commands against if_revision from inspect_scene. Use review_only:true to compare candidates with QA and critique without issuing or cancelling a planHash. auto_fix shows proposed repairs. Commit with the exact planHash alone.",{
         let mut input=schema(json!({"commands":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"object","properties":{"op":string()},"required":["op"],"additionalProperties":true}},
-            "preflight":{"type":"object","properties":{"op":enum_of(&["geo_node_graph","physics_sim"])},"required":["op"],"additionalProperties":true,
+            "preflight":{"type":"object","properties":{"op":enum_of(crate::preflight::OPS)},"required":["op"],"additionalProperties":true,
                 "description":"Same fields as the named MCP tool plus op. For physics, supply active part ids. Costs are bounds, not a topology guarantee."},
             "if_revision":{"type":"integer","minimum":0,"description":"Reject a stale commands batch before resolving assets. Use the revision from inspect_scene."},
             "review_only":{"type":"boolean","default":false,"description":"Evaluate the full candidate without changing the current plan token. Send the chosen commands again without this flag to request a planHash."},

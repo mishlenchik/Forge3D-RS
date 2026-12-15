@@ -283,13 +283,8 @@ fn binding(scene: &Scene, b: &ShaderGraphBinding, message: &str) -> Option<EditD
     if invalid_name(name) {
         return Some(field("binding.target", path, message, NAME));
     }
-    if b.graph.validate().is_err() {
-        return Some(field(
-            "binding.graph",
-            "/binding/graph",
-            message,
-            "Check socket types and node order, then select a principled_bsdf as surface.",
-        ));
+    if let Err(issue) = b.graph.validate_detailed() {
+        return Some(issue.under("/binding/graph").into());
     }
     let names = scene.parts.iter().map(|p| {
         if b.part.is_some() {

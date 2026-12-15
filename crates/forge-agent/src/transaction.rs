@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const MAX_COMMANDS: usize = 24;
-const GEOMETRY_BUDGET: usize = 350_000;
+pub(crate) const GEOMETRY_BUDGET: usize = 350_000;
 pub(crate) const FLOOR_TOLERANCE_M: f32 = 0.000_01;
 const COLLISION_TOLERANCE_M: f32 = 0.000_001;
 

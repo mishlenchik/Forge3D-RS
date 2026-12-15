@@ -1100,3 +1100,227 @@ fn declarative_failures_share_precise_fields_without_publishing_bad_edits() {
     assert_eq!(scene["result"]["cameras"].as_array().unwrap().len(), 1);
     assert_eq!(scene["result"]["cameras"][0]["fov_deg"], 55.);
 }
+
+#[test]
+fn primitive_forecasts_and_execution_return_the_same_repairable_errors() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let probe = |primitive: Value| json!({"op":"create_part","id":"parcel","primitive":primitive,"transform":{"translation":[0,0.5,0]}});
+    let simple = probe(json!({"type":"box","size":[1,1,1]}));
+    let original = rpc.plan(json!({"commands":[simple]}));
+    let token = original["result"]["planHash"].as_str().unwrap();
+    let forecast = rpc.plan(json!({"preflight":simple}));
+    assert_eq!(
+        forecast["result"]["transaction_triangles"],
+        json!({"before":0,"after":{"min":12,"max":12},"limit":350000,"status":"within_limit"})
+    );
+    let mesh = &forecast["result"]["estimate"]["output"];
+    assert_eq!(forecast["result"]["revision"], 0);
+    assert_eq!(forecast["result"]["read_only"], true);
+    assert_eq!(mesh["triangles"], json!({"min":12,"max":12}));
+    let graph = json!({"op":"geo_node_graph","id":"copy","graph":{"nodes":[{"type":"primitive","primitive":simple["primitive"]}],"output":0}});
+    assert_eq!(
+        rpc.plan(json!({"preflight":graph}))["result"]["estimate"]["output"],
+        *mesh
+    );
+    fs::write(
+        dir.0.join("box.yaml"),
+        dir.run(&["schema", "--op", "create_part", "--format", "yaml-example"]),
+    )
+    .unwrap();
+    assert_eq!(
+        dir.json(&["validate", "--preflight", "box.yaml"])["result"]["estimate"]["output"],
+        *mesh
+    );
+    let sphere = probe(json!({"type":"uv_sphere","radius":1,"segments":1024,"rings":1024}));
+    let invalid =
+        probe(json!({"type":"sweep","profile":[[0,0],[2,2],[2,0],[0,2]],"path":[[0,0,0],[0,2,0]]}));
+    let with = |key: &str, value: Value| {
+        let mut cmd = simple.clone();
+        cmd[key] = value;
+        cmd
+    };
+    for (bad, code, tail) in [
+        (
+            sphere.clone(),
+            "primitive.profile_limit",
+            "/primitive/rings",
+        ),
+        (
+            invalid,
+            "primitive.profile_intersection",
+            "/primitive/profile/3",
+        ),
+        (
+            probe(json!({"type":"torus","major_radius":1,"minor_radius":-0.2})),
+            "primitive.invalid",
+            "/primitive/minor_radius",
+        ),
+        (
+            with("transform", json!({"scale":[1,0,1]})),
+            "part.transform",
+            "/transform/scale/1",
+        ),
+        (
+            with("material", json!({"base_color":[0,0,2,1]})),
+            "part.material",
+            "/material/base_color/2",
+        ),
+        (
+            with("material", json!({"emissive":[2,1,-0.1]})),
+            "part.material",
+            "/material/emissive/2",
+        ),
+        (
+            with("material", json!("warm_brsaS")),
+            "part.material",
+            "/material",
+        ),
+        (
+            with("material", json!({"metalic":1.0})),
+            "command.unknown_field",
+            "/material/metalic",
+        ),
+        (with("parent", json!("bad")), "part.parent", "/parent"),
+    ] {
+        let check = |reply: &Value, prefix: &str| {
+            let key = format!("{prefix}{tail}");
+            let issue = &reply["diagnostic"];
+            assert_eq!(issue["code"], code, "{reply}");
+            assert_eq!(issue["path"], key, "{reply}");
+            if tail == "/material/metalic" {
+                assert!(issue["hint"].as_str().unwrap().contains("metallic"))
+            }
+            if tail == "/material" {
+                assert!(issue["hint"].as_str().unwrap().contains("warm_brass"))
+            }
+            if tail == "/primitive/rings" {
+                assert_eq!(issue["suggested_values"][&key], 487, "{reply}");
+            }
+        };
+        check(&rpc.plan(json!({"preflight":bad})), "/preflight");
+        check(
+            &rpc.plan(json!({"commands":[bad],"review_only":true})),
+            "/commands/0",
+        );
+        let mut args = bad.clone();
+        args.as_object_mut().unwrap().remove("op");
+        check(&rpc.tool("create_part", args), "");
+        fs::write(
+            dir.0.join("case.json"),
+            json!({"commands":[bad]}).to_string(),
+        )
+        .unwrap();
+        for flag in ["--preflight", "--diagnostics"] {
+            let failed = dir.fail(&["validate", flag, "case.json"]);
+            check(
+                &serde_json::from_slice(&failed.stdout).unwrap(),
+                "/commands/0",
+            );
+        }
+    }
+    // A local suggestion is not an acceptance: replay explicitly on a copy.
+    let mut request = json!({"preflight":sphere});
+    let old = request.clone();
+    let reply = rpc.plan(request.clone());
+    let issue = &reply["diagnostic"];
+    let key = issue["path"].as_str().unwrap();
+    *request.pointer_mut(key).unwrap() = issue["suggested_values"][key].clone();
+    let repaired = rpc.plan(request);
+    assert_eq!(
+        repaired["result"]["estimate"]["output"]["triangles"]["max"],
+        995_328
+    );
+    assert_eq!(
+        repaired["result"]["transaction_triangles"]["status"],
+        "over_limit"
+    );
+    assert_eq!(old["preflight"]["primitive"]["rings"], 1024);
+    let reversal = probe(
+        json!({"type":"sweep","profile":[[0,0],[1,0],[0,1]],"path":[[0,0,0],[0,1,0],[0,0,0]]}),
+    );
+    assert_eq!(rpc.plan(json!({"preflight":reversal}))["ok"], true);
+    let failed = rpc.plan(json!({"commands":[reversal],"review_only":true}));
+    assert_eq!(failed["diagnostic"]["code"], "primitive.sweep");
+    assert_eq!(failed["diagnostic"]["path"], "/commands/0/primitive/path");
+    assert_eq!(
+        rpc.tool("inspect_scene", json!({"view":"summary"}))["result"]["part_count"],
+        0
+    );
+    assert_eq!(rpc.plan(json!({"planHash":token}))["ok"], true);
+    let copy = rpc.plan(json!({"preflight":graph}));
+    assert_eq!(copy["result"]["transaction_triangles"]["after"]["max"], 24);
+    assert_eq!(
+        rpc.plan(json!({"preflight":simple}))["diagnostic"]["code"],
+        "part.duplicate"
+    );
+}
+
+#[test]
+fn shader_socket_suggestions_are_scoped_to_the_draft_and_replay_explicitly() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let part = json!({"op":"create_part","id":"wall","primitive":{"type":"box","size":[1,1,1]},"transform":{"translation":[0,0.5,0]}});
+    assert_eq!(rpc.tool("create_part", part.clone())["ok"], true);
+    let graph = dir.json(&["schema", "--op", "assign_shader_graph"])["examples"][0]["binding"]
+        ["graph"]
+        .clone();
+    let good = json!({"op":"assign_shader_graph","binding":{"part":"wall","graph":graph}});
+    for (loc, bad, code, repair) in [
+        ("/nodes/2/base_color/node", 0, "shader.socket_type", Some(1)),
+        (
+            "/nodes/1/factor/node",
+            1,
+            "shader.forward_reference",
+            Some(0),
+        ),
+        ("/nodes/1/factor/node", 55, "shader.missing_node", Some(0)),
+        ("/surface", 0, "shader.socket_type", Some(2)),
+        ("/nodes/1/stops/1/at", 0, "shader.ramp_order", None),
+        ("/nodes/1/stops/1/linear_rgb/2", 2, "shader.parameter", None),
+    ] {
+        let mut candidate = good.clone();
+        let at = format!("/binding/graph{loc}");
+        *candidate.pointer_mut(&at).unwrap() = bad.into();
+        let check = |packet: &Value, prefix: &str| {
+            let issue = &packet["diagnostic"];
+            let path = format!("{prefix}{at}");
+            assert_eq!(issue["path"], path, "{packet}");
+            assert_eq!(issue["code"], code, "{packet}");
+            if let Some(index) = repair {
+                assert_eq!(issue["suggested_values"][&path], index, "{packet}");
+            } else {
+                assert!(issue.get("suggested_values").is_none());
+            }
+        };
+        let request = json!({"commands":[candidate],"if_revision":1,"review_only":true});
+        let failed = rpc.plan(request.clone());
+        check(&failed, "/commands/0");
+        check(
+            &rpc.tool(
+                "assign_shader_graph",
+                json!({"binding":candidate["binding"]}),
+            ),
+            "",
+        );
+        fs::write(
+            dir.0.join("graph.json"),
+            json!({"commands":[part,candidate]}).to_string(),
+        )
+        .unwrap();
+        let out = dir.fail(&["validate", "--diagnostics", "graph.json"]);
+        check(&serde_json::from_slice(&out.stdout).unwrap(), "/commands/1");
+        if repair.is_some() {
+            let mut reviewed = request.clone();
+            let issue = &failed["diagnostic"];
+            let key = issue["path"].as_str().unwrap();
+            *reviewed.pointer_mut(key).unwrap() = issue["suggested_values"][key].clone();
+            assert_eq!(reviewed["commands"][0], good);
+            let repaired = rpc.plan(reviewed);
+            assert_eq!(repaired["ok"], true, "{repaired}");
+        }
+    }
+    let scene = rpc.tool("inspect_scene", json!({}));
+    assert_eq!(scene["result"]["revision"], 1);
+    assert_eq!(scene["result"]["shader_bindings"], json!([]));
+}

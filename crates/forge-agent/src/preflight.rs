@@ -10,7 +10,7 @@ fn problem(
     code: &'static str,
     path: &str,
     message: impl Into<String>,
-    hint: &str,
+    hint: impl Into<String>,
 ) -> KernelDiagnostic {
     KernelDiagnostic::new(code, path, message, hint)
 }
@@ -31,21 +31,37 @@ pub(super) fn body_path(mut e: KernelDiagnostic, parts: bool) -> KernelDiagnosti
     e
 }
 
+pub(crate) const OPS: &[&str] = &["create_part", "geo_node_graph", "physics_sim"];
+
 impl Session {
     /// Check one procedural edit. Returned counts are bounds in named units,
     /// never promises of elapsed time, memory use, or valid geometric output.
     pub fn preflight(&self, raw: &Value) -> Checked<Value> {
         let op = raw.get("op").and_then(Value::as_str).unwrap_or("");
-        if !matches!(op, "geo_node_graph" | "physics_sim") {
+        if !OPS.contains(&op) {
             return Err(problem(
                 "preflight.unsupported_operation",
                 "/op",
-                "preflight requires one geo_node_graph or physics_sim command",
+                format!("preflight requires one command: {}", OPS.join(", ")),
                 "Use forge3d schema --op geo_node_graph --format yaml-example to see a request.",
             ));
         }
         let command = diagnostic::decode(raw).map_err(|e| *e.detail)?;
-        let (estimate, scope) = match command {
+        let (estimate, scope, added) = match command {
+            Command::CreatePart {
+                id,
+                parent,
+                primitive,
+                transform,
+                material,
+                ..
+            } => {
+                world::resolve_part(&self.scene, &id, parent.as_deref(), transform, material)?;
+                let output = primitive
+                    .preflight_detailed()
+                    .map_err(|e| e.under("/primitive"))?;
+                (json!({"output":output}),"Bounds include split render vertices and polygon corners. Placement and final topology still require evaluation.",output.triangles)
+            }
             Command::GeoNodeGraph {
                 id,
                 parent,
@@ -54,52 +70,9 @@ impl Session {
                 material,
                 ..
             } => {
-                valid_id(&id).map_err(|e| {
-                    problem(
-                        "part.invalid_id",
-                        "/id",
-                        e.to_string(),
-                        "Use a unique part identifier.",
-                    )
-                })?;
-                if self.scene.part(&id).is_some() {
-                    return Err(problem(
-                        "part.duplicate",
-                        "/id",
-                        "the output part already exists",
-                        "Choose a new id; inspect_scene lists existing part names.",
-                    ));
-                }
-                if let Some(parent) = parent {
-                    self.scene.world_matrix(&parent).map_err(|e| {
-                        problem(
-                            "part.parent",
-                            "/parent",
-                            e.to_string(),
-                            "Create the parent first, or omit parent for a root part.",
-                        )
-                    })?;
-                }
-                checked_transform(transform).map_err(|e| {
-                    problem(
-                        "part.transform",
-                        "/transform",
-                        e.to_string(),
-                        "Use one rotation representation and finite, nonzero scale.",
-                    )
-                })?;
-                if let Some(value) = material {
-                    value.resolve().map_err(|e| {
-                        problem(
-                            "part.material",
-                            "/material",
-                            e.to_string(),
-                            "Use a known preset or provide explicit PBR fields.",
-                        )
-                    })?;
-                }
+                world::resolve_part(&self.scene, &id, parent.as_deref(), transform, material)?;
                 let estimate = graph.preflight_detailed().map_err(|e| e.under("/graph"))?;
-                (json!(estimate),"One work unit is a produced vertex or polygon corner. Deferred nodes, placement and final topology require evaluation.")
+                (json!(estimate),"One work unit is a produced vertex or polygon corner. Deferred nodes, placement and final topology require evaluation.", estimate.output.triangles)
             }
             Command::PhysicsSim(sim) => {
                 let shorthand = sim.parts.is_some();
@@ -113,19 +86,34 @@ impl Session {
                     &sim.bindings,
                 )
                 .map_err(|e| body_path(e, shorthand))?;
-                (json!(estimate),"Lower bound before dynamic contacts. No substeps executed; max_steps_before_contacts is optimistic.")
+                (json!(estimate),"Lower bound before dynamic contacts. No substeps executed; max_steps_before_contacts is optimistic.", forge_geom::CountBounds::default())
             }
             _ => {
                 return Err(problem(
                     "preflight.unsupported_operation",
                     "/op",
                     "unsupported operation",
-                    "Use geo_node_graph or physics_sim.",
+                    format!("Use one of: {}.", OPS.join(", ")),
                 ))
             }
         };
+        // The kernel and the transactional QA pass have different limits.
+        // A successful standalone primitive may still be too large to review.
+        let before = self.scene.triangle_count() as u64;
+        let min = before.saturating_add(added.min);
+        let max = before.saturating_add(added.max);
+        let limit = transaction::GEOMETRY_BUDGET as u64;
+        let status = if min > limit {
+            "over_limit"
+        } else if max > limit {
+            "uncertain"
+        } else {
+            "within_limit"
+        };
+        let budget =
+            json!({"before":before,"after":{"min":min,"max":max},"limit":limit,"status":status});
         Ok(
-            json!({"op":op,"revision":self.revision(),"read_only":true,"estimate":estimate,"scope":scope}),
+            json!({"op":op,"revision":self.revision(),"read_only":true,"estimate":estimate,"scope":scope,"transaction_triangles":budget}),
         )
     }
 }

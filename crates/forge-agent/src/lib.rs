@@ -51,13 +51,41 @@ fn default_true() -> bool {
 #[serde(untagged)]
 pub enum MaterialInput {
     Preset(String),
-    Custom(Material),
+    Custom(#[serde(deserialize_with = "RecipeMaterial::deserialize")] Material),
+}
+/// Recipes are closed inputs: a misspelled PBR field must not quietly use the
+/// default. Stored scenes retain the core's permissive, versioned decoder.
+#[derive(Deserialize)]
+#[serde(
+    remote = "Material",
+    default = "Material::default",
+    deny_unknown_fields
+)]
+struct RecipeMaterial {
+    name: String,
+    base_color: [f32; 4],
+    metallic: f32,
+    roughness: f32,
+    emissive: [f32; 3],
+    transmission: f32,
 }
 impl MaterialInput {
-    fn resolve(self) -> Result<Material> {
+    fn resolve(self) -> preflight::Checked<Material> {
         let m = match self {
-            Self::Preset(s) => forge_render::material_preset(&s)
-                .ok_or_else(|| err(format!("unknown studio material {s:?}")))?,
+            Self::Preset(s) => forge_render::material_preset(&s).ok_or_else(|| {
+                let hint = mcp::catalog::closest(&s, mcp::MATERIAL_PRESETS.iter().copied())
+                    .map(|name| format!("Did you mean {name:?}?"))
+                    .unwrap_or_else(|| {
+                        "See forge3d schema --op set_material for presets and PBR fields.".into()
+                    });
+                let name = s.chars().take(64).collect::<String>();
+                forge_core::KernelDiagnostic::new(
+                    "part.material",
+                    "/material",
+                    format!("unknown studio material {name:?}"),
+                    hint,
+                )
+            })?,
             Self::Custom(m) => m,
         };
         validate_material(&m)?;
@@ -697,8 +725,9 @@ fn apply(
             placement,
         }
         .create(scene, || {
-            forge_geom::primitive(&primitive)
-                .map_err(|e| diagnostic::primitive_error(&primitive, e))
+            primitive
+                .evaluate_detailed()
+                .map_err(|e| e.under("/primitive").into())
         })?,
         Command::GeoNodeGraph {
             id,
@@ -1017,16 +1046,45 @@ fn transform_mesh(mesh: &Mesh, matrix: forge_core::Mat4) -> Mesh {
     out
 }
 
-pub(crate) fn checked_transform(t: Transform) -> Result<Transform> {
+pub(crate) fn checked_transform(t: Transform) -> preflight::Checked<Transform> {
     let mut t = t.resolved();
-    if !t.translation.is_finite()
-        || !t.rotation.is_finite()
-        || !t.scale.is_finite()
-        || t.rotation.length_squared() < 1e-12
-        || t.scale.abs().min_element() < 1e-6
-    {
-        return Err(err(
+    let problem = |field: &str, hint: &str| {
+        forge_core::KernelDiagnostic::new(
+            "part.transform",
+            format!("/transform/{field}"),
             "invalid transform: finite translation, quaternion and nonzero scale required",
+            hint,
+        )
+    };
+    if let Some(i) = t
+        .translation
+        .to_array()
+        .into_iter()
+        .position(|x| !x.is_finite())
+    {
+        return Err(problem(
+            &format!("translation/{i}"),
+            "Use a finite translation in metres.",
+        ));
+    }
+    if !t.rotation.is_finite()
+        || !t.rotation.length_squared().is_finite()
+        || t.rotation.length_squared() < 1e-12
+    {
+        return Err(problem(
+            "rotation",
+            "Use a finite unit quaternion [x, y, z, w] or supply rotation_deg instead.",
+        ));
+    }
+    if let Some(i) = t
+        .scale
+        .to_array()
+        .into_iter()
+        .position(|x| !x.is_finite() || x.abs() < 1e-6)
+    {
+        return Err(problem(
+            &format!("scale/{i}"),
+            "Use a finite scale with magnitude at least 0.000001. Omit scale for [1, 1, 1].",
         ));
     }
     t.rotation = t.rotation.normalize();
@@ -1038,15 +1096,36 @@ fn valid_id(id: &str) -> Result<()> {
     }
     Ok(())
 }
-fn validate_material(m: &Material) -> Result<()> {
-    let unit = |v: f32| (0.0..=1.0).contains(&v);
-    if !m.base_color.iter().all(|v| unit(*v))
-        || ![m.roughness, m.metallic, m.transmission]
-            .into_iter()
-            .all(unit)
-        || !m.emissive.iter().all(|v| v.is_finite() && *v >= 0.0)
+fn validate_material(m: &Material) -> preflight::Checked<()> {
+    let problem = |field: &str, hint: &str| {
+        forge_core::KernelDiagnostic::new("part.material",format!("/material/{field}"),"material ranges invalid: color, roughness, metallic, transmission must be within 0..1; emissive nonnegative",hint)
+    };
+    const UNIT: &str = "Supply a normalized value from 0 through 1.";
+    if let Some(i) = m
+        .base_color
+        .into_iter()
+        .position(|x| !(0.0..=1.0).contains(&x))
     {
-        return Err(err("material ranges invalid: color, roughness, metallic, transmission must be within 0..1; emissive nonnegative"));
+        return Err(problem(&format!("base_color/{i}"), UNIT));
+    }
+    for (field, x) in [
+        ("roughness", m.roughness),
+        ("metallic", m.metallic),
+        ("transmission", m.transmission),
+    ] {
+        if !(0.0..=1.0).contains(&x) {
+            return Err(problem(field, UNIT));
+        }
+    }
+    if let Some(i) = m
+        .emissive
+        .into_iter()
+        .position(|x| !x.is_finite() || x < 0.)
+    {
+        return Err(problem(
+            &format!("emissive/{i}"),
+            "Use a nonnegative finite linear RGB channel. Values above 1 can bloom.",
+        ));
     }
     Ok(())
 }

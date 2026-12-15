@@ -15,6 +15,51 @@ pub(super) struct PartInput {
     pub placement: Option<Placement>,
 }
 
+/// Identical guards for read-only cost estimates and actual creation. Resolve
+/// cheap references and PBR inputs before any mesh allocation.
+pub(super) fn resolve_part(
+    scene: &Scene,
+    id: &str,
+    parent: Option<&str>,
+    transform: Transform,
+    material: Option<MaterialInput>,
+) -> preflight::Checked<(Transform, Material)> {
+    use forge_core::KernelDiagnostic;
+    valid_id(id).map_err(|e| {
+        KernelDiagnostic::new(
+            "part.invalid_id",
+            "/id",
+            e.to_string(),
+            "Use 1–128 bytes without control characters.",
+        )
+    })?;
+    if scene.part(id).is_some() {
+        return Err(KernelDiagnostic::new(
+            "part.duplicate",
+            "/id",
+            format!("part {id:?} already exists"),
+            "Choose another id or edit the existing part.",
+        ));
+    }
+    if let Some(p) = parent {
+        scene.world_matrix(p).map_err(|e| {
+            KernelDiagnostic::new(
+                "part.parent",
+                "/parent",
+                e.to_string(),
+                "Create the parent first, or omit parent for a root part.",
+            )
+        })?;
+    }
+    Ok((
+        checked_transform(transform)?,
+        material
+            .map(MaterialInput::resolve)
+            .transpose()?
+            .unwrap_or_default(),
+    ))
+}
+
 impl PartInput {
     pub fn create(
         self,
@@ -31,51 +76,8 @@ impl PartInput {
             material,
             placement,
         } = self;
-        valid_id(&id).map_err(|e| {
-            diagnostic::field(
-                "part.invalid_id",
-                "/id",
-                e.to_string(),
-                "Use 1–128 bytes without control characters.",
-            )
-        })?;
-        if scene.part(&id).is_some() {
-            return Err(diagnostic::field(
-                "part.duplicate",
-                "/id",
-                format!("part {id:?} already exists"),
-                "Choose another id or edit the existing part.",
-            ));
-        }
-        if let Some(p) = &parent {
-            scene.world_matrix(p).map_err(|e| {
-                diagnostic::field(
-                    "part.parent",
-                    "/parent",
-                    e.to_string(),
-                    "Create the parent first, or omit parent for a root part.",
-                )
-            })?;
-        }
-        let transform = checked_transform(transform).map_err(|e| {
-            diagnostic::field(
-                "part.transform",
-                "/transform",
-                e.to_string(),
-                "Use finite translation, nonzero scale and a valid rotation.",
-            )
-        })?;
-        let material = match material {
-            Some(m) => m.resolve().map_err(|e| {
-                diagnostic::field(
-                    "part.material",
-                    "/material",
-                    e.to_string(),
-                    "Use a known preset or explicit PBR fields.",
-                )
-            })?,
-            None => Material::default(),
-        };
+        let (transform, material) =
+            resolve_part(scene, &id, parent.as_deref(), transform, material)?;
         let mesh = generate()?;
         scene.parts.push(Part {
             contact_role,

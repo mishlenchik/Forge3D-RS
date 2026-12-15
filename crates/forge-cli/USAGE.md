@@ -33,6 +33,10 @@ forge3d validate --preflight fall.json --scene parcel.yaml
 
 The command file accepts one tagged command or a one-command YAML/JSON recipe (4 MiB maximum). Only an explicit `--scene` is evaluated to build context. Physics checks transformed meshes, colliders and pins without advancing time. Geometry estimates count generated vertices and polygon corners without materializing meshes. Bounds can be conservative, deferred geometry may still fail and contacts can raise simulation cost.
 
+Use `create_part` for a standalone primitive, `geo_node_graph` for a procedural graph or `physics_sim` for an existing selection. For geometry, read `result.estimate.output`: each count has inclusive `min` and `max` (equal means exact). Vertices include UV and normal splits, and corners count polygon indices. A budget fix can satisfy the kernel but still exceed the scene-wide transaction limit. Check `result.transaction_triangles.status`: `over_limit` cannot fit a plan, `uncertain` spans the limit, and `within_limit` only certifies this one count. Use lower tessellation or fewer instances before requesting a full review.
+
+When a shader socket refers to a missing, later or incompatible node, `diagnostic.path` points to the exact reference. A `suggested_values` entry can identify the only compatible earlier producer. Check its artistic intent before replaying: node indices are zero-based and relative to that graph.
+
 Use the equivalent MCP call against the active scene. Omit `--scene`; MCP does not read a base file. A cost query never issues or invalidates `planHash`.
 
 ```json

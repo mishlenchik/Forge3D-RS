@@ -168,36 +168,3 @@ pub(crate) fn decode_batch(values: Vec<Value>) -> DiagnosticResult<Vec<(String, 
         })
         .collect()
 }
-
-pub(crate) fn primitive_error(
-    primitive: &forge_geom::Primitive,
-    cause: ForgeError,
-) -> EditDiagnostic {
-    use forge_geom::Primitive::*;
-    let path = match primitive {
-        Box { size } => size
-            .to_array()
-            .into_iter()
-            .position(|n| !(n.is_finite() && n > 0.))
-            .map(|i| format!("/primitive/size/{i}"))
-            .unwrap_or_else(|| "/primitive/size".into()),
-        UvSphere { radius, .. }
-        | Icosphere { radius, .. }
-        | Cylinder { radius, .. }
-        | Cone { radius, .. }
-            if !radius.is_finite() || *radius <= 0. =>
-        {
-            "/primitive/radius".into()
-        }
-        Cylinder { height, .. } | Cone { height, .. } if !height.is_finite() || *height <= 0. => {
-            "/primitive/height".into()
-        }
-        _ => "/primitive".into(),
-    };
-    field(
-        "primitive.invalid",
-        path,
-        cause.to_string(),
-        "Use finite positive dimensions in metres and valid tessellation for this primitive.",
-    )
-}

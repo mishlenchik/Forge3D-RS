@@ -16,21 +16,23 @@ fn nonnegative() -> Value {
 fn name() -> Value {
     json!({"type":"string","minLength":1,"maxLength":256,"pattern":"\\S"})
 }
+pub(crate) const MATERIAL_PRESETS: &[&str] = &[
+    "anodized_metal",
+    "matte_clay",
+    "brushed_steel",
+    "frosted_glass",
+    "satin_ceramic",
+    "emissive_accent",
+    "anodized_aluminum",
+    "matte_powdercoat",
+    "warm_brass",
+    "frosted_acrylic",
+    "emissive_led",
+];
+
 pub(super) fn material() -> Value {
     one_of(vec![
-        enum_of(&[
-            "anodized_metal",
-            "matte_clay",
-            "brushed_steel",
-            "frosted_glass",
-            "satin_ceramic",
-            "emissive_accent",
-            "anodized_aluminum",
-            "matte_powdercoat",
-            "warm_brass",
-            "frosted_acrylic",
-            "emissive_led",
-        ]),
+        enum_of(MATERIAL_PRESETS),
         schema(
             json!({"name":string(),"base_color":vector(4,unit()),"metallic":unit(),"roughness":unit(),"emissive":vector(3,nonnegative()),"transmission":unit()}),
             &[],
