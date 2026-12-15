@@ -246,10 +246,16 @@ fn modifier_schema() -> Value {
         tagged(
             "array",
             &[
-                ("count", integer()),
+                (
+                    "count",
+                    json!({"type":"integer","minimum":1,"maximum":10000,"description":"Total placements, including the original."}),
+                ),
                 ("offset", vecn(3)),
                 ("axis", axis),
-                ("angle_degrees", number()),
+                (
+                    "angle_degrees",
+                    json!({"type":"number","default":360,"description":"Total sweep around axis. Step = sweep / count; the end point is excluded."}),
+                ),
                 ("center", vecn(3)),
             ],
             &["count"],

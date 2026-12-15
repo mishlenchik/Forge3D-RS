@@ -92,7 +92,30 @@ impl Session {
                 replaced = input.triangle_count() as u64;
                 let after = if append { target.depth + 1 } else { 0 };
                 let stack = json!({"before":target.depth,"after":after});
-                let estimate = json!({"output":output,"input_triangles":replaced,"stack":stack});
+                let mut estimate =
+                    json!({"output":output,"input_triangles":replaced,"stack":stack});
+                if let Modifier::Array {
+                    count,
+                    axis,
+                    angle_degrees,
+                    ..
+                } = &modifier
+                {
+                    // The prepared layout removes coincident opposing caps.
+                    // Count all placements before subtracting the surviving faces.
+                    let raw = replaced * u64::from(*count);
+                    let step = if axis.is_some() {
+                        *angle_degrees / *count as f32
+                    } else {
+                        0.0
+                    };
+                    let mut array = json!({"copies":count,"raw_triangles":raw,"step_degrees":step});
+                    if output.triangles.min == output.triangles.max {
+                        array["removed_cap_triangles"] =
+                            raw.saturating_sub(output.triangles.min).into();
+                    }
+                    estimate["array"] = array;
+                }
                 let scope = if append {
                     "Append to the current evaluated mesh. Reorder and removal replay the stored base."
                 } else {

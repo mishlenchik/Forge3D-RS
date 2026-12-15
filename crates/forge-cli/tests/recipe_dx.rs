@@ -1880,3 +1880,72 @@ fn rendering_preserves_source_pngs_and_rechecks_scene_inputs_before_export() {
         2
     );
 }
+
+#[test]
+fn array_forecasts_explain_coincident_caps_and_rotation_sweep_on_real_meshes() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let source = json!({"op":"create_part","id":"bar","primitive":{"type":"box","size":[1,1,1]},"transform":{"translation":[0,0.5,0]}});
+    assert_eq!(rpc.tool("create_part", source.clone())["ok"], true);
+    fs::write(
+        dir.0.join("bar.json"),
+        json!({"commands":[source]}).to_string(),
+    )
+    .unwrap();
+    for (settings, n, removed, degrees) in [
+        (json!({"count":3,"offset":[1,0,0]}), 28, 8, 0.0),
+        (json!({"count":3,"offset":[2,0,0]}), 36, 0, 0.0),
+        (json!({"count":4,"axis":"y","center":[2,0,0]}), 48, 0, 90.0),
+    ] {
+        let mut edit = json!({"op":"add_modifier","id":"bar","modifier":settings});
+        edit["modifier"]["type"] = json!("array");
+        let forecast = rpc.plan(json!({"preflight":edit}));
+        let estimate = &forecast["result"]["estimate"];
+        assert_eq!(
+            estimate["output"]["triangles"],
+            json!({"min":n,"max":n}),
+            "{forecast}"
+        );
+        assert_eq!(estimate["array"]["raw_triangles"], n + removed);
+        assert_eq!(estimate["array"]["removed_cap_triangles"], removed);
+        assert_eq!(estimate["array"]["step_degrees"], degrees);
+        assert_eq!(estimate["array"]["copies"], settings["count"]);
+        fs::write(dir.0.join("edit.json"), edit.to_string()).unwrap();
+        let cli = dir.json(&[
+            "validate",
+            "--preflight",
+            "edit.json",
+            "--scene",
+            "bar.json",
+        ]);
+        assert_eq!(cli["result"]["estimate"], *estimate);
+        let review = rpc.plan(json!({"commands":[edit],"review_only":true}));
+        assert_eq!(
+            review["result"]["candidate"]["triangle_count"], n,
+            "{review}"
+        );
+    }
+    let first = json!({"op":"add_modifier","id":"bar","modifier":{"type":"array","count":2,"offset":[2,0,0]}});
+    assert_eq!(rpc.tool("add_modifier", first.clone())["ok"], true);
+    // The second array would duplicate a box already in the evaluated stack.
+    for (response, prefix) in [
+        (rpc.plan(json!({"preflight":first})), "/preflight"),
+        (
+            rpc.plan(json!({"commands":[first],"review_only":true})),
+            "/commands/0",
+        ),
+        (rpc.tool("add_modifier", first), ""),
+    ] {
+        assert_eq!(
+            response["diagnostic"]["code"], "modifier.array_layout",
+            "{response}"
+        );
+        assert_eq!(
+            response["diagnostic"]["path"],
+            format!("{prefix}/modifier/offset")
+        );
+    }
+    let live = rpc.tool("inspect_scene", json!({}));
+    assert_eq!(live["result"]["revision"], 2);
+    assert_eq!(live["result"]["parts"][0]["triangle_count"], 24);
+}

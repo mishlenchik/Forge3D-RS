@@ -37,6 +37,8 @@ Use `create_part` for a standalone primitive, `geo_node_graph` for a procedural 
 
 Transactions check the 350,000-triangle QA limit after **every** command. For a primitive, graph or modifier, a proven lower bound above the remaining allowance returns `geometry.triangle_limit` before expansion. The diagnostic's `limit` is this output's allowance, excluding only geometry that stays in the scene. Replacing a mesh frees its old triangle count. An uncertain estimate is not an automatic failure: the actual result is checked too. Standalone recipe execution and direct tools retain their separate kernel limits.
 
+For an existing part, an `array` modifier preflight examines the actual transformed positions before emitting faces. Read `result.estimate.array`: `copies` includes the original, `raw_triangles` counts all copies before joining, and `removed_cap_triangles` counts triangles removed at identical opposing faces. For example, three 1 m cubes with `offset: [1, 0, 0]` have 36 raw triangles and 28 remaining. A 2 m offset leaves 36. For radial arrays, `step_degrees` is the total sweep divided by count (a full 4-copy turn uses 90° steps). Use a centre away from the source and enough space between copies. A graph preflight without an evaluated input can still return a range.
+
 When a shader socket refers to a missing, later or incompatible node, `diagnostic.path` points to the exact reference. A `suggested_values` entry can identify the only compatible earlier producer. Check its artistic intent before replaying: node indices are zero-based and relative to that graph.
 
 Use the equivalent MCP call against the active scene. Omit `--scene`; MCP does not read a base file. A cost query never issues or invalidates `planHash`.
