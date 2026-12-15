@@ -132,3 +132,61 @@ fn a_curve_rotation_about_the_body_does_not_orbit_a_distant_parent() {
     };
     assert_eq!(at(0.), at(8192.));
 }
+
+#[test]
+fn minimum_height_matches_published_vertices_through_deep_rotations() {
+    for floor in [0., 0.2] {
+        let mut cfg = settings();
+        cfg.contact.floor_z_m = floor;
+        cfg.gravity_m_s2 = Vec3::ZERO;
+        cfg.substeps = 1;
+        cfg.iterations = 2;
+        for i in 1..=16 {
+            let mut s = scene(vec![]);
+            let mut parent = None;
+            for k in 0..2 + i % 5 {
+                let r = (i + 7 * k) as f32;
+                let rotation = Quat::from_rotation_z(0.117 * r)
+                    * Quat::from_rotation_x(0.113 * r)
+                    * Quat::from_rotation_y(0.187 * r);
+                let translation = if k == 0 {
+                    Vec3::new(8192., floor, -8192.)
+                } else {
+                    Vec3::new(0.012, -0.008, 0.006)
+                };
+                let id = format!("frame-{k}");
+                s.parts.push(Part {
+                    id: id.clone(),
+                    parent,
+                    transform: Transform {
+                        translation,
+                        rotation,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                parent = Some(id);
+            }
+            let mut b = block(
+                "body",
+                Vec3::new(0.025, 0.008, 0.003),
+                Vec3::new(0.3, 0.27, 0.2),
+            );
+            b.parent = parent;
+            s.parts.push(b);
+            let report = simulate_scene_motion_detailed(
+                &mut s,
+                &[SceneBody::rigid("body")],
+                1,
+                &cfg,
+                None,
+                &[],
+            )
+            .unwrap();
+            let actual = s.part_world_bounds("body").unwrap().unwrap().min.y;
+            assert!(actual >= floor);
+            assert_eq!(report.minimum_z_m, actual);
+            assert_eq!(report.bodies[0].minimum_z_m, actual);
+        }
+    }
+}

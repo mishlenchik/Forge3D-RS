@@ -161,6 +161,9 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   converting back to f32 local transforms and mesh samples. For fine details
   far from zero, author positions relative to a nearby parent; the wire
   format cannot encode submillimetre changes to a distant absolute f32.
+  `Scene::world_matrix_with_transform` previews one local edit in the exact
+  matrix order used after publication. Use it for final floor checks: a
+  precomposed parent can round differently with two or more ancestors.
   Mass is per body. Rigid parts need closed convex shells. Fast translating
   pairs use swept SAT in impact order; other pairs use discrete SAT with
   bottom-up support for stationary vertical loads. Increase substeps for
