@@ -1,12 +1,13 @@
 //! A bounded producer-first DAG. Inputs are immutable: an edit can be replayed
 //! with a different seed or modifier without baking into its source meshes.
 use crate::{
-    apply_modifier, boolean, check, primitive, resample_sketch3d, topology, BooleanOp, Modifier,
-    Primitive, LIMIT,
+    apply_modifier, check, primitive, resample_sketch3d, topology, BooleanOp, KernelDiagnostic,
+    Modifier, Primitive, LIMIT,
 };
 use forge_core::{ForgeError, Mat4, Mesh, Result, Sketch3DStroke, Transform, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
+mod diagnostic;
 mod estimate;
 pub use estimate::{CountBounds, GeoGraphEstimate, GeoGraphLimits, MeshEstimate};
 mod world;
@@ -122,6 +123,13 @@ impl GeoNodeGraph {
     /// immediately after its last consumer; bound total work as well as
     /// per-node geometry so a long DAG cannot retain unbounded meshes.
     pub fn evaluate(&self) -> Result<Mesh> {
+        self.evaluate_detailed().map_err(Into::into)
+    }
+
+    /// Run the same evaluator, preserving the code, graph-relative JSON
+    /// Pointer and recovery hint for both preflight and geometric failures.
+    /// A valid estimate need not have a nonempty CSG or feasible scatter.
+    pub fn evaluate_detailed(&self) -> std::result::Result<Mesh, KernelDiagnostic> {
         let estimate::Plan {
             mut uses,
             summary,
@@ -142,13 +150,8 @@ impl GeoNodeGraph {
                 forecast = at.estimate(node, &sizes)?;
             }
             at.check_work(spent + forecast.units().min)?;
-            let mesh = node
-                .evaluate(&values)
-                .and_then(|mesh| {
-                    topology::check_mesh(&mesh)?;
-                    Ok(mesh)
-                })
-                .map_err(|e| ForgeError(format!("geometry node {i}: {e}")))?;
+            let mesh = node.evaluate(&values, &at)?;
+            topology::check_mesh(&mesh).map_err(|cause| node.diagnose(&at, cause))?;
             sizes[i] = MeshEstimate::measured(&mesh);
             spent += sizes[i].units().min;
             at.check_work(spent)?;
@@ -160,9 +163,14 @@ impl GeoNodeGraph {
             }
             values.push((uses[i] > 0).then_some(mesh));
         }
-        values[self.output]
-            .take()
-            .ok_or_else(|| ForgeError("missing graph output".into()))
+        values[self.output].take().ok_or_else(|| {
+            KernelDiagnostic::new(
+                "graph.output",
+                "/output",
+                "missing graph output",
+                "select an existing node index",
+            )
+        })
     }
 }
 
@@ -185,12 +193,21 @@ impl GeoNode {
         }
     }
 
-    fn evaluate(&self, values: &[Option<Mesh>]) -> Result<Mesh> {
+    fn evaluate(
+        &self,
+        values: &[Option<Mesh>],
+        at: &estimate::At,
+    ) -> crate::preflight::Forecast<Mesh> {
+        let failure = |e| self.diagnose(at, e);
         let get = |i: usize| {
-            values
-                .get(i)
-                .and_then(Option::as_ref)
-                .ok_or_else(|| ForgeError("missing geometry input".into()))
+            values.get(i).and_then(Option::as_ref).ok_or_else(|| {
+                at.error(
+                    "graph.input",
+                    "",
+                    "missing geometry input",
+                    "reference an earlier producer in the same graph",
+                )
+            })
         };
         match *self {
             Self::Primitive { ref primitive } => crate::primitive(primitive),
@@ -198,15 +215,19 @@ impl GeoNode {
                 input,
                 ref modifier,
             } => apply_modifier(get(input)?, modifier),
-            Self::Transform { input, transform } => instances(get(input)?, &[matrix(transform)?]),
-            Self::Boolean { left, right, op } => boolean(get(left)?, get(right)?, op),
+            Self::Transform { input, transform } => {
+                instances(get(input)?, &[matrix(transform).map_err(failure)?])
+            }
+            Self::Boolean { left, right, op } => {
+                return diagnostic::csg(at, get(left)?, get(right)?, op)
+            }
             Self::Join { ref inputs } => {
                 let mut mesh = Mesh::default();
                 let mut size = Budget::default();
                 for &id in inputs {
                     let source = get(id)?;
-                    size.add(source, 1)?;
-                    append(&mut mesh, source, Mat4::IDENTITY)?;
+                    size.add(source, 1).map_err(failure)?;
+                    append(&mut mesh, source, Mat4::IDENTITY).map_err(failure)?;
                 }
                 Ok(mesh)
             }
@@ -220,7 +241,7 @@ impl GeoNode {
                     radius_m: 1.,
                     radial_segments: profile.len(),
                 };
-                let sampled = resample_sketch3d(&stroke, subdivisions)?;
+                let sampled = resample_sketch3d(&stroke, subdivisions).map_err(failure)?;
                 primitive(&Primitive::Sweep {
                     profile: profile.clone(),
                     path: sampled.points,
@@ -259,16 +280,19 @@ impl GeoNode {
                 curvature_deg,
                 align_to_normal,
                 seed,
-            } => world::Scatter {
-                count,
-                min_distance,
-                slope_deg,
-                curvature_deg,
-                align_to_normal,
-                seed,
+            } => {
+                return world::Scatter {
+                    count,
+                    min_distance,
+                    slope_deg,
+                    curvature_deg,
+                    align_to_normal,
+                    seed,
+                }
+                .evaluate(get(surface)?, get(instance)?, at)
             }
-            .evaluate(get(surface)?, get(instance)?),
         }
+        .map_err(failure)
     }
 }
 

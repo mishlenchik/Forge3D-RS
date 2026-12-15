@@ -1,8 +1,9 @@
 //! Reproducible world operators. Seeds are local to nodes; inserting a
 //! disconnected producer never changes the random stream of another node.
-use super::{instances, Budget};
+use super::{estimate::At, instances, Budget, KernelDiagnostic};
+use crate::preflight::Forecast;
 use crate::{auto_smooth, check, finite, operators, point, topology, vertex, HalfEdgeMesh};
-use forge_core::{Mat4, Mesh, Quat, Result, Vec3};
+use forge_core::{KernelSuggestion, Mat4, Mesh, Quat, Result, Vec3};
 use glam::DVec3;
 use std::collections::HashMap;
 
@@ -151,14 +152,92 @@ struct Patch {
     cumulative_area: f64,
 }
 
-fn in_angle_range(cosine: f64, range: [f32; 2]) -> bool {
-    let angle = cosine.clamp(-1., 1.).acos().to_degrees();
-    angle >= f64::from(range[0]) - 1e-6 && angle <= f64::from(range[1]) + 1e-6
+fn angle(cosine: f64) -> f64 {
+    cosine.clamp(-1., 1.).acos().to_degrees()
+}
+
+fn gap(angle: f64, [low, high]: [f32; 2]) -> f64 {
+    let distance = (angle - angle.clamp(f64::from(low), f64::from(high))).abs();
+    if distance <= 1e-6 {
+        0.
+    } else {
+        distance
+    }
+}
+
+fn widen([lo, hi]: [f32; 2], value: f64) -> [u64; 2] {
+    [
+        f64::from(lo).min(value).floor() as u64,
+        f64::from(hi).max(value).ceil() as u64,
+    ]
+}
+
+// Prefer a correction to one field, then the smallest total widening,
+// breaking ties by original triangle order. Both angles must come from
+// the same real triangle: independent extrema can describe an empty set.
+struct Adjustment {
+    score: (u8, f64),
+    slope: f64,
+    curvature: f64,
 }
 
 impl Scatter {
-    fn patches(&self, surface: &Mesh) -> Result<Vec<Patch>> {
-        let topology = HalfEdgeMesh::new(surface)?;
+    fn suggest(&self, at: &At, best: Adjustment) -> KernelDiagnostic {
+        let slope = widen(self.slope_deg, best.slope);
+        let curve = widen(self.curvature_deg, best.curvature);
+        let (code, path, hint) = if gap(best.slope, self.slope_deg) == 0. {
+            (
+                "graph.scatter_curvature",
+                "/curvature_deg",
+                format!("set curvature_deg to {curve:?}"),
+            )
+        } else if gap(best.curvature, self.curvature_deg) == 0. {
+            (
+                "graph.scatter_slope",
+                "/slope_deg",
+                format!("set slope_deg to {slope:?}"),
+            )
+        } else {
+            (
+                "graph.scatter_filters",
+                "",
+                format!("set slope_deg to {slope:?} and curvature_deg to {curve:?}"),
+            )
+        };
+        let message = format!(
+            "{hint} to include a face (slope {:.4}°, curvature {:.4}°)",
+            best.slope, best.curvature
+        );
+        let mut issue = at.error(
+            code,
+            path,
+            "no scatter surface matches slope and curvature",
+            &message,
+        );
+        if gap(best.slope, self.slope_deg) > 0. {
+            issue = issue.suggest(
+                format!("/nodes/{}/slope_deg", at.0),
+                KernelSuggestion::Pair(slope),
+            );
+        }
+        if gap(best.curvature, self.curvature_deg) > 0. {
+            issue = issue.suggest(
+                format!("/nodes/{}/curvature_deg", at.0),
+                KernelSuggestion::Pair(curve),
+            );
+        }
+        issue
+    }
+
+    fn patches(&self, surface: &Mesh, at: &At) -> Forecast<Vec<Patch>> {
+        let topology = HalfEdgeMesh::new(surface).map_err(|cause| {
+            at.error(
+                "graph.scatter_surface",
+                "/surface",
+                &cause.0,
+                "choose a manifold surface without coincident duplicate faces",
+            )
+        })?;
         let m = &topology.mesh;
         let normals: Vec<_> = m
             .faces
@@ -174,8 +253,11 @@ impl Scatter {
         }
         let mut patches = Vec::new();
         let mut area = 0.;
+        let mut best: Option<Adjustment> = None;
         for (fi, f) in m.faces.iter().enumerate() {
-            if !in_angle_range(cosines[fi], self.curvature_deg) {
+            let curvature = angle(cosines[fi]);
+            let dc = gap(curvature, self.curvature_deg);
+            if dc > 0. && !patches.is_empty() {
                 continue;
             }
             // Retain the original fan IDs rather than welded vertex IDs.
@@ -187,37 +269,66 @@ impl Scatter {
                 let Some(unit) = n.try_normalize() else {
                     continue;
                 };
-                if in_angle_range(unit.y, self.slope_deg) {
+                let slope = angle(unit.y);
+                let ds = gap(slope, self.slope_deg);
+                if ds == 0. && dc == 0. {
                     area += n.length() * 0.5;
                     patches.push(Patch {
                         triangle,
                         normal: unit.as_vec3(),
                         cumulative_area: area,
                     });
+                } else if patches.is_empty() {
+                    let score = (u8::from(ds > 0.) + u8::from(dc > 0.), ds + dc);
+                    if best.as_ref().is_none_or(|previous| score < previous.score) {
+                        best = Some(Adjustment {
+                            score,
+                            slope,
+                            curvature,
+                        });
+                    }
                 }
             }
         }
-        check(
-            area.is_finite() && area > 0.,
-            "no scatter surface matches slope and curvature",
-        )?;
+        if patches.is_empty() {
+            if let Some(best) = best {
+                return Err(self.suggest(at, best));
+            }
+        }
+        if !area.is_finite() || area <= 0. {
+            return Err(at.error(
+                "graph.scatter_surface",
+                "/surface",
+                "invalid scatter surface area",
+                "choose a finite, nondegenerate surface",
+            ));
+        }
         Ok(patches)
     }
 
-    pub fn evaluate(&self, surface: &Mesh, source: &Mesh) -> Result<Mesh> {
-        Budget::default().add(source, self.count)?;
-        let valid = |[min, max]: [f32; 2]| 0. <= min && min <= max && max <= 180.;
-        check(
-            valid(self.slope_deg) && valid(self.curvature_deg) && finite(self.min_distance),
-            "invalid scatter distance or angle range",
-        )?;
-        let patches = self.patches(surface)?;
+    pub fn evaluate(&self, surface: &Mesh, source: &Mesh, at: &At) -> Forecast<Mesh> {
+        let instance = |cause: forge_core::ForgeError| {
+            at.error(
+                "graph.scatter_instance",
+                "/instance",
+                &cause.0,
+                "simplify the prototype and check its geometry near the origin",
+            )
+        };
+        Budget::default()
+            .add(source, self.count)
+            .map_err(instance)?;
+        let patches = self.patches(surface, at)?;
         let total = patches.last().expect("positive area").cumulative_area;
         let mut random = Random(u64::from(self.seed));
         let mut transforms = Vec::with_capacity(self.count);
         let mut bins: HashMap<[i64; 3], Vec<DVec3>> = HashMap::new();
         let spacing = f64::from(self.min_distance);
-        'sample: for _ in 0..(self.count * 64 + 64) {
+        // A smaller request also has fewer attempts. Only recommend an
+        // accepted prefix reached within that smaller request's own budget.
+        let attempts = |count: usize| count * 64 + 64;
+        let mut replayable = 0;
+        'sample: for trial in 1..=attempts(self.count) {
             let target = random.unit() * total;
             let index = patches
                 .partition_point(|f| f.cumulative_area <= target)
@@ -230,10 +341,14 @@ impl Scatter {
             let anchor = a.lerp(b.lerp(c, v), u).as_vec3();
             let p = anchor.as_dvec3();
             let key = (p / spacing).floor();
-            check(
-                key.abs().max_element() < 1e15,
-                "scatter grid precision exceeded",
-            )?;
+            if key.abs().max_element() >= 1e15 {
+                return Err(at.error(
+                    "graph.scatter_precision",
+                    "/min_distance",
+                    "scatter grid precision exceeded",
+                    "increase min_distance or recenter the surface before placing instances",
+                ));
+            }
             let [x, y, z] = key.as_i64vec3().to_array();
             for i in x - 1..=x + 1 {
                 for j in y - 1..=y + 1 {
@@ -255,13 +370,27 @@ impl Scatter {
             };
             transforms.push(Mat4::from_rotation_translation(rotation, anchor));
             if transforms.len() == self.count {
-                return instances(source, &transforms);
+                return instances(source, &transforms).map_err(instance);
+            }
+            if trial <= attempts(transforms.len()) {
+                replayable = transforms.len();
             }
         }
-        Err(forge_core::ForgeError(format!(
-            "scatter packed {} of {} anchors; reduce count or min_distance",
-            transforms.len(),
-            self.count
-        )))
+        let hint = format!("set count to {replayable} to replay this seed, or reduce min_distance");
+        Err(at
+            .error(
+                "graph.scatter_packing",
+                "/count",
+                &format!(
+                    "scatter packed {} of {} anchors",
+                    transforms.len(),
+                    self.count
+                ),
+                &hint,
+            )
+            .suggest(
+                format!("/nodes/{}/count", at.0),
+                KernelSuggestion::Integer(replayable as u64),
+            ))
     }
 }

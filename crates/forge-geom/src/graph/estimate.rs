@@ -313,7 +313,7 @@ impl GeoNodeGraph {
 pub(super) struct At(pub usize);
 
 impl At {
-    fn error(
+    pub(super) fn error(
         &self,
         code: &'static str,
         field: &str,
@@ -447,9 +447,15 @@ impl At {
                     "/subdivisions",
                     "use 1..=128 samples per span",
                 )?;
-                self.require(path.len()>=2 && path.windows(2).all(|p|{
-                    let d=p[0].distance_squared(p[1]);d.is_finite()&&d>1e-12
-                }),"/path","provide at least two finite path points with adjacent samples over 1 micrometre apart")?;
+                let spaced = path.windows(2).all(|p| {
+                    let d = p[0].distance_squared(p[1]);
+                    d.is_finite() && d > 1e-12
+                });
+                self.require(
+                    path.len() >= 2 && spaced,
+                    "/path",
+                    "supply at least two finite samples over 1 micrometre apart",
+                )?;
                 let rows = (path.len() as u64 - 1)
                     .saturating_mul(subdivisions as u64)
                     .saturating_add(1);
@@ -534,8 +540,11 @@ impl At {
                 )?;
                 let scale =
                     0.5 * size[0].max(size[1]) * frequency * ((1u32 << (octaves - 1)) as f32);
-                self.require(finite(frequency)&&scale < i32::MAX as f32,"/frequency",
-                    "use positive frequency; reduce frequency or octaves to keep lattice indices in range")?;
+                self.require(
+                    finite(frequency) && scale < i32::MAX as f32,
+                    "/frequency",
+                    "use positive frequency; lower frequency or octaves to fit lattice indices",
+                )?;
                 let [x, z] = cells.map(u64::from);
                 let rim = 2 * (x + z);
                 let mut size = MeshEstimate::exact(

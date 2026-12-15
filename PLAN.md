@@ -53,6 +53,13 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   vertices plus polygon corners, not bytes or milliseconds. Unused producers
   still count. Deferred counts (CSG, clipping, normal splits) are refined as
   inputs become available; a forecast is not a topology or packing guarantee.
+  `evaluate_detailed` preserves that diagnostic format through execution.
+  Empty CSG is a graph error (the standalone boolean still allows empty sets).
+  Scatter suggests a real face's angle ranges or a count reached within the
+  smaller replay budget. A packed count is not a proof of maximum density.
+  When offered, `suggested_values` maps graph-relative JSON Pointers to
+  candidate replacements. Review them together and re-evaluate the full graph.
+  `KernelDiagnostic::under` relocates both error and suggestion pointers.
 - `MeshletHierarchy` is a separate, render-only preprocessing path, not a
   replacement for editable topology. It accepts up to 8,388,608 input triangles
   subject to vertex and cluster budgets. Leaf clusters preserve fan triangles;
@@ -63,6 +70,9 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   for one-sided materials. Rebuild after changing source geometry. Large
   builds use up to four concurrent workers, publishing patches in Morton
   order. Pass 1 to `build_with_workers` inside an existing worker pool.
+  For repeated CPU extraction, bind the source once with `materializer`.
+  A changed source, duplicate cluster or mixed parent/descendant cut is an
+  error. Partial visibility, including an empty subset, is valid.
 - `simulate_scene_motion` stages 1–64 selected bodies for 1–4,096 steps within
   a shared work budget. Part vertices, transforms and animation channels use
   engine Y-up; gravity, initial velocity and reported motion use authored Z-up.
