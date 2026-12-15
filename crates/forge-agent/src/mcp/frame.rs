@@ -84,6 +84,9 @@ impl<'a> Recorder<'a> {
         }
         Ok(())
     }
+    pub(super) fn recheck_inputs(&self, scene: &Scene) -> DiagnosticResult<()> {
+        self.visit_assets(scene, |_| Ok(()))
+    }
     pub(crate) fn capture(
         &mut self,
         scene: &Scene,
@@ -108,7 +111,7 @@ impl<'a> Recorder<'a> {
                 "Inspect summary or parts first, then measure a simplified study.",
             ));
         }
-        self.visit_assets(scene, |_| Ok(()))?;
+        self.recheck_inputs(scene)?;
         let probe=forge_render::probe_beauty(scene,camera,aspect.unwrap_or(4./3.)).map_err(|_|field(
             "frame.render","","could not render this scene",
             "Validate geometry and source images. Try an existing camera and a supported HDR or PNG asset."))?;

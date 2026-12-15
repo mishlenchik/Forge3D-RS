@@ -548,6 +548,7 @@ fn render(args: &[String]) -> Result<()> {
         ));
     }
     let scene = read_scene(input)?;
+    forge_agent::validate_preview_destination(&scene, output)?;
     if let Some(requested) = camera {
         if !scene.cameras.iter().any(|c| c.name == requested) {
             return Err(ForgeError(format!("unknown camera {requested:?}")));

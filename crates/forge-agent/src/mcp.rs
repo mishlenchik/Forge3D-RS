@@ -1028,6 +1028,44 @@ fn run_recording(
             None => json!({"operation":name}),
         });
     }
+    if matches!(name, "render_preview" | "render_closeup") {
+        let dest = output_path(root, arg_string(&args, "path")?, &["png"])?;
+        crate::validate_preview_destination(session.scene(), &dest)?;
+        if let Some(active) = session.active_rig.as_ref() {
+            crate::validate_preview_destination(&active.document.scene, &dest)?;
+        }
+        if name == "render_preview" {
+            let scene = if args["posed_rig"] == true {
+                &session
+                    .active_rig
+                    .as_ref()
+                    .ok_or_else(|| err("run rig_auto_bind first"))?
+                    .posed
+            } else {
+                session.scene()
+            };
+            recorder.recheck_inputs(scene)?;
+        }
+    }
+    if name == "export_model" {
+        let dest = Path::new(arg_string(&args, "path")?);
+        if dest
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("glb") || e.eq_ignore_ascii_case("gltf"))
+        {
+            let scene = if args["rig"] == true {
+                &session
+                    .active_rig
+                    .as_ref()
+                    .ok_or_else(|| err("run rig_auto_bind first"))?
+                    .document
+                    .scene
+            } else {
+                session.scene()
+            };
+            recorder.recheck_inputs(scene)?;
+        }
+    }
     run_other(name, args, session, root).map_err(Into::into)
 }
 

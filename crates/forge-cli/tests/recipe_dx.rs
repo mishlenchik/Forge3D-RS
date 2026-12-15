@@ -1813,3 +1813,70 @@ fn environment_and_mural_formats_fail_early_and_support_real_radiance_files() {
     ]);
     assert!(fs::metadata(dir.0.join("sky-frame.png")).unwrap().len() > 1024);
 }
+
+#[test]
+fn rendering_preserves_source_pngs_and_rechecks_scene_inputs_before_export() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let file = dir.0.join("poster.png");
+    forge_io::write_baked_png(&file, 1, 1, &[16, 116, 236, 255], true).unwrap();
+    let original = fs::read(&file).unwrap();
+    let wall = json!({"op":"create_part","id":"wall","primitive":{"type":"box","size":[1,1,1]},"transform":{"translation":[0,0.5,0]}});
+    let decal = json!({"op":"apply_decal","decal":{"target":"wall","image":"poster.png"}});
+    let sky = json!({"op":"set_environment","environment":{"hdri_path":"poster.png"}});
+    for image in [sky, decal.clone()] {
+        fs::write(
+            dir.0.join("scene.json"),
+            json!({"commands":[wall,image]}).to_string(),
+        )
+        .unwrap();
+        for option in ["--beauty", "--diagnostic"] {
+            let out = dir.fail(&["render", "scene.json", "poster.png", "640", "480", option]);
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("asset.output_conflict"),
+                "{out:?}"
+            );
+            assert_eq!(fs::read(&file).unwrap(), original);
+        }
+    }
+    assert_eq!(rpc.tool("create_part", wall)["ok"], true);
+    assert_eq!(rpc.tool("apply_decal", decal)["ok"], true);
+    for beauty in [false, true] {
+        let failed = rpc.tool(
+            "render_preview",
+            json!({"path":"poster.png","beauty":beauty,"width":640,"height":480}),
+        );
+        assert_eq!(
+            failed["diagnostic"]["code"], "asset.output_conflict",
+            "{failed}"
+        );
+        assert_eq!(failed["diagnostic"]["path"], "/path");
+        assert_eq!(fs::read(&file).unwrap(), original);
+    }
+    fs::rename(&file, dir.0.join("offline.png")).unwrap();
+    for (tool, args) in [
+        (
+            "render_preview",
+            json!({"path":"preview.png","beauty":true,"width":640,"height":480}),
+        ),
+        ("export_model", json!({"path":"missing.glb"})),
+        ("inspect_scene", json!({"view":"frame"})),
+    ] {
+        let packet = rpc.tool(tool, args);
+        assert_eq!(packet["diagnostic"]["code"], "frame.asset", "{packet}");
+        assert!(!packet.to_string().contains(dir.0.to_str().unwrap()));
+    }
+    assert!(!dir.0.join("preview.png").exists() && !dir.0.join("missing.glb").exists());
+    fs::rename(dir.0.join("offline.png"), &file).unwrap();
+    let r = rpc.tool(
+        "render_preview",
+        json!({"path":"preview.png","beauty":true,"width":640,"height":480,"samples":1}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(dir.0.join("preview.png").exists());
+    assert_eq!(fs::read(&file).unwrap(), original);
+    assert_eq!(
+        rpc.tool("inspect_scene", json!({}))["result"]["revision"],
+        2
+    );
+}

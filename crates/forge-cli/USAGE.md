@@ -87,6 +87,8 @@ For `simulation.invalid_curve`, inspect `suggested_values`. A proposed `null` re
 
 Image-backed plans include a content check for every distinct decal and environment image referenced by the candidate, including unchanged parts. `result.checked_assets` reports file count and encoded bytes, not private paths. Limit: 128 files, 64 MiB per file, 128 MiB combined. A geometry-only `review_only` neither reads image bytes nor creates a token. If the file changes or vanishes before commit, `transaction.asset_changed` leaves the scene untouched and consumes the token. Restore or update the image and review a new plan. Committing does not embed or freeze files for later renders.
 
+Render to a different PNG from every sky or mural source. `asset.output_conflict` means the destination is still used by the scene. If an image disappears between edits, MCP rejects a new frame or glTF export with `frame.asset`. Restore the file under the session root, then retry.
+
 ### Review an image without writing a file
 
 Add `"frame":"image"` to a `plan_scene_edit` preview to see the candidate **after** any reviewed adjustments. Keep `"review_only":true` while comparing alternatives. Use `"frame":"metrics"` instead for a text-only client. To inspect the current scene, pass these arguments to `inspect_scene`:

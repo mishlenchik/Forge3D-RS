@@ -1,6 +1,7 @@
 //! Deterministic, transactional scene editing and MCP stdio control.
 mod assets;
 use assets::resolve_scene_assets;
+pub use assets::validate_preview_destination;
 mod author_sculpt;
 pub mod autopilot;
 mod critique;

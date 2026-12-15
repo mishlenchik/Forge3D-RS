@@ -69,6 +69,37 @@ pub(crate) fn environment(env: &SceneEnvironment) -> DiagnosticResult<()> {
     Ok(())
 }
 
+/// A render of an editable scene must not replace its own source image.
+/// Compare resolved paths so relative names and absolute CLI paths agree.
+pub fn validate_preview_destination(scene: &Scene, output: &Path) -> DiagnosticResult<()> {
+    let mut sources = scene
+        .decals
+        .iter()
+        .filter_map(|d| d.image.as_deref())
+        .chain(
+            scene
+                .environment
+                .as_ref()
+                .and_then(|e| e.hdri_path.as_deref()),
+        )
+        .peekable();
+    if sources.peek().is_none() || !output.try_exists()? {
+        return Ok(());
+    }
+    let destination = output.canonicalize()?;
+    for path in sources {
+        let source = Path::new(path);
+        if source == destination || source.canonicalize().is_ok_and(|p| p == destination) {
+            return Err(field(
+                "asset.output_conflict","/path",
+                "preview would replace a source image used by this scene",
+                "Choose a separate PNG output name. Keep the original sky and mural files unchanged.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn resolve_scene_assets(scene: &mut Scene, base: &Path) -> DiagnosticResult<()> {
     for (i, decal) in scene.decals.iter_mut().enumerate() {
         if let Some(image) = decal.image.as_mut() {
