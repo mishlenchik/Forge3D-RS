@@ -2,10 +2,117 @@
 //! Mini examples always start from an empty session and require no assets.
 //! The last command is the selected operation, after any prerequisites.
 use super::*;
-use forge_core::McpToolsetProfile::{self as Profile, Core, Paint, RenderQa, RigAnim, Sculpt};
+use forge_core::McpToolsetProfile::{
+    self as Profile, Compact, Core, Paint, RenderQa, RigAnim, Sculpt,
+};
 
 pub(super) const PROMPT: &str = "forge3d_recipe";
-const PROFILES: [Profile; 5] = [Core, Sculpt, Paint, RigAnim, RenderQa];
+const PROFILES: [Profile; 6] = [Core, Sculpt, Paint, RigAnim, RenderQa, Compact];
+
+/// Explicitly select a discovery profile or inspect one operation, never both.
+/// Operation lookup reads only built-in definitions. It does not resolve
+/// files, touch session state or run the example.
+pub(super) fn selector_schema() -> Value {
+    let mut shape = schema(
+        json!({
+            "profile":{"type":"string","enum":PROFILES},
+            "op":enum_of(recipe::OPS),
+            "include_schema":{"type":"boolean","default":false,
+                "description":"Return the full standalone command schema as well as the example. Use with op only."}
+        }),
+        &[],
+    );
+    shape["oneOf"] = json!([{"required":["profile"]},{"required":["op"]}]);
+    shape["dependentRequired"] = json!({"include_schema":["op"]});
+    shape
+}
+
+pub(super) fn select(args: Value, session: &mut Session) -> DiagnosticResult<Value> {
+    use crate::diagnostic::field;
+    let usage = || {
+        field("toolset.request","","select one profile or look up one operation",
+        "Send only profile to switch. For a read-only command example pass op and optionally include_schema.")
+    };
+    let fields = args.as_object().ok_or_else(usage)?;
+    let active = session.toolset_profile;
+    if let Some(value) = fields.get("profile") {
+        if fields.len() != 1 {
+            return Err(usage());
+        }
+        let profile: Profile = serde_json::from_value(value.clone()).map_err(|_| {
+            field(
+                "toolset.profile",
+                "/profile",
+                "unknown toolset profile",
+                "Choose compact, core, sculpt, paint, rig_anim or render_qa.",
+            )
+        })?;
+        session.toolset_profile = profile;
+        return Ok(
+            json!({"profile":profile,"previous":active,"list_changed":active!=profile,"next":"tools/list"}),
+        );
+    }
+    if !fields.contains_key("op")
+        || fields
+            .keys()
+            .any(|key| !matches!(key.as_str(), "op" | "include_schema"))
+    {
+        return Err(usage());
+    }
+    let details = fields
+        .get("include_schema")
+        .map(|v| {
+            v.as_bool().ok_or_else(|| {
+                field(
+                    "toolset.option",
+                    "/include_schema",
+                    "expected boolean",
+                    "Pass true or omit include_schema.",
+                )
+            })
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let op = fields["op"].as_str().ok_or_else(|| {
+        field(
+            "toolset.operation",
+            "/op",
+            "expected a recipe operation name",
+            "Use the op enum in the load_toolset input schema.",
+        )
+    })?;
+    let op = canonical(op).map_err(|e| {
+        field(
+            "toolset.operation",
+            "/op",
+            e.to_string(),
+            "Use an exact recipe operation name, not an MCP-only tool.",
+        )
+    })?;
+    let shape = if details {
+        command_schema(op)?
+    } else {
+        recipe::definitions(ToolQuery::Catalog)
+            .remove(op)
+            .ok_or_else(|| err("missing operation definition"))?
+    };
+    let batch = commands(op)?;
+    let mut output = entry(op, &shape);
+    output["profile"] = json!(active);
+    output["list_changed"] = false.into();
+    output["read_only"] = true.into();
+    output["units"] = "metres, +Y up, linear RGB; simulation vectors +Z up".into();
+    output["example"] = json!({"commands":batch});
+    output["usage"]=if batch.iter().any(|c|matches!(c["op"].as_str(),Some("checkpoint"|"rollback"))){
+        "Fresh session only. Use the direct tools in order, omitting op. History controls cannot run inside a plan."
+    }else{
+        "For a fresh session: inspect_scene view:summary then plan_scene_edit with these commands, if_revision and review_only:true. Review QA; examples never run here."
+    }.into();
+    if details {
+        output["schema"] = shape;
+    }
+    Ok(output)
+}
 
 fn profiles(op: &str) -> impl Iterator<Item = Profile> + '_ {
     PROFILES.into_iter().filter(move |&p| visible_tool(p, op))

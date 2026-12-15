@@ -26,7 +26,7 @@ USAGE
   forge3d validate --preflight <command.yaml|json> [--scene <base>]
   forge3d export <scene> <output.glb|gltf|obj|stl>
   forge3d render <scene> <output.png> [width height] [--beauty [--samples 1|4]|--diagnostic [--label-page N]] [--camera <name>]
-  forge3d mcp [output-directory] [scene-name]
+  forge3d mcp [--profile NAME] [output-directory] [scene-name]
   forge3d preview <scene>  |  preview --live|--live-headless <asset.glb>
   forge3d preview --snapshot <asset.glb> <out.png> [--mode <pass>] [--camera <name>] [--triangle-budget N]
   forge3d schema [--list | [--op NAME] [--format json|yaml-example|mcp-example]]
@@ -404,20 +404,7 @@ fn run() -> Result<()> {
             forge_io::export_document(&doc, dest)?
         }
         "preview" if args.len() == 2 => preview(Path::new(arg(1)?))?,
-        "mcp" if args.len() <= 3 => {
-            let root = match args.get(1) {
-                Some(path) => PathBuf::from(path),
-                None => env::current_dir()?,
-            };
-            let name = args.get(2).map(String::as_str).unwrap_or("Untitled");
-            if name.len() > 128 || name.trim().is_empty() || name.chars().any(char::is_control) {
-                return Err(ForgeError(
-                    "scene name must be printable and at most 128 bytes".into(),
-                ));
-            }
-            let mut session = Session::new(name);
-            forge_agent::mcp::serve(io::stdin().lock(), io::stdout().lock(), &mut session, &root)?;
-        }
+        "mcp" => serve_mcp(&args[1..])?,
         cmd => {
             return Err(ForgeError(format!(
                 "unknown command or invalid arguments for {cmd:?}; run forge3d --help"
@@ -456,6 +443,49 @@ fn preview(_path: &Path) -> Result<()> {
     Err(ForgeError(
         "this build has no viewer; rebuild with --features viewer".into(),
     ))
+}
+
+fn serve_mcp(args: &[String]) -> Result<()> {
+    const USAGE:&str="usage: forge3d mcp [--profile core|compact|sculpt|paint|rig_anim|render_qa] [output-directory] [scene-name]";
+    let mut profile = None;
+    let mut positional = Vec::new();
+    let mut items = args.iter().map(String::as_str);
+    while let Some(arg) = items.next() {
+        match arg {
+            "--" => {
+                positional.extend(items);
+                break;
+            }
+            "-h" | "--help" if args.len() == 1 => {
+                println!("{USAGE}\nProfiles filter the first tools/list, not permissions. Default: core. Use compact plus load_toolset with op for a single example.");
+                return Ok(());
+            }
+            "--profile" if profile.is_none() => {
+                let name = items.next().ok_or_else(|| ForgeError(USAGE.into()))?;
+                profile = Some(
+                    serde_json::from_value(serde_json::Value::String(name.into()))
+                        .map_err(|_| ForgeError(format!("unknown MCP profile; {USAGE}")))?,
+                );
+            }
+            other if other.starts_with("--") => return Err(ForgeError(USAGE.into())),
+            other => positional.push(other),
+        }
+    }
+    if positional.len() > 2 {
+        return Err(ForgeError(USAGE.into()));
+    }
+    let root = match positional.first() {
+        Some(path) => PathBuf::from(path),
+        None => env::current_dir()?,
+    };
+    let name = positional.get(1).copied().unwrap_or("Untitled");
+    if name.len() > 128 || name.trim().is_empty() || name.chars().any(char::is_control) {
+        return Err(ForgeError(
+            "scene name must be printable and at most 128 bytes".into(),
+        ));
+    }
+    let mut session = Session::new(name).with_toolset_profile(profile.unwrap_or_default());
+    forge_agent::mcp::serve(io::stdin().lock(), io::stdout().lock(), &mut session, &root)
 }
 
 fn print_schema(args: &[String]) -> Result<()> {

@@ -77,6 +77,116 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn compact_startup_loads_one_exact_operation_and_preserves_pending_plans() {
+    let dir = Scratch::new();
+    assert!(String::from_utf8_lossy(&dir.run(&["mcp", "--help"])).contains("--profile"));
+    for args in [
+        vec!["mcp", "--profile"],
+        vec!["mcp", "--profile", "missing"],
+        vec!["mcp", "--profile", "paint", "--profile", "core"],
+        vec!["mcp", "--other", "compact"],
+        vec!["mcp", "--profile", "compact", ".", "Scene", "too-many"],
+    ] {
+        assert!(String::from_utf8_lossy(&dir.fail(&args).stderr).contains("usage: forge3d mcp"));
+    }
+    let requests = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"load_toolset","arguments":{"op":"geo_node_graph"}}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"load_toolset","arguments":{"op":"geo_node_graph","include_schema":true}}}),
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"load_toolset","arguments":{"profile":"core"}}}),
+        json!({"jsonrpc":"2.0","id":6,"method":"tools/list"}),
+        json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"load_toolset","arguments":{"profile":"compact"}}}),
+        json!({"jsonrpc":"2.0","id":8,"method":"tools/list"}),
+    ];
+    let input = requests
+        .iter()
+        .map(|p| format!("{p}\n"))
+        .collect::<String>();
+    let mut child = dir
+        .cli(&["mcp", ".", "Compact client", "--profile", "compact"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let packets = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str::<Value>(s).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(packets.len(), 10);
+    for index in [5, 8] {
+        assert_eq!(packets[index]["method"], "notifications/tools/list_changed");
+    }
+    let compact = &packets[1]["result"]["tools"];
+    assert_eq!(compact.as_array().unwrap().len(), 8);
+    assert_eq!(*compact, packets[9]["result"]["tools"]);
+    let core = &packets[6]["result"]["tools"];
+    assert!(compact.to_string().len() * 4 < core.to_string().len());
+    let short = &packets[2]["result"]["structuredContent"]["result"];
+    assert_eq!(short["profile"], "compact");
+    assert_eq!(short["list_changed"], false);
+    assert_eq!(short["read_only"], true);
+    assert!(short.get("schema").is_none());
+    let full = &packets[3]["result"]["structuredContent"]["result"];
+    assert_eq!(
+        full["schema"],
+        dir.json(&["schema", "--op", "geo_node_graph"])
+    );
+    assert_eq!(short["example"], full["example"]);
+    assert_eq!(short["required"], full["required"]);
+    assert!(short.to_string().len() < 2048);
+    assert_eq!(
+        packets[4]["result"]["structuredContent"]["result"]["previous"],
+        "compact"
+    );
+
+    let mut rpc = RpcClient::start(&dir);
+    let example = rpc.tool("load_toolset", json!({"op":"create_part"}));
+    let commands = &example["result"]["example"]["commands"];
+    let review = rpc.plan(json!({"commands":commands,"review_only":true,"if_revision":0}));
+    assert_eq!(review["ok"], true, "{review}");
+    let planned = rpc.plan(json!({"commands":commands,"if_revision":0}));
+    let token = planned["result"]["planHash"].clone();
+    assert!(token.is_string());
+    for (args, code) in [
+        (json!({"op":"cretate_part"}), "toolset.operation"),
+        (
+            json!({"op":"create_part","include_schema":"yes"}),
+            "toolset.option",
+        ),
+        (
+            json!({"op":"create_part","profile":"paint"}),
+            "toolset.request",
+        ),
+        (json!({"profile":"missing"}), "toolset.profile"),
+        (
+            json!({"profile":"paint","include_schema":true}),
+            "toolset.request",
+        ),
+    ] {
+        let response = rpc.tool("load_toolset", args);
+        assert_eq!(response["diagnostic"]["code"], code, "{response}");
+    }
+    let lookup = rpc.tool("load_toolset", json!({"op":"physics_sim"}));
+    assert_eq!(lookup["result"]["profile"], "core");
+    assert!(lookup.get("telemetry").is_none());
+    assert_eq!(rpc.plan(json!({"planHash":token}))["ok"], true);
+    let status = rpc.tool("inspect_scene", json!({"view":"summary"}));
+    assert_eq!(status["result"]["revision"], 1);
+    assert_eq!(status["result"]["part_count"], 1);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
 fn compact_discovery_executes_every_recipe_and_mcp_example_from_scratch() {
     let dir = Scratch::new();
     let catalog = dir.json(&["schema", "--list"]);

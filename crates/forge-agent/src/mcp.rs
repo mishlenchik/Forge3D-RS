@@ -541,12 +541,13 @@ const SHARED: &[&str] = &[
 ];
 
 pub(crate) fn visible_tool(profile: McpToolsetProfile, name: &str) -> bool {
-    use McpToolsetProfile::{Core, Paint, RenderQa, RigAnim, Sculpt};
+    use McpToolsetProfile::{Compact, Core, Paint, RenderQa, RigAnim, Sculpt};
     if SHARED.contains(&name) {
         return true;
     }
     match profile {
         Core => CORE_TOOLS.contains(&name),
+        Compact => matches!(name, "render_preview" | "export_model"),
         Sculpt => matches!(
             name,
             "sculpt_stroke"
@@ -864,8 +865,7 @@ fn tool_list(query: ToolQuery<'_>) -> Vec<Value> {
     if matches!(query, ToolQuery::Profile(McpToolsetProfile::Paint)) {
         items.extend(uv_tools());
     }
-    add!("load_toolset","Change which Forge3D tool schemas tools/list advertises. The schema order is stable for each profile.",
-        schema(json!({"profile":enum_of(&["core","sculpt","paint","rig_anim","render_qa"])}),&["profile"]));
+    add!("load_toolset","Select a profile; relist tools on change. Or pass op alone for a read-only example and prerequisites; include_schema adds the exact command schema. In compact mode send example.commands to plan_scene_edit for review.",catalog::selector_schema());
     add!("plan_scene_edit","Pass preflight alone to estimate one primitive, graph, modifier or simulation. Preview commands against if_revision from inspect_scene. Use review_only:true to compare candidates with QA and critique without issuing or cancelling a planHash. auto_fix shows proposed repairs. Commit with the exact planHash alone. Preview again after changing any referenced image.",{
         let mut input=schema(json!({"commands":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"object","properties":{"op":string()},"required":["op"],"additionalProperties":true}},
             "preflight":{"type":"object","properties":{"op":enum_of(crate::preflight::OPS)},"required":["op"],"additionalProperties":true,
@@ -1027,6 +1027,9 @@ fn run_recording(
             "Inspect the active revision and human locks, then use a scoped live delta.",
         ));
     }
+    if name == "load_toolset" {
+        return catalog::select(args, session).map_err(|e| e.operation(name));
+    }
     if name == "propose_next_action" && args["focus"] == "visibility" {
         return crate::studio::compare_visibility(args, session);
     }
@@ -1116,19 +1119,6 @@ fn run_other(name: &str, args: Value, session: &mut Session, root: &Path) -> Res
         "apply_live_delta" => session.apply_mcp_delta(args),
         "inspect_spatial" if session.live.is_some() && args == json!({}) => {
             Ok(json!({"live":session.live_status()}))
-        }
-        "load_toolset" => {
-            #[derive(serde::Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Request {
-                profile: McpToolsetProfile,
-            }
-            let request: Request = serde_json::from_value(args)
-                .map_err(|e| err(format!("invalid toolset profile: {e}")))?;
-            let previous = session.toolset_profile;
-            session.toolset_profile = request.profile;
-            Ok(json!({"profile":request.profile, "previous":previous,
-                "list_changed":previous != request.profile, "next":"tools/list"}))
         }
         "propose_next_action" => crate::studio::propose(args, session),
         "import_asset"
@@ -2022,6 +2012,7 @@ mod tests {
     fn all_profiles_are_stable_scoped_and_the_switch_is_announced() {
         let all = [
             (McpToolsetProfile::Core, "create_part", "sculpt_stamp"),
+            (McpToolsetProfile::Compact, "render_preview", "create_part"),
             (McpToolsetProfile::Sculpt, "sculpt_stamp", "bake_pbr_maps"),
             (
                 McpToolsetProfile::Paint,

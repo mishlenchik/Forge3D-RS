@@ -377,6 +377,12 @@ impl Session {
             last_section: Vec::new(),
         })
     }
+    /// Set initial MCP discovery without changing access, scene revisions or history.
+    /// Later load_toolset selections may change which schemas are advertised.
+    pub fn with_toolset_profile(mut self, profile: forge_core::McpToolsetProfile) -> Self {
+        self.toolset_profile = profile;
+        self
+    }
     pub fn scene(&self) -> &Scene {
         &self.scene
     }
