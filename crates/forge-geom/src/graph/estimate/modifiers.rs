@@ -1,6 +1,7 @@
 //! Modifier estimates account for welded seams, cap removal and clipping.
 use super::{At, Forecast, MeshEstimate, FACES, VERTICES};
-use crate::{finite, Modifier, NormalMode};
+use crate::{finite, KernelDiagnostic, Modifier, NormalMode};
+use forge_core::KernelSuggestion;
 impl At {
     pub(super) fn modifier(
         &self,
@@ -30,10 +31,35 @@ impl At {
         };
         let faces = |selected: &[usize]| {
             self.require(
-                !selected.is_empty() && selected.iter().all(|&i| (i as u64) < source.faces.max),
+                !selected.is_empty(),
                 "/modifier/faces",
-                "supply a nonempty list of zero-based face indices on the input mesh",
-            )
+                "supply a nonempty list of zero-based face indices",
+            )?;
+            if let Some((i, face)) = selected
+                .iter()
+                .enumerate()
+                .find(|(_, face)| (**face as u64) >= source.faces.max)
+            {
+                return Err(self.error(
+                    "graph.parameter",
+                    &format!("/modifier/faces/{i}"),
+                    &format!("invalid face index {face}"),
+                    &format!("use a face index below {} on this input", source.faces.max),
+                ));
+            }
+            Ok(())
+        };
+        let endpoint = |edge: [u32; 2]| {
+            edge.into_iter()
+                .position(|id| u64::from(id) >= source.vertices.max)
+        };
+        let suggest = |field: &str, target: u64, issue: KernelDiagnostic| {
+            let path = self.pointer(field);
+            if target > 0 {
+                issue.suggest(path, KernelSuggestion::Integer(target))
+            } else {
+                issue
+            }
         };
         Ok(match *modifier {
             Normals {
@@ -48,17 +74,21 @@ impl At {
                 source.shaded()
             }
             Subdivision { levels } | CatmullClark { levels } => {
-                self.require(
-                    levels <= 6,
-                    "/modifier/levels",
-                    "use 0..=6 subdivision levels",
-                )?;
+                let field = "/modifier/levels";
+                let cap = (1..=6)
+                    .rev()
+                    .find(|&level| {
+                        source.corners.max.saturating_mul(4u64.pow(level - 1)) <= VERTICES / 2
+                    })
+                    .unwrap_or(0);
+                self.require(levels <= 6, field, "use 0..=6 subdivision levels")
+                    .map_err(|e| suggest(field, u64::from(cap), e))?;
                 if levels == 0 {
                     return Ok(source);
                 }
                 // Every source half-edge produces a quad at each iteration.
                 let quads = source.corners.times(4u64.pow(levels - 1));
-                half_edges(quads.min, "/modifier/levels")?;
+                half_edges(quads.min, field).map_err(|e| suggest(field, u64::from(cap), e))?;
                 MeshEstimate {
                     faces: quads,
                     corners: quads.times(4),
@@ -75,15 +105,28 @@ impl At {
                 angle_degrees,
                 center,
             } => {
+                let field = "/modifier/count";
+                let cap = 10_000
+                    .min(VERTICES / source.vertices.max.max(1))
+                    .min(FACES / source.faces.max.max(1));
                 self.require(
                     (1..=10_000).contains(&count),
-                    "/modifier/count",
+                    field,
                     "use 1..=10000 array copies including the original",
+                )
+                .map_err(|e| suggest(field, if count == 0 { 1 } else { cap }, e))?;
+                self.require(
+                    angle_degrees.is_finite(),
+                    "/modifier/angle_degrees",
+                    "use a finite total sweep in degrees",
+                )?;
+                self.require(
+                    center.is_finite(),
+                    "/modifier/center",
+                    "use a finite center in metres",
                 )?;
                 self.require(
                     offset.is_finite()
-                        && angle_degrees.is_finite()
-                        && center.is_finite()
                         && (count == 1
                             || offset != forge_core::Vec3::ZERO
                             || (axis.is_some() && angle_degrees != 0.)),
@@ -95,14 +138,15 @@ impl At {
                 let copies = source.times(u64::from(count));
                 for (n, limit) in [(copies.vertices.min, VERTICES), (copies.faces.min, FACES)] {
                     if n > limit {
-                        return Err(self
+                        let issue = self
                             .error(
                                 "graph.array_limit",
-                                "/modifier/count",
+                                field,
                                 "array exceeds mesh budget",
                                 "reduce copy count or simplify the source",
                             )
-                            .budget(n, limit));
+                            .budget(n, limit);
+                        return Err(suggest(field, cap, issue));
                     }
                 }
                 let mut range = MeshEstimate::unknown();
@@ -115,9 +159,14 @@ impl At {
                 ..
             } => {
                 self.require(
-                    amplitude.is_finite() && finite(frequency),
+                    amplitude.is_finite(),
+                    "/modifier/amplitude",
+                    "use a finite displacement in metres",
+                )?;
+                self.require(
+                    finite(frequency),
                     "/modifier/frequency",
-                    "supply finite amplitude and positive frequency",
+                    "use a finite positive frequency",
                 )?;
                 source.clipped().shaded()
             }
@@ -134,14 +183,24 @@ impl At {
                 } = *modifier
                 {
                     angle(angle_degrees)?;
-                    self.require(
-                        weights.iter().all(|w| {
-                            (0.0..=1.).contains(&w.weight)
-                                && w.edge.iter().all(|&i| u64::from(i) < source.vertices.max)
-                        }),
-                        "/modifier/weights",
-                        "use existing vertex indices and weights in 0..=1",
-                    )?;
+                    for (i, w) in weights.iter().enumerate() {
+                        if !(0.0..=1.).contains(&w.weight) {
+                            return Err(self.error(
+                                "graph.parameter",
+                                &format!("/modifier/weights/{i}/weight"),
+                                "invalid bevel weight",
+                                "use a finite weight in 0..=1",
+                            ));
+                        }
+                        if let Some(j) = endpoint(w.edge) {
+                            return Err(self.error(
+                                "graph.parameter",
+                                &format!("/modifier/weights/{i}/edge/{j}"),
+                                "invalid edge vertex",
+                                "use an existing render vertex index",
+                            ));
+                        }
+                    }
                 } else {
                     half_edges(source.corners.min, "/modifier")?;
                 }
@@ -161,9 +220,14 @@ impl At {
             }
             Mirror { plane, weld, .. } => {
                 self.require(
-                    plane.is_finite() && weld.is_finite() && weld >= 0.,
+                    plane.is_finite(),
+                    "/modifier/plane",
+                    "use a finite plane location",
+                )?;
+                self.require(
+                    weld.is_finite() && weld >= 0.,
                     "/modifier/weld",
-                    "use a finite plane and a finite nonnegative weld tolerance",
+                    "use a finite nonnegative weld tolerance",
                 )?;
                 MeshEstimate::unknown()
             }
@@ -181,14 +245,20 @@ impl At {
             }
             ExtrudeEdges { ref edges, offset } => {
                 self.require(
-                    !edges.is_empty()
-                        && edges
-                            .iter()
-                            .flatten()
-                            .all(|&i| u64::from(i) < source.vertices.max),
+                    !edges.is_empty(),
                     "/modifier/edges",
-                    "supply existing boundary edges by vertex index",
+                    "select boundary edges by render vertex index",
                 )?;
+                for (i, &edge) in edges.iter().enumerate() {
+                    if let Some(j) = endpoint(edge) {
+                        return Err(self.error(
+                            "graph.parameter",
+                            &format!("/modifier/edges/{i}/{j}"),
+                            "invalid edge vertex",
+                            "use an existing render vertex index",
+                        ));
+                    }
+                }
                 self.require(
                     offset.is_finite() && offset != forge_core::Vec3::ZERO,
                     "/modifier/offset",

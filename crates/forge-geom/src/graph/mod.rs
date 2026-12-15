@@ -1,8 +1,8 @@
 //! A bounded producer-first DAG. Inputs are immutable: an edit can be replayed
 //! with a different seed or modifier without baking into its source meshes.
 use crate::{
-    apply_modifier, check, resample_sketch3d, shapes::after_profile_check, topology, BooleanOp,
-    KernelDiagnostic, Modifier, Primitive, LIMIT,
+    check, resample_sketch3d, shapes::after_profile_check, topology, BooleanOp, KernelDiagnostic,
+    Modifier, Primitive, LIMIT,
 };
 use forge_core::{ForgeError, Mat4, Mesh, Result, Sketch3DStroke, Transform, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -215,7 +215,7 @@ impl GeoNode {
             Self::Modifier {
                 input,
                 ref modifier,
-            } => apply_modifier(get(input)?, modifier),
+            } => return at.execute_modifier(get(input)?, modifier),
             Self::Transform { input, transform } => {
                 instances(get(input)?, &[matrix(transform).map_err(failure)?])
             }
