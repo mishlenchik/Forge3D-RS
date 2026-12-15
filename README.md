@@ -64,6 +64,8 @@ forge3d schema --op physics_sim --format mcp-example
 
 `schema --list` summarizes all 26 operations. Use `schema --op NAME` for the exact fields, profile and runnable example, or ask MCP for the `forge3d_recipe` prompt with `{"op":"physics_sim"}`. With an existing part named `parcel`, call `plan_scene_edit` with `{"preflight":{"op":"physics_sim","parts":["parcel"],"steps":40}}`. It estimates cost without allocating output geometry, stepping the solver or replacing an existing preview token. Review the returned limits rather than treating the estimate as success. Then preview `commands` and commit only the reviewed `planHash`.
 
+For a short MCP overview, call `inspect_scene` with `{"view":"summary"}`. Follow `result.next.arguments` without changing the revision to page through parts. If an edit fails, run `forge3d validate --diagnostics scene.yaml` and look at `diagnostic.path` and `hint`. Review any `suggested_values` before trying them.
+
 The [hanging sleeve example](examples/hanging_sleeve.yaml) drives two cloth pins with a Bezier curve and drops a soft body. Its intentionally open cloth is not a printable solid: use `render` or `export` rather than expecting the watertightness gate to pass.
 
 ## A GLB through the pipeline

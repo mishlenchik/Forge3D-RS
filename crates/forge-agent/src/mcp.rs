@@ -12,6 +12,7 @@ use std::{
 };
 
 pub(crate) mod catalog;
+mod inspect;
 mod recipe;
 mod world;
 pub use catalog::{command_catalog, command_requests, command_schema, command_yaml};
@@ -713,8 +714,8 @@ fn schemas(profile: McpToolsetProfile) -> Value {
     );
     add!(
         "inspect_scene",
-        "Return scene part identifiers, hierarchy, and geometry telemetry.",
-        schema(json!({}), &[])
+        "Pass view:summary for counts and camera names, or view:parts for filtered pages. Follow next.arguments unchanged. Compact views are read-only and skip QA. Empty arguments return full part details and QA.",
+        inspect::input_schema()
     );
     add!(
         "checkpoint",
@@ -937,6 +938,9 @@ fn run_tool(
             "unscoped edits disabled in live mode; inspect_spatial then apply_live_delta",
             "Inspect the active revision and human locks, then use a scoped live delta.",
         ));
+    }
+    if name == "inspect_scene" && args != json!({}) {
+        return inspect::query(args, session);
     }
     if name == "plan_scene_edit" {
         if let Some(batch) = args.get_mut("commands").and_then(Value::as_array_mut) {
@@ -1552,6 +1556,7 @@ fn dispatch(raw: Value, session: &mut Session, root: Option<&Path>) -> Result<Op
                 {
                     return Ok(Some(preflight_result(id, &args, session)));
                 }
+                let compact_inspection = name == "inspect_scene" && args != json!({});
                 let revision = session.revision();
                 let result = match root {
                     Some(root) => run_tool(name, args, session, root),
@@ -1564,7 +1569,7 @@ fn dispatch(raw: Value, session: &mut Session, root: Option<&Path>) -> Result<Op
                 // Tool discovery has no geometry dependency. On large imported
                 // scenes switching profiles cannot allocate QA BVHs or change
                 // the geometry-derived prompt context.
-                if name == "load_toolset" || session.live.is_some() {
+                if name == "load_toolset" || session.live.is_some() || compact_inspection {
                     let structured = match &result {
                         Ok(v) => json!({"ok":true,"result":v}),
                         Err(e) => json!({"ok":false,"error":e.to_string(),"diagnostic":e}),

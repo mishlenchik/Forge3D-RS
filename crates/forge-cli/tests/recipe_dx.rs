@@ -449,3 +449,71 @@ fn diagnostics_allow_review_and_replay_of_real_scatter_failures() {
     );
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
 }
+
+#[test]
+fn compact_mcp_inspection_preserves_filters_and_refuses_mixed_revisions() {
+    let dir = Scratch::new();
+    let call = |id: u32, name: &str, arguments: Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+    let part = |i: u32| {
+        let mut args = json!({"id":format!("tile_{i}"),"label":"窓".repeat(256),
+            "material":{"name":if i.is_multiple_of(2){"ice"}else{"glass"}},
+            "primitive":{"type":"box","size":[1,1,1]},
+            "transform":{"translation":[2*i,0.5,0]}});
+        if i != 0 {
+            args["parent"] = json!("tile_0");
+        }
+        call(if i == 8 { 17 } else { i + 1 }, "create_part", args)
+    };
+    let inspect = |id: u32, args: Value| call(id, "inspect_scene", args);
+    let filter = json!({"view":"parts","limit":2,"id_prefix":"tile_","parent":"tile_0","material":"ice","include_bounds":true});
+    let mut queries = (0..8).map(part).collect::<Vec<_>>();
+    let mut next = filter.clone();
+    next["if_revision"] = 8.into();
+    next["offset"] = 6.into();
+    queries.extend([
+        inspect(9, json!({"view":"summary"})),
+        inspect(10, filter.clone()),
+        inspect(11, next.clone()),
+        inspect(12, json!({"view":"parts","offset":2})),
+        inspect(13, json!({"view":"summary","limit":2})),
+        inspect(14, json!({"view":"parts","limit":0})),
+        inspect(15, json!({"view":"parts","id_prefix":"none"})),
+        inspect(16, json!({})),
+        part(8),
+        inspect(18, next),
+        inspect(19, filter),
+        inspect(20, json!({"view":"parts","limit":null})),
+    ]);
+    let records = dir.rpc(&queries);
+    let data = |i: usize| &records[i]["result"]["structuredContent"];
+    assert_eq!(data(8)["result"]["part_count"], 8);
+    assert_eq!(data(8)["result"]["next"]["arguments"]["if_revision"], 8);
+    assert_eq!(data(9)["result"]["next"], queries[10]["params"]);
+    assert_eq!(data(9)["result"]["parts"][0]["id"], "tile_2");
+    assert!(data(9)["result"]["parts"][0]["world_aabb_m"].is_object());
+    assert!(data(9)["result"]["parts"][0]["label"]
+        .as_str()
+        .unwrap()
+        .ends_with('…'));
+    assert_eq!(data(10)["result"]["parts"][0]["id"], "tile_6");
+    assert!(data(10)["result"].get("next").is_none());
+    for (i, code) in [
+        (11, "inspect.revision_required"),
+        (12, "inspect.summary_options"),
+        (13, "inspect.limit"),
+        (17, "inspect.stale_revision"),
+        (19, "inspect.request"),
+    ] {
+        assert_eq!(records[i]["result"]["isError"], true, "{}", records[i]);
+        assert_eq!(data(i)["diagnostic"]["code"], code);
+    }
+    assert_eq!(data(14)["result"]["parts"], json!([]));
+    assert!(data(15)["qa_diagnostics"].is_object());
+    assert_eq!(data(15)["result"]["parts"].as_array().unwrap().len(), 8);
+    assert_eq!(data(18)["result"]["revision"], 9);
+    assert!(records[8].to_string().len() * 4 < records[15].to_string().len());
+    for i in [8, 9, 10, 11, 12, 13, 14, 17, 18, 19] {
+        assert!(data(i).get("telemetry").is_none() && data(i).get("qa_diagnostics").is_none());
+        assert!(data(i).get("state_delta").is_none());
+    }
+}

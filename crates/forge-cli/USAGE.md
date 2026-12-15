@@ -41,6 +41,20 @@ Use the equivalent MCP call against the active scene. Omit `--scene`; MCP does n
 
 Inspect `structuredContent.result.estimate` on success or `structuredContent.diagnostic` on failure. The JSON Pointer identifies the rejected field (e.g. `/preflight/parts/0`); check `code`, `hint` and optional `requested`/`limit`. CLI failures print the diagnostic as JSON on stdout and exit nonzero. To preview actual edits, send `commands` instead. Review the edits, QA and optional `auto_fix` adjustments, then submit the exact token alone as `{"planHash":"…"}`. No file exports are allowed inside the transaction.
 
+### Inspect a large scene without filling the context
+
+Pass these argument objects to `inspect_scene`. Full detail, sockets and QA are still available with `{}` in a regular session. Compact views omit telemetry and QA, and never change a pending edit.
+
+- `{"view":"summary"}`: counts, camera names, scene revision and a link to the first page. Set `include_bounds` to measure the scene's world-space bounding box in metres.
+- `{"view":"parts","id_prefix":"tower","limit":8,"include_bounds":true}`: IDs, hierarchy, materials, triangles and optional world bounds. Filters `id_prefix`, `material` and `parent` all have to match. Material and parent filters use exact names and IDs. Display labels may be shortened; IDs are exact.
+- For the next page, repeat `result.next.name` with `result.next.arguments` unchanged until `next` is absent. Expect up to 12 rows by default (maximum 32); a 3 KiB row budget can end the page sooner. The offset is a scene index, not a count of matches. On `inspect.stale_revision` discard older pages and start again. In live mode use `inspect_spatial` to check human locks before edits.
+
+### Locate a recipe error
+
+Run `forge3d validate --diagnostics scene.yaml` to execute and validate the entire recipe in memory. On failure, parse the JSON on stdout even though the command exits nonzero. The CLI returns `diagnostic`; an MCP error returns `structuredContent.diagnostic`. Read `code`, `message` and `hint`. A JSON Pointer in `path` starts at the document root or the MCP arguments object. For example, `/commands/1/graph/nodes/0/primitive/size` means the first node in the **second** command. The optional `command` number is one-based. An empty pointer refers to the whole input.
+
+When present, `suggested_values` maps pointers to proposed replacements. Check the change against the intended design, edit a copy, then validate or preflight again. Neither an error nor its suggested values apply an edit.
+
 ## Lights, effects and output
 
 - Use `set_environment` for sky, relative HDRI and height fog. Fog density is specified at `fog_base_height` and falls exponentially with `fog_height_falloff` per metre above it. `add_light` supports point, directional and spot lights. `set_camera` uses a named perspective camera.
