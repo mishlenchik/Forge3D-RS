@@ -63,6 +63,9 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   for one-sided materials. Rebuild after changing source geometry. Large
   builds use up to four concurrent workers, publishing patches in Morton
   order. Pass 1 to `build_with_workers` inside an existing worker pool.
+  For repeated CPU extraction, bind the source once with `materializer`.
+  A changed source, duplicate cluster or mixed parent/descendant cut is an
+  error. Partial visibility, including an empty subset, is valid.
 - `simulate_scene_motion` stages 1–64 selected bodies for 1–4,096 steps within
   a shared work budget. Part vertices, transforms and animation channels use
   engine Y-up; gravity, initial velocity and reported motion use authored Z-up.

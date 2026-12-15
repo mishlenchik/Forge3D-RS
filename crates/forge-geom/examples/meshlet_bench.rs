@@ -38,6 +38,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => MeshletHierarchy::new(&mesh)?,
     };
     let build = start.elapsed();
+    let start = Instant::now();
+    let mut cpu = tree.materializer(&mesh)?;
+    let bind = start.elapsed();
     let leaves = tree.leaf_count();
     let clusters = tree.meshlets().len();
     let levels = tree
@@ -47,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .max()
         .unwrap_or_default();
     println!(
-        "input={} leaves={leaves} clusters={clusters} levels={levels} roots={} build={build:?}",
+        "input={} leaves={leaves} clusters={clusters} levels={levels} roots={} build={build:?} cpu_bind={bind:?}",
         mesh.triangle_count(),
         tree.roots().len()
     );
@@ -77,6 +80,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cut.len(),
             start.elapsed() / 100
         );
+        if label == "far" || cells <= 256 {
+            for sample in ["first", "reuse"] {
+                let start = Instant::now();
+                let expanded = cpu.materialize(black_box(&cut))?;
+                let elapsed = start.elapsed();
+                assert_eq!(expanded.triangle_count(), triangles);
+                println!(
+                    "{label}: CPU expand {sample} {elapsed:?}, vertices={}",
+                    expanded.positions.len()
+                );
+            }
+        }
     }
     Ok(())
 }

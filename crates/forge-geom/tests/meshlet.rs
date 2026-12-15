@@ -301,3 +301,70 @@ fn worker_count_does_not_change_cluster_bytes_or_visibility() {
         assert!(MeshletHierarchy::build_with_workers(&mesh, cfg, workers).is_err());
     }
 }
+
+#[test]
+fn cpu_extraction_rejects_stale_sources_even_when_vertex_count_is_unchanged() {
+    let source = grid(16);
+    let tree = MeshletHierarchy::new(&source).unwrap();
+    let ids = [0];
+    let valid = tree.materialize(&source, &ids).unwrap();
+    assert_eq!(tree.materialize(&source.clone(), &ids).unwrap(), valid);
+    for mutate in [
+        (|m: &mut Mesh| m.positions[1].x += 0.01) as fn(&mut Mesh),
+        |m| m.positions[2].x = f32::NAN,
+        |m| m.uvs[1].y += 0.1,
+        |m| m.uvs.clear(),
+        |m| m.normals[2] = Vec3::X,
+        |m| m.normals[3].y = f32::INFINITY,
+        |m| m.faces[0].swap(1, 2),
+        |m| m.faces.swap(0, 2),
+        |m| m.faces[0][0] = u32::MAX,
+    ] {
+        let mut changed = source.clone();
+        mutate(&mut changed);
+        assert!(tree.materialize(&changed, &ids).is_err());
+        assert!(tree.materializer(&changed).is_err());
+    }
+    assert_eq!(tree.materialize(&source, &ids).unwrap(), valid);
+}
+
+#[test]
+fn reusable_extraction_rejects_overlapping_levels_and_recovers_after_errors() {
+    let source = grid(48);
+    let tree = MeshletHierarchy::new(&source).unwrap();
+    let parent = tree
+        .nodes()
+        .iter()
+        .rev()
+        .find(|n| !n.children.is_empty() && !n.meshlets.is_empty())
+        .unwrap();
+    let mut leaf = parent.children[0];
+    while let Some(&child) = tree.nodes()[leaf].children.first() {
+        leaf = child;
+    }
+    let coarse = parent.meshlets.start;
+    let fine = tree.nodes()[leaf].meshlets.start;
+    let mut bound = tree.materializer(&source).unwrap();
+    let reference = tree.materialize(&source, &[fine]).unwrap();
+    for ids in [
+        [fine, coarse],
+        [coarse, fine],
+        [fine, fine],
+        [coarse, usize::MAX],
+    ] {
+        assert!(bound.materialize(&ids).is_err());
+        assert_eq!(bound.materialize(&[fine]).unwrap(), reference);
+        assert_eq!(bound.materialize(&[]).unwrap(), Mesh::default());
+    }
+    for height in [1., 20000., 30., 1000., 5.] {
+        let cut = tree.select_lod(view(Vec3::Y * height, 3.)).unwrap();
+        let result = bound.materialize(&cut).unwrap();
+        assert_eq!(result, tree.materialize(&source, &cut).unwrap());
+        check_grid_cut(&result, 48);
+        let visible: Vec<_> = cut.into_iter().step_by(2).collect();
+        assert_eq!(
+            bound.materialize(&visible).unwrap(),
+            tree.materialize(&source, &visible).unwrap()
+        );
+    }
+}

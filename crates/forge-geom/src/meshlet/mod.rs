@@ -5,6 +5,8 @@
 //! Build once with [MeshletHierarchy::build]. At runtime [MeshletHierarchy::select_lod]
 //! returns an ordered cut of the forest. Each meshlet in that cut can be
 //! streamed or drawn independently without expanding the original polygons.
+mod materialize;
+pub use materialize::MeshletMaterializer;
 mod simplify;
 
 use crate::check;
@@ -152,6 +154,8 @@ pub struct MeshletHierarchy {
     roots: Vec<usize>,
     leaf_count: usize,
     source_vertices: usize,
+    #[serde(skip)]
+    source_stamp: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -201,31 +205,8 @@ fn spread(bits: u64) -> u64 {
     (x | x << 2) & 0x1249_2492_4924_9249
 }
 
-fn spatial_order(mesh: &Mesh) -> Result<Vec<Triangle>> {
-    let n = mesh.positions.len();
-    check(
-        (3..=MAX_ELEMENTS).contains(&n)
-            && (1..=MAX_ELEMENTS).contains(&mesh.faces.len())
-            && mesh.positions.iter().all(|p| p.is_finite())
-            && (mesh.uvs.is_empty()
-                || (mesh.uvs.len() == n && mesh.uvs.iter().all(|p| p.is_finite())))
-            && (mesh.normals.is_empty()
-                || (mesh.normals.len() == n && mesh.normals.iter().all(|p| p.is_finite()))),
-        "invalid meshlet vertex attributes or mesh size",
-    )?;
-    let mut count = 0;
-    let mut bounds = Bounds::empty();
-    for face in &mesh.faces {
-        check(
-            face.len() >= 3 && face.len() - 2 <= MAX_ELEMENTS - count,
-            "malformed polygon or meshlet triangle budget exceeded",
-        )?;
-        count += face.len() - 2;
-        for &v in face {
-            check((v as usize) < n, "invalid meshlet vertex index")?;
-            bounds.add(mesh.positions[v as usize].as_dvec3());
-        }
-    }
+fn spatial_order(mesh: &Mesh) -> Result<(Vec<Triangle>, u64)> {
+    let (count, bounds, stamp) = materialize::inspect(mesh)?;
     let span = (bounds.max - bounds.min).max_element();
     check(span > 0., "empty meshlet extent")?;
     let scale = 0x1f_ffff as f64 / span;
@@ -244,7 +225,7 @@ fn spatial_order(mesh: &Mesh) -> Result<Vec<Triangle>> {
     }
     // Total index tie-break: never depend on hash order or allocator layout.
     sorted.sort_unstable();
-    Ok(sorted.into_iter().map(|(_, t)| t).collect())
+    Ok((sorted.into_iter().map(|(_, t)| t).collect(), stamp))
 }
 
 fn normal_cone(normals: &[DVec3]) -> NormalCone {
@@ -516,7 +497,7 @@ impl MeshletHierarchy {
     ) -> Result<Self> {
         check((1..=8).contains(&workers), "expected 1..=8 meshlet workers")?;
         config.validate()?;
-        let ordered = spatial_order(source)?;
+        let (ordered, source_stamp) = spatial_order(source)?;
         let n = source.positions.len();
         let mut builder = Builder {
             source,
@@ -529,6 +510,7 @@ impl MeshletHierarchy {
                 roots: vec![],
                 leaf_count: 0,
                 source_vertices: n,
+                source_stamp,
             },
         };
         let leaves = builder.cluster(&ordered, true)?;
@@ -641,47 +623,6 @@ impl MeshletHierarchy {
             }
         }
         Ok(cut)
-    }
-
-    /// Expand a selected cut (or its visible subset) with the *original*
-    /// source attributes. Rendering directly from the IDs avoids this copy.
-    pub fn materialize(&self, source: &Mesh, ids: &[usize]) -> Result<Mesh> {
-        let n = self.source_vertices;
-        check(
-            source.positions.len() == n
-                && (source.uvs.is_empty() || source.uvs.len() == n)
-                && (source.normals.is_empty() || source.normals.len() == n)
-                && ids.len() <= self.meshlets.len(),
-            "incompatible meshlet selection or source attributes",
-        )?;
-        let mut result = Mesh::default();
-        let mut inverse = vec![NONE; n];
-        let mut visited = vec![false; self.meshlets.len()];
-        for &i in ids {
-            check(
-                i < visited.len() && !visited[i],
-                "invalid or duplicate meshlet ID",
-            )?;
-            visited[i] = true;
-            for t in self.meshlets[i].global_triangles() {
-                let face = t.map(|v| {
-                    let id = v as usize;
-                    if inverse[id] == NONE {
-                        inverse[id] = result.positions.len() as u32;
-                        result.positions.push(source.positions[id]);
-                        if !source.uvs.is_empty() {
-                            result.uvs.push(source.uvs[id]);
-                        }
-                        if !source.normals.is_empty() {
-                            result.normals.push(source.normals[id]);
-                        }
-                    }
-                    inverse[id]
-                });
-                result.faces.push(face.to_vec());
-            }
-        }
-        Ok(result)
     }
 }
 
