@@ -1,7 +1,17 @@
-//! Stable, structured diagnostics for read-only kernel estimates.
+//! Stable, structured diagnostics for kernel estimates and geometry execution.
 use crate::ForgeError;
 use serde::Serialize;
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
+
+/// Replacements offered for review, never automatically applied. Integer
+/// degrees round outward so a suggested interval contains the sampled angle.
+/// A diagnostic may offer multiple replacements that should be tried together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum KernelSuggestion {
+    Integer(u64),
+    Pair([u64; 2]),
+}
 
 /// The path is a JSON Pointer relative to the supplied graph or simulation
 /// request. Match on `code`, never on prose. For a rejected budget, `requested`
@@ -11,19 +21,39 @@ pub struct KernelDiagnostic {
     pub code: &'static str,
     pub path: String,
     pub message: String,
-    pub hint: String,
+    pub hint: Box<str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requested: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<u64>,
+    /// Keys use the same JSON Pointer root as `path`. Re-run validation
+    /// after any edits: a local suggestion cannot certify the rest of a DAG.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_values: Option<Box<BTreeMap<String, KernelSuggestion>>>,
 }
 
 impl KernelDiagnostic {
     /// Mount a diagnostic under an already escaped parent JSON Pointer.
     pub fn under(mut self, parent: &str) -> Self {
         self.path.insert_str(0, parent);
+        if let Some(values) = &mut self.suggested_values {
+            let original = std::mem::take(&mut **values);
+            values.extend(original.into_iter().map(|(mut path, value)| {
+                path.insert_str(0, parent);
+                (path, value)
+            }));
+        }
         self
     }
+
+    /// Attach a candidate value under an already escaped JSON Pointer.
+    pub fn suggest(mut self, path: impl Into<String>, value: KernelSuggestion) -> Self {
+        self.suggested_values
+            .get_or_insert_with(Box::default)
+            .insert(path.into(), value);
+        self
+    }
+
     pub fn new(
         code: &'static str,
         path: impl Into<String>,
@@ -34,7 +64,8 @@ impl KernelDiagnostic {
             code,
             path: path.into(),
             message: message.into(),
-            hint: hint.into(),
+            hint: hint.into().into_boxed_str(),
+            suggested_values: None,
             requested: None,
             limit: None,
         }

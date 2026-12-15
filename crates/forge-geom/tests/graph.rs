@@ -377,3 +377,207 @@ fn typed_graph_errors_target_correctable_input_and_defer_real_geometry() {
         "{err}"
     );
 }
+
+fn runtime_error(nodes: Value, code: &str, path: &str) -> forge_geom::KernelDiagnostic {
+    let g = graph(nodes);
+    let before = serde_json::to_value(&g).unwrap();
+    g.preflight_detailed().unwrap();
+    let error = g.evaluate_detailed().unwrap_err();
+    assert_eq!(error.code, code, "{error}");
+    assert_eq!(error.path, path, "{error}");
+    assert!(before.pointer(path).is_some());
+    assert_eq!(g.evaluate().unwrap_err().0, error.to_string());
+    assert_eq!(serde_json::to_value(&g).unwrap(), before);
+    error
+}
+
+#[test]
+fn dynamic_csg_errors_address_the_operand_or_empty_operation_without_changing_set_semantics() {
+    let mut nodes = json!([cube(),
+        {"type":"transform","input":0,"transform":{"translation":[3,0,0]}},
+        {"type":"boolean","left":0,"right":1,"op":"intersect"}
+    ]);
+    let empty = runtime_error(nodes.clone(), "graph.csg_empty", "/nodes/2/op");
+    assert!(empty.hint.contains("2 m gap on X"));
+    assert!(empty.requested.is_none() && empty.limit.is_none());
+    assert!(serde_json::to_value(&empty)
+        .unwrap()
+        .get("suggested_values")
+        .is_none());
+    let mut inputs = graph(nodes.clone());
+    inputs.nodes.pop();
+    inputs.output = 1;
+    let right = inputs.evaluate_detailed().unwrap();
+    inputs.output = 0;
+    let left = inputs.evaluate_detailed().unwrap();
+    assert_eq!(
+        forge_geom::boolean(&left, &right, forge_geom::BooleanOp::Intersect).unwrap(),
+        Mesh::default()
+    );
+    nodes[2]["op"] = json!("difference");
+    nodes[2]["right"] = json!(0);
+    let difference = runtime_error(nodes.clone(), "graph.csg_empty", "/nodes/2/op");
+    assert!(difference.hint.contains("cutter"));
+    nodes[1] = json!({"type":"primitive","primitive":{"type":"lathe_open",
+         "profile":[[0.5,-0.5],[0.5,0.5]],"segments":8}});
+    for (side, other) in [("left", "right"), ("right", "left")] {
+        nodes[2][side] = json!(1);
+        nodes[2][other] = json!(0);
+        let issue = runtime_error(
+            nodes.clone(),
+            "graph.csg_operand",
+            &format!("/nodes/2/{side}"),
+        );
+        assert!(issue.message.contains("closed solids"));
+    }
+    nodes[1] = json!({"type":"transform","input":0,"transform":{"translation":[1,1,1]}});
+    nodes[2]["op"] = json!("union");
+    runtime_error(nodes, "graph.csg_operation", "/nodes/2/op");
+}
+
+#[test]
+fn scatter_recommends_filters_that_include_a_real_face_not_independent_extrema() {
+    let mut nodes = json!([cube(),{"type":"scatter","surface":0,"instance":0,
+        "count":1,"min_distance":0.25,"slope_deg":[20,40],"curvature_deg":[20,40]}]);
+    let both = runtime_error(nodes.clone(), "graph.scatter_filters", "/nodes/1");
+    assert!(both.hint.contains("slope_deg to [0, 40]"));
+    assert!(both.hint.contains("curvature_deg to [20, 90]"));
+    let mounted = both.clone().under("/graph").under("/commands/3");
+    assert_eq!(mounted.path, "/commands/3/graph/nodes/1");
+    let json = serde_json::to_value(&mounted).unwrap();
+    assert_eq!(
+        json["suggested_values"],
+        json!({
+            "/commands/3/graph/nodes/1/slope_deg":[0,40],
+            "/commands/3/graph/nodes/1/curvature_deg":[20,90]
+        })
+    );
+    let mut command = json!({"commands":[null,null,null,{"graph":{"nodes":nodes,"output":1}}]});
+    for (path, value) in json["suggested_values"].as_object().unwrap() {
+        *command.pointer_mut(path).unwrap() = value.clone();
+    }
+    let fixed: GeoNodeGraph =
+        serde_json::from_value(command["commands"][3]["graph"].clone()).unwrap();
+    assert_eq!(fixed.evaluate_detailed().unwrap().triangle_count(), 12);
+    nodes[1]["slope_deg"] = json!([0, 40]);
+    let curve = runtime_error(
+        nodes.clone(),
+        "graph.scatter_curvature",
+        "/nodes/1/curvature_deg",
+    );
+    assert!(curve.hint.contains("[20, 90]"));
+    nodes[1]["curvature_deg"] = json!([20, 90]);
+    nodes[1]["slope_deg"] = json!([20, 40]);
+    let slope = runtime_error(nodes.clone(), "graph.scatter_slope", "/nodes/1/slope_deg");
+    assert!(slope.hint.contains("[0, 40]"));
+    nodes[1]["slope_deg"] = json!([0, 40]);
+    assert_eq!(
+        graph(nodes.clone())
+            .evaluate_detailed()
+            .unwrap()
+            .triangle_count(),
+        12
+    );
+    nodes[1]["min_distance"] = json!(1e-20);
+    runtime_error(nodes, "graph.scatter_precision", "/nodes/1/min_distance");
+
+    // A flat terrain has vertical walls and locally flat patches, but no
+    // single triangle satisfying both filters. One adjustment must suffice.
+    let mut nodes = json!([field(0.,7),cube(),{"type":"scatter","surface":0,"instance":1,
+        "count":1,"min_distance":0.25,"slope_deg":[89,91],"curvature_deg":[0,5]}]);
+    let issue = runtime_error(
+        nodes.clone(),
+        "graph.scatter_curvature",
+        "/nodes/2/curvature_deg",
+    );
+    let values = serde_json::to_value(&issue).unwrap();
+    assert_eq!(
+        values["suggested_values"],
+        json!({"/nodes/2/curvature_deg":[0,90]})
+    );
+    nodes[2]["curvature_deg"] = values["suggested_values"]["/nodes/2/curvature_deg"].clone();
+    assert_eq!(
+        graph(nodes).evaluate_detailed().unwrap().triangle_count(),
+        12
+    );
+}
+
+#[test]
+fn scatter_packing_hints_replay_with_the_smaller_attempt_budget() {
+    let mut packed_late = false;
+    for seed in 0..40 {
+        let mut nodes = json!([cube(),{"type":"scatter","surface":0,"instance":0,
+            "count":32,"min_distance":0.76,"slope_deg":[0,0],"seed":seed}]);
+        let error = graph(nodes.clone()).evaluate_detailed().unwrap_err();
+        assert_eq!(error.code, "graph.scatter_packing");
+        assert_eq!(error.path, "/nodes/1/count");
+        // A sample count is not a proof of the physical packing limit.
+        assert_eq!((error.requested, error.limit), (None, None));
+        let report = serde_json::to_value(&error).unwrap();
+        let suggested = report["suggested_values"]["/nodes/1/count"]
+            .as_u64()
+            .unwrap() as usize;
+        let packed: usize = error
+            .message
+            .split("scatter packed ")
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        packed_late |= suggested < packed;
+        nodes[1]["count"] = json!(suggested);
+        assert_eq!(
+            graph(nodes).evaluate_detailed().unwrap().triangle_count(),
+            suggested * 12
+        );
+    }
+    assert!(
+        packed_late,
+        "fixture needs an anchor accepted after its own smaller budget"
+    );
+}
+
+#[test]
+fn detailed_evaluation_keeps_static_and_deferred_budget_fields_intact() {
+    let mut nodes = json!([cube(),
+        {"type":"transform","input":0,"transform":{"translation":[3,0,0]}},
+        {"type":"boolean","left":0,"right":1,"op":"union"},
+        {"type":"city","input":2,"grid":[200,200],"spacing":[5,5],"floors":[1,1]}
+    ]);
+    let g = graph(nodes.clone());
+    let error = g.evaluate_detailed().unwrap_err();
+    assert!(g.preflight_detailed().is_ok());
+    assert_eq!(
+        (error.code, error.path.as_str()),
+        ("graph.vertex_limit", "/nodes/3/grid")
+    );
+    assert_eq!(
+        (error.requested, error.limit),
+        (Some(1_920_000), Some(1_000_000))
+    );
+    nodes[3]["input"] = json!(4);
+    let invalid = graph(nodes);
+    assert_eq!(
+        invalid.evaluate_detailed().unwrap_err(),
+        invalid.preflight_detailed().unwrap_err()
+    );
+}
+
+#[test]
+fn detailed_evaluation_preserves_dynamic_transform_and_sweep_paths() {
+    runtime_error(
+        json!([cube(),{"type":"transform","input":0,
+        "transform":{"translation":[1e20,1e20,1e20]}}]),
+        "graph.transform",
+        "/nodes/1/transform",
+    );
+    runtime_error(
+        json!([{"type":"primitive","primitive":{"type":"sweep",
+        "profile":[[0,0],[1,0],[0,1]],"path":[[0,0,0],[0,1,0],[0,0,0]]}}]),
+        "graph.sweep",
+        "/nodes/0/primitive/path",
+    );
+}

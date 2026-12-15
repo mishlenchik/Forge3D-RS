@@ -313,16 +313,40 @@ impl Kernel {
 /// results are represented by Mesh::default(). Point/edge-only unions fail
 /// validation rather than returning non-manifold output.
 pub fn boolean(a: &Mesh, b: &Mesh, op: BooleanOp) -> Result<Mesh> {
-    let (Some(ba), Some(bb)) = (a.bounds(), b.bounds()) else {
-        return Err(ForgeError("empty boolean operand".into()));
-    };
+    boolean_detailed(a, b, op).map_err(|error| match error {
+        Failure::Left(cause) | Failure::Right(cause) | Failure::Operation(cause) => cause,
+    })
+}
+
+// Keep the operand identity without re-running HalfEdgeMesh::new or parsing
+// validation prose. The ordinary boolean API retains its original errors.
+pub(crate) enum Failure {
+    Left(ForgeError),
+    Right(ForgeError),
+    Operation(ForgeError),
+}
+impl From<ForgeError> for Failure {
+    fn from(error: ForgeError) -> Self {
+        Self::Operation(error)
+    }
+}
+
+pub(crate) fn boolean_detailed(
+    a: &Mesh,
+    b: &Mesh,
+    op: BooleanOp,
+) -> std::result::Result<Mesh, Failure> {
+    let empty = || ForgeError("empty boolean operand".into());
+    let ba = a.bounds().ok_or_else(|| Failure::Left(empty()))?;
+    let bb = b.bounds().ok_or_else(|| Failure::Right(empty()))?;
     let scale = ba.size().max(bb.size()).max_element() as f64;
     check(scale.is_finite() && scale > 0., "invalid boolean bounds")?;
     let mut kernel = Kernel {
         eps: scale * 2e-7,
         spent: 0,
     };
-    let (pa, pb) = (kernel.polygons(a)?, kernel.polygons(b)?);
+    let pa = kernel.polygons(a).map_err(Failure::Left)?;
+    let pb = kernel.polygons(b).map_err(Failure::Right)?;
     if !ba.overlaps(bb, -(kernel.eps as f32)) {
         return match op {
             BooleanOp::Intersect => Ok(Mesh::default()),
@@ -338,7 +362,7 @@ pub fn boolean(a: &Mesh, b: &Mesh, op: BooleanOp) -> Result<Mesh> {
                         .into_iter()
                         .map(|f| f.into_iter().map(|v| v + offset).collect()),
                 );
-                shade(&m, NormalMode::AngleWeighted, Some(0.55))
+                shade(&m, NormalMode::AngleWeighted, Some(0.55)).map_err(Failure::Operation)
             }
         };
     }
@@ -357,5 +381,5 @@ pub fn boolean(a: &Mesh, b: &Mesh, op: BooleanOp) -> Result<Mesh> {
         }
     }
     result.extend(rhs);
-    kernel.stitch(result)
+    kernel.stitch(result).map_err(Failure::Operation)
 }
