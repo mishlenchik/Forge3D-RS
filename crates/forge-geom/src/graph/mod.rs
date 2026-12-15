@@ -1,8 +1,8 @@
 //! A bounded producer-first DAG. Inputs are immutable: an edit can be replayed
 //! with a different seed or modifier without baking into its source meshes.
 use crate::{
-    apply_modifier, check, primitive, resample_sketch3d, topology, BooleanOp, KernelDiagnostic,
-    Modifier, Primitive, LIMIT,
+    apply_modifier, check, resample_sketch3d, shapes::after_profile_check, topology, BooleanOp,
+    KernelDiagnostic, Modifier, Primitive, LIMIT,
 };
 use forge_core::{ForgeError, Mat4, Mesh, Result, Sketch3DStroke, Transform, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -211,7 +211,7 @@ impl GeoNode {
             })
         };
         match *self {
-            Self::Primitive { ref primitive } => crate::primitive(primitive),
+            Self::Primitive { ref primitive } => after_profile_check(primitive),
             Self::Modifier {
                 input,
                 ref modifier,
@@ -243,12 +243,12 @@ impl GeoNode {
                     radial_segments: profile.len(),
                 };
                 let sampled = resample_sketch3d(&stroke, subdivisions).map_err(failure)?;
-                primitive(&Primitive::Sweep {
+                after_profile_check(&Primitive::Sweep {
                     profile: profile.clone(),
                     path: sampled.points,
                 })
             }
-            Self::Loft { ref profiles } => primitive(&Primitive::Loft {
+            Self::Loft { ref profiles } => after_profile_check(&Primitive::Loft {
                 profiles: profiles.clone(),
             }),
             Self::Recursive {
@@ -440,7 +440,7 @@ mod tests {
     use super::*;
     #[test]
     fn preflight_rejects_fanout_overflow_before_expansion() {
-        let m = primitive(&Primitive::Box { size: Vec3::ONE }).unwrap();
+        let m = crate::primitive(&Primitive::Box { size: Vec3::ONE }).unwrap();
         assert!(recursive(&m, &[Transform::default(); 32], 24, true).is_err());
         assert!(recursive(&m, &[Transform::default(); 32], 24, false).is_err());
     }

@@ -2,6 +2,13 @@
 use super::{At, Forecast, MeshEstimate, VERTICES};
 use crate::{finite, Primitive};
 impl At {
+    fn profile_check(&self, result: Forecast<()>, field: &str) -> Forecast<()> {
+        result.map_err(|mut issue| {
+            issue.message = format!("geometry node {}: {}", self.0, issue.message);
+            issue.under(&format!("/nodes/{}{field}", self.0))
+        })
+    }
+
     fn grid(&self, rows: u64, columns: u64, field: &str) -> Forecast<()> {
         let points = rows.saturating_mul(columns);
         let limit = VERTICES / 2;
@@ -32,13 +39,18 @@ impl At {
         let rows = profiles.len() as u64;
         let cols = profiles[0].len() as u64;
         self.grid(rows, cols, &path)?;
-        self.require(
-            profiles
-                .iter()
-                .all(|p| p.len() as u64 == cols && p.iter().all(|v| v.is_finite())),
-            &path,
-            "use equally sized rings with finite coordinates",
-        )?;
+        if let Some(i) = profiles.iter().position(|p| p.len() as u64 != cols) {
+            return Err(self.error(
+                "graph.profile_length",
+                &format!("{path}/{i}"),
+                &format!(
+                    "ring {i} has {} samples, expected {cols}",
+                    profiles[i].len()
+                ),
+                "use the same number of corresponding points on each ring",
+            ));
+        }
+        self.profile_check(crate::profile::loft(profiles), &path)?;
         Ok(Self::rings(rows, cols, 0, 2).shaded())
     }
 
@@ -52,10 +64,11 @@ impl At {
         let cols = profile.len() as u64;
         self.grid(rows, cols, &path)?;
         self.require(
-            cols >= 3 && profile.iter().all(|p| p.is_finite()),
+            cols >= 3,
             &path,
             "use at least three finite cross-section points",
         )?;
+        self.profile_check(crate::profile::sweep(profile), &path)?;
         Ok(Self::rings(rows, cols, 0, 2).shaded())
     }
 
@@ -188,16 +201,22 @@ impl At {
                 let rows = profile.len() as u64;
                 let cols = u64::from(segments);
                 self.grid(rows, cols, path)?;
-                self.require(
-                    rows >= 2
-                        && profile.iter().all(|v| v.is_finite() && v.x >= 0.)
-                        && profile[1..profile.len() - 1].iter().all(|v| v.x > 0.),
-                    path,
-                    "use finite [radius, Y] samples with positive interior radii",
-                )?;
+                self.require(rows >= 2, path, "supply at least two [radius, Y] samples")?;
+                let open = matches!(p, LatheOpen { .. });
+                for (i, v) in profile.iter().enumerate() {
+                    let interior = i > 0 && i + 1 < profile.len();
+                    if !v.x.is_finite() || v.x < 0. || (v.x == 0. && (interior || open)) {
+                        return Err(self.error(
+                            "graph.parameter",
+                            &format!("{path}/{i}/0"),
+                            "invalid lathe radius",
+                            "use positive radii; zero is allowed only at capped endpoints",
+                        ));
+                    }
+                }
+                self.profile_check(crate::profile::lathe(profile, !open), path)?;
                 let first = profile[0];
                 let last = profile[profile.len() - 1];
-                let open = matches!(p, LatheOpen { .. });
                 let poles = u64::from(first.x == 0.) + u64::from(last.x == 0.);
                 self.require(
                     poles < rows && (!open || (poles == 0 && first.y < last.y)),

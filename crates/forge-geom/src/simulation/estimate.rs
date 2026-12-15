@@ -502,7 +502,7 @@ pub(super) fn prepare<'a>(
         0
     };
     let root_queries = if contact { particle_count } else { 0 };
-    let pair_visits = super::bvh::Tree::minimum_pair_work(surfaces);
+    let pair_visits = crate::bvh::Tree::minimum_pair_work(surfaces);
     let minimum = per_step(per_pass, fixed_sweep + root_queries + pair_visits);
     estimate.minimum_work_units = minimum * u64::from(steps);
     estimate.max_steps_before_contacts = check_work(minimum, steps)?;

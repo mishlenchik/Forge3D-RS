@@ -2,7 +2,6 @@
 //! mesh vertices and animation channels enter and leave in engine Y-up.
 //! All edits are staged; an invalid frame or exhausted budget leaves the
 //! entire source scene unmodified.
-mod bvh;
 mod elastic;
 mod estimate;
 mod rigid;
@@ -76,6 +75,13 @@ fn rotation_to_engine(q: DQuat) -> Quat {
 struct Budget {
     remaining: usize,
     overrun: usize,
+}
+
+impl crate::bvh::WorkMeter for Budget {
+    type Error = ForgeError;
+    fn charge(&mut self, operations: usize) -> Result<()> {
+        self.charge(operations)
+    }
 }
 
 impl Budget {

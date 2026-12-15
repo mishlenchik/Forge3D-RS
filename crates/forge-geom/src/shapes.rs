@@ -73,6 +73,37 @@ pub(super) fn sketch_profile(
 /// Build centered analytic primitives or custom profiles in the given coordinates.
 pub fn primitive(spec: &Primitive) -> Result<Mesh> {
     use Primitive::*;
+    // Check memory bounds before allocating a spatial index. The graph
+    // planner already performs the same tests on authored sections.
+    match spec {
+        Lathe { profile, segments } | LatheOpen { profile, segments } => {
+            circle_count(*segments)?;
+            budget(profile.len(), *segments as usize)?;
+            crate::profile::lathe(profile, matches!(spec, Lathe { .. }))
+                .map_err(|e| e.under("/profile"))?;
+        }
+        Sweep { profile, path } if path.len() >= 2 && profile.len() >= 3 => {
+            budget(path.len(), profile.len())?;
+            crate::profile::sweep(profile).map_err(|e| e.under("/profile"))?;
+        }
+        Loft { profiles } if profiles.len() >= 2 => {
+            let columns = profiles[0].len();
+            budget(profiles.len(), columns)?;
+            check(
+                profiles.iter().all(|r| r.len() == columns),
+                "need equally sized loft profiles",
+            )?;
+            crate::profile::loft(profiles).map_err(|e| e.under("/profiles"))?;
+        }
+        _ => {}
+    }
+    after_profile_check(spec)
+}
+
+/// Only for already validated authored profiles. Generated circular and
+/// transported rings do not need to repeat an authored-section check.
+pub(super) fn after_profile_check(spec: &Primitive) -> Result<Mesh> {
+    use Primitive::*;
     let mut m = match *spec {
         Box { size } => {
             check(

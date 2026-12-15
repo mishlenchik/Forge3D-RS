@@ -5,7 +5,7 @@
 mod crossing;
 mod edge;
 use super::{Elastic, Tri};
-use crate::simulation::bvh::{Bounded, Bounds, Tree};
+use crate::bvh::{Bounded, Bounds, Tree};
 use crate::{
     check,
     simulation::{Budget, SimulationReport, Solve, Stage},

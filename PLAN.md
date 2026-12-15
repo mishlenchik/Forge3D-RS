@@ -46,6 +46,14 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   reject excessive fan-out and impossible packing instead of silently truncating.
   Joining concatenates shells, not a solid union. Keep a normal or UV channel
   only if every input supplies it.
+  Sweep sections and loft rings close themselves: omit a repeated last
+  sample. A lathe meridian includes the implicit radial end caps unless
+  open. Reject crossings, reversals along the same edge and duplicate
+  samples before building faces; a topologically closed star can still
+  self-intersect. Check finite edges in 3D, not just their projection.
+  A per-profile CPU budget of 16 million broad-phase visits covers all
+  rings of a single loft. This does not test distant parts of a sweep or
+  different rings against each other for global self-intersection.
   Call `GeoNodeGraph::preflight_detailed` to check resource bounds before
   generating meshes. Its diagnostics carry a stable `code`, a JSON Pointer
   relative to the graph, a repair hint, and counts for exceeded budgets.

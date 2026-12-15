@@ -4,7 +4,7 @@
 //! arc of A and the antipodal arc of B. This prunes *directions* only:
 //! projected extrema are still computed on the actual hull vertices.
 use super::{Budget, Rigid};
-use crate::simulation::bvh::{Bounded, Bounds, Tree};
+use crate::bvh::{Bounded, Bounds, Tree};
 use forge_core::Result;
 use glam::DVec3;
 
