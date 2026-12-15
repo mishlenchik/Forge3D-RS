@@ -120,6 +120,38 @@ impl<'a> Light<'a> {
             maps,
         }
     }
+    /// Shared by visible surfaces, the world volume and fog froxels.
+    /// Return the direction *toward* the lamp and incident linear RGB, before
+    /// applying surface cosine, visibility or medium transmittance.
+    pub fn incident(&self, p: Vec3) -> Option<(Vec3, Vec3)> {
+        let l = self.spec;
+        let to = if l.kind == LightKind::Directional {
+            -self.direction
+        } else {
+            l.position - p
+        };
+        let d2 = to.length_squared().max(1e-8);
+        let dir = to / d2.sqrt();
+        let mut k = l.intensity;
+        if l.kind != LightKind::Directional {
+            k /= d2 + l.radius * l.radius;
+            if l.range > 0. {
+                if d2 >= l.range * l.range {
+                    return None;
+                }
+                k *= (1. - (d2 / (l.range * l.range)).powi(2)).powi(2);
+            }
+            if l.kind == LightKind::Spot {
+                let outer = l.outer_cone_deg.to_radians().cos();
+                let inner = l.inner_cone_deg.to_radians().cos();
+                let cone =
+                    ((-dir.dot(self.direction) - outer) / (inner - outer).max(1e-7)).clamp(0., 1.);
+                k *= cone * cone * (3. - 2. * cone);
+            }
+        }
+        (k > 0.).then(|| (dir, Vec3::from_array(l.color) * k))
+    }
+
     pub fn visibility(&self, p: Vec3, n: Vec3, to: Vec3) -> f32 {
         let k = if self.maps.len() == 1 {
             0

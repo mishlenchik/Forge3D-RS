@@ -85,6 +85,25 @@ impl Studio {
         }
         Backend::Cpu
     }
+    #[cfg(feature = "gpu")]
+    pub(crate) fn indirect(
+        &mut self,
+        pack: impl FnOnce() -> Vec<[f32; 4]>,
+        count: usize,
+    ) -> forge_core::Result<Option<Vec<[[f32; 4]; 2]>>> {
+        if let Some(kernel) = &self.gpu {
+            if let Some(data) = kernel.transport(&pack(), count) {
+                return Ok(Some(data));
+            }
+            self.gpu = None;
+        }
+        if self.strict_dispatches.is_some() {
+            return Err(forge_core::ForgeError(
+                "required indirect lighting dispatch failed".into(),
+            ));
+        }
+        Ok(None)
+    }
     pub fn shade(&mut self, packets: &[Packet]) -> Vec<u32> {
         if packets.is_empty() {
             return Vec::new();
@@ -223,20 +242,24 @@ fn skin(f: [f32; 4], b: [f32; 4], background: Vec3) -> Vec3 {
     film.lerp(front, alpha)
 }
 
+/// Linear scene radiance, before camera exposure or AgX. Never feed
+/// tone-mapped display pixels back through the indirect-light integrator.
+pub(crate) fn scene_radiance(s: &Packet) -> Vec3 {
+    let base = rgb(s[3]);
+    let metal = s[1][3];
+    let fres = Vec3::splat(0.04).lerp(base, metal);
+    let edge = (1. - s[2][3]).powi(5);
+    let f = fres + (Vec3::ONE - fres) * edge;
+    let transmitted = s[3][3];
+    let lit = (Vec3::ONE - f) * base * rgb(s[0]) * (1. - metal) * (1. - transmitted)
+        + f * rgb(s[1])
+        + rgb(s[2]) * transmitted * base.powf(0.5);
+    lit * s[5][0] + rgb(s[4])
+}
+
 pub(crate) fn shade(s: &Packet) -> u32 {
     if s[5][2] == 8. {
-        // Geometry visibility and light integrals are shared between Rust
-        // and WGSL; combine PBR lobes once in linear HDR.
-        let base = rgb(s[3]);
-        let metal = s[1][3];
-        let fres = Vec3::splat(0.04).lerp(base, metal);
-        let edge = (1. - s[2][3]).powi(5);
-        let f = fres + (Vec3::ONE - fres) * edge;
-        let transmitted = s[3][3];
-        let lit = (Vec3::ONE - f) * base * rgb(s[0]) * (1. - metal) * (1. - transmitted)
-            + f * rgb(s[1])
-            + rgb(s[2]) * transmitted * base.powf(0.5);
-        return encode(agx((lit * s[5][0] + rgb(s[4])) * s[5][1]));
+        return encode(agx(scene_radiance(s) * s[5][1]));
     }
     if s[5][2] == 3. {
         return encode(skin(s[0], s[1], rgb(s[3])));

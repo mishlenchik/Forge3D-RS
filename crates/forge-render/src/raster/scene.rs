@@ -7,7 +7,10 @@ use forge_core::{
     DecalImage, ForgeError, LightKind, Part, Result, Scene, SceneCamera, SceneEnvironment,
     SceneLight, SurfaceDecal, Vec4,
 };
+mod atmosphere;
+mod glare;
 mod shadow;
+mod transport;
 use shadow::{clip_triangle, Light};
 
 pub(crate) fn authored(scene: &Scene) -> bool {
@@ -291,40 +294,15 @@ impl Lighting<'_> {
             diffuse += Vec3::new(1., 0.94, 0.87) * n.dot(Vec3::new(-0.4, 0.8, 0.45)).max(0.);
         }
         for light in &self.maps {
-            let l = light.spec;
-            let to = if l.kind == LightKind::Directional {
-                -light.direction
-            } else {
-                l.position - p
-            };
-            let d2 = to.length_squared().max(1e-8);
-            if l.kind != LightKind::Directional && l.range > 0. && d2 >= l.range * l.range {
+            let Some((dir, incident)) = light.incident(p) else {
                 continue;
-            }
-            let dir = to / d2.sqrt();
+            };
             let nl = n.dot(dir);
             if nl <= 0. {
                 continue;
             }
-            let mut k = l.intensity;
-            if l.kind != LightKind::Directional {
-                k /= d2 + l.radius * l.radius;
-                if l.range > 0. {
-                    k *= (1. - (d2 / (l.range * l.range)).powi(2)).powi(2);
-                }
-                if l.kind == LightKind::Spot {
-                    let outer = l.outer_cone_deg.to_radians().cos();
-                    let inner = l.inner_cone_deg.to_radians().cos();
-                    let cone = ((-dir.dot(light.direction) - outer) / (inner - outer).max(1e-7))
-                        .clamp(0., 1.);
-                    k *= cone * cone * (3. - 2. * cone);
-                }
-            }
-            if k <= 0. {
-                continue;
-            }
-            let visibility = light.visibility(s.pos, s.normal, to);
-            let energy = Vec3::from_array(l.color) * (nl * visibility * k);
+            let visibility = light.visibility(s.pos, s.normal, dir);
+            let energy = incident * (nl * visibility);
             diffuse += energy * std::f32::consts::FRAC_1_PI;
             let nh = n.dot((dir + v).normalize_or_zero()).max(0.);
             let a = rough.powi(4);
@@ -334,54 +312,18 @@ impl Lighting<'_> {
             specular +=
                 energy * (distribution * 0.25 / ((nv * (1. - g) + g) * (nl * (1. - g) + g)));
         }
-        let depth =
-            (self.cam.eye / self.cam.perspective + self.cam.offset - s.pos).length() * self.scale;
-        let visibility = (-self.env.fog_density * depth).exp();
-        let mist = Vec3::from_array(self.env.fog_color.unwrap_or(self.env.sky_color));
-        let emission = mist.lerp(rgb(q[4]), visibility);
+        // The veil is reconstructed from the frontmost surface later.
+        // Redistribute excess emission through the energy-normalized lens PSF.
+        let emission = rgb(q[4]) - glare::excess(mat.emissive) * 0.25;
         [
             diffuse.extend(rough).to_array(),
             specular.extend(q[1][3]).to_array(),
             reflection.extend(nv).to_array(),
             base.extend((1. - q[3][3]).max(q[4][3])).to_array(),
             emission.extend(0.).to_array(),
-            [ao * visibility, self.exposure, 8., 0.],
+            [ao, self.exposure, 8., 0.],
         ]
     }
-}
-
-/// Half-resolution glare pyramid. Threshold the actual visible emission
-/// (not the albedo), diffuse by repeated box convolutions in linear RGB,
-/// then add before the per-device AgX transform.
-fn bloom(model: &Model, g: &[Sample], w: usize, h: usize, lighting: &Lighting) -> Vec<Vec3> {
-    let bw = w.div_ceil(2);
-    let bh = h.div_ceil(2);
-    let mut out = vec![Vec3::ZERO; bw * bh];
-    let mut energy = vec![Vec3::ZERO; bw * bh];
-    for (i, s) in g.iter().enumerate().filter(|(_, s)| s.part != u32::MAX) {
-        let e = Vec3::from_array(model.parts[s.part as usize].material.emissive);
-        let peak = e.max_element();
-        if peak > 1. {
-            let cam = lighting.cam;
-            let dist = (cam.eye / cam.perspective + cam.offset - s.pos).length() * model.scale;
-            energy[(i / w / 2) * bw + (i % w / 2)] +=
-                e * ((1. - 1. / peak) * 0.25 * (-lighting.env.fog_density * dist).exp());
-        }
-    }
-    if !energy.iter().any(|x| x.max_element() > 0.) {
-        return out;
-    }
-    for (factor, strength) in [(0.004, 0.11), (0.015, 0.062), (0.047, 0.045)] {
-        let radius = ((bh as f32 * factor) as usize).clamp(1, bh.min(bw) - 1);
-        for c in 0..3 {
-            let mut layer = energy.iter().map(|v| v[c]).collect::<Vec<_>>();
-            blur(&mut layer, bw, bh, radius);
-            for (o, v) in out.iter_mut().zip(&layer) {
-                o[c] += strength * v.max(0.)
-            }
-        }
-    }
-    out
 }
 
 fn focus(
@@ -524,7 +466,10 @@ pub(crate) fn draw_sampled(
         env,
     };
     let (g, hits) = visibility(model, &cam, w, h);
-    let glare = bloom(model, &g, w, h, &lighting);
+    let atmosphere = atmosphere::Atmosphere::new(&lighting, model, w, h);
+    let glare = glare::Glare::new(model, &g, w, h, &lighting);
+    let transport =
+        transport::Transport::new(&lighting, model, &surfaces, &g, &hits, [w, h], studio)?;
     let mut colors = Vec::with_capacity(g.len());
     let mut anchors = vec![(Vec2::ZERO, 0usize); model.parts.len()];
     let mut batch = Vec::with_capacity(65536);
@@ -541,8 +486,7 @@ pub(crate) fn draw_sampled(
             let face = model.parts[part].faces[hit.tri as usize];
             lighting.packet(s, &surfaces[part], face, hit.wt, curv, ao)
         } else {
-            let delta = (xy - cam.center) * (cam.perspective / cam.scale);
-            let ray = (-cam.eye + delta.x * cam.right - delta.y * cam.up).normalize_or_zero();
+            let ray = lighting.ray(xy);
             let mut packet = [[0.; 4]; 6];
             packet[4] = lighting
                 .background(ray, xy.y / h as f32)
@@ -551,9 +495,15 @@ pub(crate) fn draw_sampled(
             packet[5] = [0., lighting.exposure, 8., 0.];
             packet
         };
-        q[4] = (rgb(q[4]) + glare[(y / 2) * w.div_ceil(2) + (x / 2)])
-            .extend(0.)
-            .to_array();
+        if s.part != u32::MAX {
+            transport.apply(s, xy, &mut q);
+        }
+        if let Some(fog) = &atmosphere {
+            fog.apply(&lighting, s, xy, &mut q);
+        }
+        if let Some(glow) = &glare {
+            q[4] = (rgb(q[4]) + glow.sample(x, y)).extend(0.).to_array();
+        }
         batch.push(q);
         if batch.len() == 65536 || i + 1 == g.len() {
             let pixels = studio.shade(&batch);
@@ -682,6 +632,35 @@ mod tests {
         let center = (32 * 96 + 48) * 3;
         assert!(ink[center + 2] > clean[center + 2] && ink[center] < clean[center]);
         assert_eq!(ink[..3], clean[..3]);
+        Ok(())
+    }
+    #[test]
+    fn height_fog_attenuates_low_surfaces_and_spotlights_cross_empty_space() -> Result<()> {
+        let mut scene = plaque();
+        scene.environment = Some(SceneEnvironment {
+            sky_color: [0.; 3],
+            fog_color: Some([0.; 3]),
+            fog_density: 0.36,
+            fog_height_falloff: 2.5,
+            ..Default::default()
+        });
+        scene.parts[0].material.emissive = [0.6, 0.0, 0.0];
+        let dark = still(&scene, "front")?;
+        let pixel = |x: usize, y: usize| 3 * (y * 96 + x);
+        assert!(dark[pixel(48usize, 22usize)] > dark[pixel(48, 42)]);
+        scene.lights.push(SceneLight {
+            name: "beam".into(),
+            kind: LightKind::Spot,
+            position: Vec3::new(-2.2, 0., 2.),
+            direction: Vec3::X,
+            inner_cone_deg: 6.,
+            outer_cone_deg: 24.,
+            intensity: 25.,
+            color: [0., 1., 0.],
+            ..Default::default()
+        });
+        let shaft = still(&scene, "front")?;
+        assert!(shaft[pixel(74, 32) + 1] > dark[pixel(74, 32) + 1]);
         Ok(())
     }
     #[test]

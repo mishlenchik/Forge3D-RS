@@ -185,7 +185,38 @@ impl Kernel {
         bytes: &[u8],
         count: usize,
     ) -> Option<Vec<u32>> {
-        let size = count as u64 * 4;
+        self.dispatch_words(pipeline, bytes, count, 1)
+    }
+    /// Exactly one invocation per transport cell. Two vec4s are written by
+    /// each invocation (diffuse RGB + contact, reflection RGB + confidence).
+    pub(crate) fn transport(&self, cells: &[[f32; 4]], count: usize) -> Option<Vec<[[f32; 4]; 2]>> {
+        let device = &self.device;
+        device.push_error_scope(ErrorFilter::Validation);
+        let module = device.create_shader_module(include_wgsl!("raster/scene/transport.wgsl"));
+        let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("world-space bounce and screen-space contact"),
+            layout: None,
+            module: &module,
+            entry_point: "main",
+        });
+        if pollster::block_on(device.pop_error_scope()).is_some() {
+            return None;
+        }
+        let words = self.dispatch_words(&pipeline, bytemuck::cast_slice(cells), count, 8)?;
+        let data: &[[[f32; 4]; 2]] = bytemuck::cast_slice(&words);
+        if data.iter().flatten().flatten().any(|x| !x.is_finite()) {
+            return None;
+        }
+        Some(data.to_vec())
+    }
+    fn dispatch_words(
+        &self,
+        pipeline: &ComputePipeline,
+        bytes: &[u8],
+        count: usize,
+        words: usize,
+    ) -> Option<Vec<u32>> {
+        let size = count.checked_mul(words)?.checked_mul(4)? as u64;
         let d = &self.device;
         d.push_error_scope(ErrorFilter::OutOfMemory);
         d.push_error_scope(ErrorFilter::Validation);
