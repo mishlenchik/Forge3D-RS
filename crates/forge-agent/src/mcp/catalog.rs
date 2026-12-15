@@ -26,15 +26,27 @@ pub(crate) fn closest<'a>(
         for (i, slot) in row.iter_mut().enumerate().take(input.len() + 1) {
             *slot = i;
         }
+        // A common one-keystroke error is an adjacent swap ("szie").
+        // Keep the prior two rows of restricted Damerau distance on stack.
+        let mut previous = row;
         for (i, a) in candidate.bytes().enumerate() {
+            let saved = row;
             let mut diagonal = row[0];
             row[0] = i + 1;
             for (j, b) in input.bytes().enumerate() {
                 let next = row[j + 1];
                 row[j + 1] =
                     (diagonal + usize::from(!a.eq_ignore_ascii_case(&b))).min(next.min(row[j]) + 1);
+                if i > 0
+                    && j > 0
+                    && a.eq_ignore_ascii_case(&input.as_bytes()[j - 1])
+                    && candidate.as_bytes()[i - 1].eq_ignore_ascii_case(&b)
+                {
+                    row[j + 1] = row[j + 1].min(previous[j - 1] + 1);
+                }
                 diagonal = next;
             }
+            previous = saved;
         }
         row[input.len()]
     };

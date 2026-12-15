@@ -21,7 +21,7 @@ use std::{
 const HELP: &str = "Forge3D-RS · declarative 3D authoring (YAML / JSON / MCP)
 
 USAGE
-  forge3d validate <scene>
+  forge3d validate [--diagnostics] <scene>
   forge3d validate --preflight <command.yaml|json> [--scene <base>]
   forge3d export <scene> <output.glb|gltf|obj|stl>
   forge3d render <scene> <output.png> [width height] [--beauty [--samples 1|4]|--diagnostic [--label-page N]] [--camera <name>]
@@ -277,6 +277,34 @@ fn run() -> Result<()> {
                 Path::new(arg(4)?),
                 &RenderOptions::default(),
             )?;
+        }
+        "validate" if args.get(1).is_some_and(|a| a == "--diagnostics") => {
+            if args.len() != 3 {
+                return Err(ForgeError(
+                    "usage: forge3d validate --diagnostics <scene>".into(),
+                ));
+            }
+            let path = Path::new(arg(2)?);
+            match forge_agent::read_document_detailed(path)
+                .and_then(|d| telemetry(&d.scene).map_err(Into::into))
+            {
+                Ok(t) if t.watertight => {
+                    println!("{}", serde_json::json!({"ok":true,"telemetry":t}))
+                }
+                Ok(t) => {
+                    let error=forge_core::KernelDiagnostic::new("qa.not_watertight","",
+                        "scene is not watertight or contains no geometry","Inspect boundary edges. Open cloth can render but is not a closed printable solid.");
+                    println!(
+                        "{}",
+                        serde_json::json!({"ok":false,"diagnostic":error,"telemetry":t})
+                    );
+                    return Err(error.into());
+                }
+                Err(error) => {
+                    println!("{}", serde_json::json!({"ok":false,"diagnostic":error}));
+                    return Err(error.into());
+                }
+            }
         }
         "validate" if args.get(1).is_some_and(|a| a == "--preflight") => {
             let base =

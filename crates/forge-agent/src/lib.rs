@@ -2,6 +2,8 @@
 mod author_sculpt;
 pub mod autopilot;
 mod critique;
+mod diagnostic;
+pub use diagnostic::{DiagnosticResult, EditDiagnostic};
 mod live;
 pub mod mcp;
 mod placement;
@@ -476,8 +478,16 @@ impl Session {
         &mut self,
         command: Command,
     ) -> Result<Option<forge_geom::SimulationReport>> {
+        self.execute_report_detailed(command).map_err(Into::into)
+    }
+
+    /// Atomic edit with the diagnostic's path relative to the command.
+    pub fn execute_report_detailed(
+        &mut self,
+        command: Command,
+    ) -> DiagnosticResult<Option<forge_geom::SimulationReport>> {
         if self.live.is_some() {
-            return Err(err("live sessions require scoped deltas"));
+            return Err(diagnostic::failed("live sessions require scoped deltas"));
         }
         let old = Arc::clone(&self.scene);
         let mut effect = author_sculpt::EditEffect::default();
@@ -486,7 +496,7 @@ impl Session {
             Command::Checkpoint { name } => {
                 valid_id(&name)?;
                 if self.checkpoints.len() >= 128 && !self.checkpoints.contains_key(&name) {
-                    return Err(err("checkpoint limit reached (128)"));
+                    return Err(diagnostic::failed("checkpoint limit reached (128)"));
                 }
                 self.checkpoints
                     .insert(name, (Arc::clone(&self.scene), Arc::clone(&self.authoring)));
@@ -631,7 +641,7 @@ fn apply(
     authoring: &mut Authoring,
     command: Command,
     effect: &mut author_sculpt::EditEffect,
-) -> Result<()> {
+) -> diagnostic::DiagnosticResult<()> {
     match command {
         Command::SetEnvironment { environment } => scene.environment = Some(environment),
         Command::AddLight { light } => scene.lights.push(light),
@@ -674,7 +684,10 @@ fn apply(
             material,
             placement,
         }
-        .create(scene, || forge_geom::primitive(&primitive))?,
+        .create(scene, || {
+            forge_geom::primitive(&primitive)
+                .map_err(|e| diagnostic::primitive_error(&primitive, e))
+        })?,
         Command::GeoNodeGraph {
             id,
             label,
@@ -695,7 +708,11 @@ fn apply(
             material,
             placement,
         }
-        .create(scene, || graph.evaluate())?,
+        .create(scene, || {
+            graph
+                .evaluate_detailed()
+                .map_err(|e| e.under("/graph").into())
+        })?,
         Command::PhysicsSim(request) => request.apply(scene, authoring, effect)?,
         Command::TransformPart {
             id,
@@ -703,7 +720,7 @@ fn apply(
             placement,
         } => {
             if transform.is_none() && placement.is_none() {
-                return Err(err("provide transform or placement"));
+                return Err(diagnostic::failed("provide transform or placement"));
             }
             let part = scene
                 .part_mut(&id)
@@ -720,7 +737,7 @@ fn apply(
                 || authoring.sculpt.contains_key(&id)
                 || authoring.stacks.contains_key(&id)
             {
-                return Err(err("need finite UV offset and a baked mesh"));
+                return Err(diagnostic::failed("need finite UV offset and a baked mesh"));
             }
             let m = &mut scene
                 .part_mut(&id)
@@ -735,7 +752,7 @@ fn apply(
                     .enumerate()
                     .any(|(i, f)| i != face && f.iter().any(|v| unique.contains(v)))
             {
-                return Err(err(
+                return Err(diagnostic::failed(
                     "offset_face_uv requires a split face with complete UVs",
                 ));
             }
@@ -745,7 +762,7 @@ fn apply(
         }
         Command::ApplyModifier { id, modifier } => {
             if authoring.sculpt.contains_key(&id) {
-                return Err(err("hard-surface modifier would invalidate a live sculpt document; export baked geometry into a separate part first"));
+                return Err(diagnostic::failed("hard-surface modifier would invalidate a live sculpt document; export baked geometry into a separate part first"));
             }
             let part = scene
                 .part_mut(&id)
@@ -755,7 +772,7 @@ fn apply(
         }
         Command::AddModifier { id, modifier } => {
             if authoring.sculpt.contains_key(&id) {
-                return Err(err("hard-surface modifier would invalidate a live sculpt document; export baked geometry into a separate part first"));
+                return Err(diagnostic::failed("hard-surface modifier would invalidate a live sculpt document; export baked geometry into a separate part first"));
             }
             let part = scene
                 .part_mut(&id)
@@ -767,7 +784,7 @@ fn apply(
                 },
             });
             if a.stack.modifiers.len() >= 64 {
-                return Err(err("modifier stack limit reached (64)"));
+                return Err(diagnostic::failed("modifier stack limit reached (64)"));
             }
             a.stack.modifiers.push(modifier);
             part.mesh = a.stack.evaluate(&a.base)?;
@@ -781,7 +798,7 @@ fn apply(
                 .get_mut(&id)
                 .ok_or_else(|| err("part has no modifier stack"))?;
             if index >= a.stack.modifiers.len() {
-                return Err(err("modifier index out of range"));
+                return Err(diagnostic::failed("modifier index out of range"));
             }
             a.stack.modifiers.remove(index);
             if a.stack.modifiers.is_empty() {
@@ -801,7 +818,7 @@ fn apply(
                 .ok_or_else(|| err("part has no modifier stack"))?;
             let entries = &mut a.stack.modifiers;
             if from >= entries.len() || to >= entries.len() {
-                return Err(err("modifier index out of range"));
+                return Err(diagnostic::failed("modifier index out of range"));
             }
             let item = entries.remove(from);
             entries.insert(to, item);
@@ -814,18 +831,18 @@ fn apply(
         } => {
             valid_id(&name)?;
             if scene.part(&id).is_none() {
-                return Err(err(format!("unknown part {id:?}")));
+                return Err(diagnostic::failed(format!("unknown part {id:?}")));
             }
             if !socket.position.is_finite() {
-                return Err(err("socket position must be finite"));
+                return Err(diagnostic::failed("socket position must be finite"));
             }
             if !socket.normal.is_finite() {
-                return Err(err("socket normal must be finite"));
+                return Err(diagnostic::failed("socket normal must be finite"));
             }
             socket.normal = socket.normal.normalize_or_zero();
             let sockets = authoring.sockets.entry(id).or_default();
             if sockets.len() >= 64 && !sockets.contains_key(&name) {
-                return Err(err("custom socket limit reached (64)"));
+                return Err(diagnostic::failed("custom socket limit reached (64)"));
             }
             sockets.insert(name, socket);
         }
@@ -852,7 +869,7 @@ fn apply(
             remove_operand,
         } => {
             if left == right {
-                return Err(err("boolean operands must be different"));
+                return Err(diagnostic::failed("boolean operands must be different"));
             }
             let left_matrix = scene.world_matrix(&left)?;
             let right_matrix = scene.world_matrix(&right)?;
@@ -869,7 +886,9 @@ fn apply(
             let result_id = result_id.unwrap_or_else(|| left.clone());
             valid_id(&result_id)?;
             if result_id != left && scene.part(&result_id).is_some() {
-                return Err(err(format!("part {result_id:?} already exists")));
+                return Err(diagnostic::failed(format!(
+                    "part {result_id:?} already exists"
+                )));
             }
             if remove_operand
                 && (a.parent.as_deref() == Some(&right)
@@ -878,11 +897,11 @@ fn apply(
                         .iter()
                         .any(|p| p.parent.as_deref() == Some(&right)))
             {
-                return Err(err("cannot remove a boolean operand referenced as a parent; set remove_operand=false"));
+                return Err(diagnostic::failed("cannot remove a boolean operand referenced as a parent; set remove_operand=false"));
             }
             if result_id == left {
                 if authoring.sculpt.contains_key(&left) {
-                    return Err(err("in-place Boolean would invalidate authored sculpt layers; use result_id for a separate part"));
+                    return Err(diagnostic::failed("in-place Boolean would invalidate authored sculpt layers; use result_id for a separate part"));
                 }
                 scene
                     .part_mut(&left)
@@ -903,7 +922,7 @@ fn apply(
                         .values()
                         .any(|j| j.parent == right || j.child == right)
                 {
-                    return Err(err(
+                    return Err(diagnostic::failed(
                         "cannot consume sculpt or joint part; set remove_operand=false",
                     ));
                 }
@@ -965,7 +984,7 @@ fn apply(
             angles_degrees,
         } => author_sculpt::pose(scene, authoring, id, definition, angles_degrees, effect)?,
         Command::Checkpoint { .. } | Command::Rollback { .. } => {
-            return Err(err("snapshot commands require a session"))
+            return Err(diagnostic::failed("snapshot commands require a session"))
         }
     }
     Ok(())
@@ -1063,13 +1082,18 @@ fn validate_scene(scene: &Scene) -> Result<()> {
 struct Recipe {
     #[serde(default = "default_name")]
     name: String,
-    commands: Vec<Command>,
+    commands: Vec<serde_json::Value>,
 }
 fn default_name() -> String {
     "Untitled".into()
 }
 
 pub fn read_document(path: &Path) -> Result<SculptDocument> {
+    read_document_detailed(path).map_err(Into::into)
+}
+
+/// Read a document while preserving structured failure paths and suggestions.
+pub fn read_document_detailed(path: &Path) -> DiagnosticResult<SculptDocument> {
     let ext = path
         .extension()
         .and_then(|x| x.to_str())
@@ -1081,32 +1105,60 @@ pub fn read_document(path: &Path) -> Result<SculptDocument> {
         let mut bytes = Vec::new();
         input.take(LIMIT + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > LIMIT {
-            return Err(err("scene JSON/YAML exceeds the 64 MiB input limit"));
+            return Err(diagnostic::failed(
+                "scene JSON/YAML exceeds the 64 MiB input limit",
+            ));
         }
         let v: serde_json::Value = if ext == "json" {
-            serde_json::from_slice(&bytes).map_err(|e| err(format!("JSON: {e}")))?
+            serde_json::from_slice(&bytes).map_err(|e| {
+                diagnostic::field(
+                    "input.json",
+                    "",
+                    format!("JSON: {e}"),
+                    "Check the reported line and column.",
+                )
+            })?
         } else {
-            serde_yaml::from_slice(&bytes).map_err(|e| err(format!("YAML: {e}")))?
+            serde_yaml::from_slice(&bytes).map_err(|e| {
+                diagnostic::field(
+                    "input.yaml",
+                    "",
+                    format!("YAML: {e}"),
+                    "Check indentation and quoting near the reported location.",
+                )
+            })?
         };
         if v.get("commands").is_some() {
-            let recipe: Recipe =
-                serde_json::from_value(v).map_err(|e| err(format!("recipe: {e}")))?;
+            let recipe: Recipe = serde_json::from_value(v).map_err(|e| {
+                diagnostic::field(
+                    "recipe.invalid",
+                    "",
+                    format!("recipe: {e}"),
+                    "Use a commands array and an optional name string.",
+                )
+            })?;
             let mut s = Session::new(recipe.name);
-            for (i, cmd) in recipe.commands.into_iter().enumerate() {
+            // Decode the entire input before evaluating any expensive command.
+            for (i, (op, cmd)) in diagnostic::decode_batch(recipe.commands)?
+                .into_iter()
+                .enumerate()
+            {
                 // The whole file is a private draft: an error drops it. Keep
                 // snapshot semantics, but skip clone + live volume telemetry
                 // on every offline edit of a scene with hundreds of commands.
                 let result = match cmd {
-                    Command::Checkpoint { .. } | Command::Rollback { .. } => s.execute(cmd),
+                    Command::Checkpoint { .. } | Command::Rollback { .. } => {
+                        s.execute_report_detailed(cmd).map(|_| ())
+                    }
                     _ => apply(
                         Arc::make_mut(&mut s.scene),
                         Arc::make_mut(&mut s.authoring),
                         cmd,
                         &mut Default::default(),
                     )
-                    .and_then(|_| validate_scene(s.scene())),
+                    .and_then(|_| validate_scene(s.scene()).map_err(Into::into)),
                 };
-                result.map_err(|e| err(format!("command {}: {e}", i + 1)))?;
+                result.map_err(|issue| issue.at(i, &op))?;
             }
             s.document()
         } else if v.get("scene").is_some() {
@@ -1117,7 +1169,9 @@ pub fn read_document(path: &Path) -> Result<SculptDocument> {
                 ..Default::default()
             }
         } else {
-            return Err(err("expected a scene with parts or a recipe with commands"));
+            return Err(diagnostic::failed(
+                "expected a scene with parts or a recipe with commands",
+            ));
         }
     } else {
         forge_io::import_document(path)?

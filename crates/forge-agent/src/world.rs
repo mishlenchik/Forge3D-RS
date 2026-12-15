@@ -16,7 +16,11 @@ pub(super) struct PartInput {
 }
 
 impl PartInput {
-    pub fn create(self, scene: &mut Scene, generate: impl FnOnce() -> Result<Mesh>) -> Result<()> {
+    pub fn create(
+        self,
+        scene: &mut Scene,
+        generate: impl FnOnce() -> DiagnosticResult<Mesh>,
+    ) -> DiagnosticResult<()> {
         let Self {
             id,
             label,
@@ -27,16 +31,49 @@ impl PartInput {
             material,
             placement,
         } = self;
-        valid_id(&id)?;
+        valid_id(&id).map_err(|e| {
+            diagnostic::field(
+                "part.invalid_id",
+                "/id",
+                e.to_string(),
+                "Use 1–128 bytes without control characters.",
+            )
+        })?;
         if scene.part(&id).is_some() {
-            return Err(err(format!("part {id:?} already exists")));
+            return Err(diagnostic::field(
+                "part.duplicate",
+                "/id",
+                format!("part {id:?} already exists"),
+                "Choose another id or edit the existing part.",
+            ));
         }
         if let Some(p) = &parent {
-            scene.world_matrix(p)?;
+            scene.world_matrix(p).map_err(|e| {
+                diagnostic::field(
+                    "part.parent",
+                    "/parent",
+                    e.to_string(),
+                    "Create the parent first, or omit parent for a root part.",
+                )
+            })?;
         }
-        let transform = checked_transform(transform)?;
+        let transform = checked_transform(transform).map_err(|e| {
+            diagnostic::field(
+                "part.transform",
+                "/transform",
+                e.to_string(),
+                "Use finite translation, nonzero scale and a valid rotation.",
+            )
+        })?;
         let material = match material {
-            Some(m) => m.resolve()?,
+            Some(m) => m.resolve().map_err(|e| {
+                diagnostic::field(
+                    "part.material",
+                    "/material",
+                    e.to_string(),
+                    "Use a known preset or explicit PBR fields.",
+                )
+            })?,
             None => Material::default(),
         };
         let mesh = generate()?;
@@ -51,7 +88,14 @@ impl PartInput {
             material,
         });
         if let Some(placement) = placement {
-            placement::apply(scene, &id, placement)?;
+            placement::apply(scene, &id, placement).map_err(|e| {
+                diagnostic::field(
+                    "part.placement",
+                    "/placement",
+                    e.to_string(),
+                    "Check existing targets, sockets and world-space distances.",
+                )
+            })?;
         }
         Ok(())
     }
@@ -104,7 +148,7 @@ impl Simulation {
         scene: &mut Scene,
         authoring: &Authoring,
         effect: &mut author_sculpt::EditEffect,
-    ) -> Result<()> {
+    ) -> DiagnosticResult<()> {
         let bodies = self.selection(authoring)?;
         let report = forge_geom::simulate_scene_motion(
             scene,
@@ -113,7 +157,29 @@ impl Simulation {
             &self.config,
             self.collider.as_deref(),
             &self.bindings,
-        )?;
+        )
+        .map_err(|cause| {
+            // Failed simulations are transactional. Recover typed setup
+            // diagnostics on rejection without charging successful runs twice.
+            let detail = forge_geom::preflight_scene_motion_detailed(
+                scene,
+                &bodies,
+                self.steps,
+                &self.config,
+                self.collider.as_deref(),
+                &self.bindings,
+            )
+            .err()
+            .unwrap_or_else(|| {
+                forge_core::KernelDiagnostic::new(
+                    "physics.simulation",
+                    "",
+                    cause.to_string(),
+                    "Check the body setup and reduce the timestep or step count.",
+                )
+            });
+            preflight::body_path(detail, self.parts.is_some())
+        })?;
         effect.hints.push(format!("Simulated {} bodies over {} substeps. Minimum authored Z: {:.6} m; maximum strain: {:.6}.",
             report.bodies.len(),report.substeps,report.minimum_z_m,report.max_strain));
         effect.simulation = Some(report);

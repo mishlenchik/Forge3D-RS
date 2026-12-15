@@ -15,7 +15,7 @@ fn problem(
     KernelDiagnostic::new(code, path, message, hint)
 }
 
-fn body_path(mut e: KernelDiagnostic, parts: bool) -> KernelDiagnostic {
+pub(super) fn body_path(mut e: KernelDiagnostic, parts: bool) -> KernelDiagnostic {
     if parts {
         if e.path == "/bodies" {
             e.path = "/parts".into();
@@ -44,14 +44,7 @@ impl Session {
                 "Use forge3d schema --op geo_node_graph --format yaml-example to see a request.",
             ));
         }
-        let command = Command::deserialize(raw).map_err(|e| {
-            problem(
-                "command.invalid",
-                "",
-                format!("invalid {op}: {e}"),
-                "Check the operation fields with forge3d schema --op NAME.",
-            )
-        })?;
+        let command = diagnostic::decode(raw).map_err(|e| *e.detail)?;
         let (estimate, scope) = match command {
             Command::GeoNodeGraph {
                 id,

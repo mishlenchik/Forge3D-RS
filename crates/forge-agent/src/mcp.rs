@@ -1,5 +1,5 @@
 //! MCP JSON-RPC 2.0 over newline-delimited stdio.
-use crate::{err, rig, validate_dimensions, Command, Session};
+use crate::{diagnostic, err, rig, validate_dimensions, DiagnosticResult, Session};
 use forge_core::{
     Aabb, BonePose, ForgeError, McpToolsetProfile, Result, RigDocument, SculptOverlays,
     SculptRenderStyle, SkinningMode, SpatialQuery,
@@ -11,7 +11,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-mod catalog;
+pub(crate) mod catalog;
 mod recipe;
 mod world;
 pub use catalog::{command_catalog, command_requests, command_schema, command_yaml};
@@ -903,24 +903,82 @@ fn skinning_arg(args: &Value) -> Result<Option<SkinningMode>> {
         })
         .transpose()
 }
-fn resolve_assets(command: &mut Value, root: &Path) -> Result<()> {
+fn resolve_assets(command: &mut Value, root: &Path) -> DiagnosticResult<()> {
     for (path, extensions) in [
         ("/decal/image", &["png"][..]),
         ("/environment/hdri_path", &["hdr", "exr", "png"][..]),
     ] {
         if let Some(value) = command.pointer_mut(path).filter(|v| v.is_string()) {
-            *value = crate::asset_path(root, value.as_str().unwrap(), extensions)?.into();
+            *value = crate::asset_path(root, value.as_str().unwrap(), extensions)
+                .map_err(|cause| {
+                    diagnostic::field(
+                        "asset.path",
+                        path,
+                        cause.to_string(),
+                        "Use an existing regular image under the MCP root; no links or traversal.",
+                    )
+                })?
+                .into();
         }
     }
     Ok(())
 }
 
-fn run_tool(name: &str, args: Value, session: &mut Session, root: &Path) -> Result<Value> {
+fn run_tool(
+    name: &str,
+    mut args: Value,
+    session: &mut Session,
+    root: &Path,
+) -> DiagnosticResult<Value> {
     if session.live.is_some() && !crate::live::permitted(name) {
-        return Err(err(
+        return Err(diagnostic::field(
+            "live.unscoped",
+            "",
             "unscoped edits disabled in live mode; inspect_spatial then apply_live_delta",
+            "Inspect the active revision and human locks, then use a scoped live delta.",
         ));
     }
+    if name == "plan_scene_edit" {
+        if let Some(batch) = args.get_mut("commands").and_then(Value::as_array_mut) {
+            for (index, command) in batch.iter_mut().enumerate() {
+                resolve_assets(command, root).map_err(|e| e.at(index, diagnostic::op(command)))?;
+            }
+        }
+        return crate::transaction::execute(args, session);
+    }
+    if recipe::OPS.contains(&name) {
+        let object = args.as_object_mut().ok_or_else(|| {
+            diagnostic::field(
+                "command.arguments",
+                "",
+                "tool arguments must be an object",
+                "Pass one JSON object, not a recipe or array.",
+            )
+        })?;
+        if object.get("op").is_some_and(|op| op != name) {
+            return Err(diagnostic::field(
+                "command.operation_mismatch",
+                "/op",
+                "op conflicts with the selected tool",
+                "The MCP tool name selects the operation. Remove op from its arguments.",
+            )
+            .operation(name));
+        }
+        object.insert("op".into(), json!(name));
+        resolve_assets(&mut args, root).map_err(|e| e.operation(name))?;
+        let command = diagnostic::decode(&args)?;
+        let simulation = session
+            .execute_report_detailed(command)
+            .map_err(|e| e.operation(name))?;
+        return Ok(match simulation {
+            Some(report) => json!({"operation":name,"simulation":report}),
+            None => json!({"operation":name}),
+        });
+    }
+    run_other(name, args, session, root).map_err(Into::into)
+}
+
+fn run_other(name: &str, args: Value, session: &mut Session, root: &Path) -> Result<Value> {
     match name {
         "apply_live_delta" => session.apply_mcp_delta(args),
         "inspect_spatial" if session.live.is_some() && args == json!({}) => {
@@ -938,15 +996,6 @@ fn run_tool(name: &str, args: Value, session: &mut Session, root: &Path) -> Resu
             session.toolset_profile = request.profile;
             Ok(json!({"profile":request.profile, "previous":previous,
                 "list_changed":previous != request.profile, "next":"tools/list"}))
-        }
-        "plan_scene_edit" => {
-            let mut args = args;
-            if let Some(batch) = args.get_mut("commands").and_then(Value::as_array_mut) {
-                for command in batch {
-                    resolve_assets(command, root)?;
-                }
-            }
-            crate::transaction::execute(args, session)
         }
         "propose_next_action" => crate::studio::propose(args, session),
         "import_asset"
@@ -1258,48 +1307,10 @@ fn run_tool(name: &str, args: Value, session: &mut Session, root: &Path) -> Resu
                 json!({"path":path,"style":style,"aabb_world_m":aabb,"compared":before.is_some(),"width":cfg.width,"height":cfg.height}),
             )
         }
-        "create_part"
-        | "geo_node_graph"
-        | "physics_sim"
-        | "set_environment"
-        | "add_light"
-        | "set_camera"
-        | "apply_decal"
-        | "assign_shader_graph"
-        | "offset_face_uv"
-        | "transform_part"
-        | "apply_modifier"
-        | "boolean_op"
-        | "set_material"
-        | "checkpoint"
-        | "rollback"
-        | "add_modifier"
-        | "remove_modifier"
-        | "move_modifier"
-        | "set_socket"
-        | "attach_part"
-        | "sculpt_stroke"
-        | "sculpt_stamp"
-        | "remesh_isotropic"
-        | "manage_sculpt_layer"
-        | "manage_mask_region"
-        | "pose_joint" => {
-            let mut obj = args
-                .as_object()
-                .cloned()
-                .ok_or_else(|| err("tool arguments must be an object"))?;
-            obj.insert("op".into(), json!(name));
-            let mut payload = Value::Object(obj);
-            resolve_assets(&mut payload, root)?;
-            let command: Command = serde_json::from_value(payload)
-                .map_err(|e| err(format!("invalid {name} arguments: {e}")))?;
-            if let Some(simulation) = session.execute_with_report(command)? {
-                Ok(json!({"operation":name,"simulation":simulation}))
-            } else {
-                Ok(json!({"operation":name}))
-            }
-        }
-        _ => Err(err(format!("unknown tool {name:?}"))),
+        _ => Err(err(format!(
+            "unknown tool {:?}",
+            name.chars().take(80).collect::<String>()
+        ))),
     }
 }
 
@@ -1546,7 +1557,9 @@ fn dispatch(raw: Value, session: &mut Session, root: Option<&Path>) -> Result<Op
                     Some(root) => run_tool(name, args, session, root),
                     // The in-memory doctor has no filesystem capability.
                     None if name == "inspect_scene" => run_tool(name, args, session, Path::new("")),
-                    None => Err(err("tool is unavailable in the in-memory probe")),
+                    None => Err(diagnostic::failed(
+                        "tool is unavailable in the in-memory probe",
+                    )),
                 };
                 // Tool discovery has no geometry dependency. On large imported
                 // scenes switching profiles cannot allocate QA BVHs or change
@@ -1554,7 +1567,7 @@ fn dispatch(raw: Value, session: &mut Session, root: Option<&Path>) -> Result<Op
                 if name == "load_toolset" || session.live.is_some() {
                     let structured = match &result {
                         Ok(v) => json!({"ok":true,"result":v}),
-                        Err(e) => json!({"ok":false,"error":e.to_string()}),
+                        Err(e) => json!({"ok":false,"error":e.to_string(),"diagnostic":e}),
                     };
                     return Ok(Some(success(
                         id,
@@ -1571,7 +1584,7 @@ fn dispatch(raw: Value, session: &mut Session, root: Option<&Path>) -> Result<Op
                 let mut structured = match &result {
                     Ok(v) => json!({"ok":true,"result":v,"telemetry":t,"qa_diagnostics":qa}),
                     Err(e) => {
-                        json!({"ok":false,"error":e.to_string(),"telemetry":t,"qa_diagnostics":qa})
+                        json!({"ok":false,"error":e.to_string(),"diagnostic":e,"telemetry":t,"qa_diagnostics":qa})
                     }
                 };
                 if changed {

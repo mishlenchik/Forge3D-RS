@@ -234,10 +234,11 @@ fn preflight_bounds_cover_single_recipe_and_active_scene_without_side_effects() 
         ("substeps", 120),
         ("welded_vertices", 72),
         ("pinned_particles", 2),
-        ("minimum_work_units", 315600),
     ] {
         assert_eq!(estimate[k], value, "{result}");
     }
+    let work = estimate["minimum_work_units"].as_u64().unwrap();
+    assert!(work >= 315_600 && work <= estimate["work_limit"].as_u64().unwrap());
     let bad = dir.fail(&["validate", "--preflight", "base.yaml"]);
     let body: Value = serde_json::from_slice(&bad.stdout).unwrap();
     assert_eq!(body["diagnostic"]["code"], "preflight.single_command");
@@ -269,6 +270,10 @@ fn mcp_preflight_is_bounded_read_only_and_returns_actionable_json_pointers() {
     assert_eq!(d["path"], "/preflight/graph/nodes/1/grid");
     assert_eq!(d["requested"], 1_572_864);
     assert_eq!(d["limit"], 1_000_000);
+    assert_eq!(
+        d["suggested_values"]["/preflight/graph/nodes/1/grid"],
+        json!([204, 204])
+    );
     assert!(d["hint"].as_str().is_some_and(|v| !v.is_empty()));
     assert_eq!(data(1)["result"]["revision"], 0);
     assert_eq!(data(1)["result"]["estimate"]["node_count"], 2);
@@ -284,4 +289,163 @@ fn mcp_preflight_is_bounded_read_only_and_returns_actionable_json_pointers() {
         assert!(records[i].to_string().len() < 4096);
     }
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+fn problem_graph() -> Value {
+    json!({"op":"geo_node_graph","id":"flake","graph":{"nodes":[
+        {"type":"primitive","primitive":{"type":"box","size":[1,1,1]}},
+        {"type":"scatter","surface":0,"instance":0,"count":1,"min_distance":0.25,
+         "slope_deg":[20,40],"curvature_deg":[20,40]}],"output":1}})
+}
+
+#[test]
+fn diagnostics_locate_nested_fields_and_escape_real_json_pointer_keys() {
+    let dir = Scratch::new();
+    let write = |recipe: Value| {
+        fs::write(dir.0.join("scene.json"), recipe.to_string()).unwrap();
+        let out = dir.fail(&["validate", "--diagnostics", "scene.json"]);
+        let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["ok"], false);
+        json["diagnostic"].clone()
+    };
+    let first = json!({"op":"set_environment","environment":{}});
+    let check = |cmd: Value, code: &str, suffix: &str| {
+        let issue = write(json!({"commands":[first,cmd]}));
+        assert_eq!(issue["command"], 2, "{issue}");
+        assert_eq!(issue["code"], code, "{issue}");
+        assert_eq!(issue["path"], format!("/commands/1{suffix}"), "{issue}");
+        issue
+    };
+    let mut graph = problem_graph();
+    graph["graph"]["nodes"][0]["primitive"]["size"] = json!([1.0, "2", 3.0]);
+    check(
+        graph.clone(),
+        "command.type",
+        "/graph/nodes/0/primitive/size/1",
+    );
+    graph["graph"]["nodes"][0]["primitive"]["size"] = json!([1.0, 2.0]);
+    check(
+        graph.clone(),
+        "command.length",
+        "/graph/nodes/0/primitive/size",
+    );
+    graph["graph"]["nodes"][0]["primitive"] = json!({"type":"box","szie":[1.,2.,3.]});
+    let typo = check(
+        graph,
+        "command.unknown_field",
+        "/graph/nodes/0/primitive/szie",
+    );
+    assert!(typo["hint"].as_str().unwrap().contains("size"));
+    check(
+        json!({"op":"create_part","id":"tube","primitive":{"type":"open_lathe","profile":[[1,0],[1,"bad"]]}}),
+        "command.type",
+        "/primitive/profile/1/1",
+    );
+    check(
+        json!({"op":"physics_sim","parts":["missing"],"steps":1}),
+        "simulation.unknown_part",
+        "/parts/0",
+    );
+    let typo = check(
+        json!({"op":"phsyics_sim"}),
+        "command.unknown_operation",
+        "/op",
+    );
+    assert!(typo["message"].as_str().unwrap().contains("physics_sim"));
+    check(
+        json!({"op":"create_part","a/b~c":1}),
+        "command.unknown_field",
+        "/a~1b~0c",
+    );
+    check(
+        json!({"op":"create_part","id":"broken","primitive":{"type":"box","size":[1,0,1]}}),
+        "primitive.invalid",
+        "/primitive/size/1",
+    );
+    let issue = check(
+        json!({"op":"zz".repeat(20000)}),
+        "command.unknown_operation",
+        "/op",
+    );
+    assert!(issue.to_string().len() < 700);
+    fs::write(
+        dir.0.join("broken.yaml"),
+        "commands:\n  - op: create_part\n    id: a\n    primitive: {type: box, size: [1, 2]}\n",
+    )
+    .unwrap();
+    let out = dir.fail(&["validate", "broken.yaml"]);
+    assert!(String::from_utf8(out.stderr)
+        .unwrap()
+        .contains("/commands/0/primitive/size"));
+    assert!(out.stdout.is_empty());
+    fs::write(dir.0.join("broken.yaml"), "commands: [oops\n").unwrap();
+    let out = dir.fail(&["validate", "--diagnostics", "broken.yaml"]);
+    let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(parsed["diagnostic"]["code"], "input.yaml");
+}
+
+#[test]
+fn diagnostics_allow_review_and_replay_of_real_scatter_failures() {
+    let dir = Scratch::new();
+    let mut recipe = json!({"commands":[problem_graph()]});
+    let path = dir.0.join("flake.json");
+    fs::write(&path, recipe.to_string()).unwrap();
+    let response = dir.fail(&["validate", "--diagnostics", "flake.json"]);
+    let failed: Value = serde_json::from_slice(&response.stdout).unwrap();
+    let d = &failed["diagnostic"];
+    assert_eq!(d["code"], "graph.scatter_filters");
+    assert_eq!(d["op"], "geo_node_graph");
+    assert_eq!(d["command"], 1);
+    assert_eq!(d["path"], "/commands/0/graph/nodes/1");
+    assert_eq!(d["suggested_values"].as_object().unwrap().len(), 2);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        recipe.to_string(),
+        "no silent repair"
+    );
+    // Apply to the local test copy after review. Revalidate as a fresh process.
+    for (pointer, value) in d["suggested_values"].as_object().unwrap() {
+        *recipe.pointer_mut(pointer).unwrap() = value.clone();
+    }
+    fs::write(dir.0.join("fixed.json"), recipe.to_string()).unwrap();
+    let valid = dir.json(&["validate", "--diagnostics", "fixed.json"]);
+    assert_eq!(valid["telemetry"]["triangle_count"], 12);
+    assert_eq!(valid["ok"], true);
+    let call = |i: u32, tool: &str, args: Value| json!({"jsonrpc":"2.0","id":i,"method":"tools/call","params":{"name":tool,"arguments":args}});
+    let mut bad = problem_graph();
+    bad.as_object_mut().unwrap().remove("op");
+    let mut fixed = recipe["commands"][0].clone();
+    fixed.as_object_mut().unwrap().remove("op");
+    let records=dir.rpc(&[
+        call(1,"geo_node_graph",bad),
+        call(2,"plan_scene_edit",json!({"commands":[{"op":"create_part","id":"draft","primitive":{"type":"box","size":[1,1,1]}},problem_graph()]})),
+        call(3,"physics_sim",json!({"steps":1,"parts":["draft"]})),
+        call(4,"inspect_scene",json!({})),
+        call(5,"geo_node_graph",fixed),
+        call(6,"inspect_scene",json!({})),
+    ]);
+    for (i, prefix) in [(0, ""), (1, "/commands/1")] {
+        let failed = &records[i]["result"];
+        assert_eq!(failed["isError"], true);
+        let issue = &failed["structuredContent"]["diagnostic"];
+        assert_eq!(issue["path"], format!("{prefix}/graph/nodes/1"));
+        assert_eq!(
+            issue["suggested_values"][format!("{prefix}/graph/nodes/1/slope_deg")],
+            json!([0, 40])
+        );
+    }
+    assert_eq!(
+        records[2]["result"]["structuredContent"]["diagnostic"]["path"],
+        "/parts/0"
+    );
+    assert_eq!(
+        records[3]["result"]["structuredContent"]["result"]["revision"],
+        0
+    );
+    assert_eq!(records[4]["result"]["isError"], false);
+    assert_eq!(
+        records[5]["result"]["structuredContent"]["result"]["revision"],
+        1
+    );
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
 }

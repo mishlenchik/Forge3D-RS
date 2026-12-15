@@ -1,6 +1,6 @@
 //! In-memory two-phase edits: canonical hash, exact revision, scratch QA,
 //! and one atomic publication. No files or non-scene tool side effects.
-use crate::{err, spatial, validate_scene, Command, Session};
+use crate::{diagnostic, err, spatial, validate_scene, Command, DiagnosticResult, Session};
 use forge_core::{Result, Scene};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -113,9 +113,9 @@ fn check(scene: &Scene, floor: f32) -> Result<Check> {
     Ok(result)
 }
 
-fn decode_commands(values: &[Value]) -> Result<Vec<Command>> {
+fn decode_commands(values: &[Value]) -> DiagnosticResult<Vec<Command>> {
     if values.is_empty() || values.len() > MAX_COMMANDS {
-        return Err(err(format!(
+        return Err(diagnostic::failed(format!(
             "supply 1–{MAX_COMMANDS} in-memory edit commands"
         )));
     }
@@ -123,22 +123,26 @@ fn decode_commands(values: &[Value]) -> Result<Vec<Command>> {
         .iter()
         .enumerate()
         .map(|(i, value)| {
-            let command: Command = serde_json::from_value(value.clone())
-                .map_err(|e| err(format!("command {}: {e}", i + 1)))?;
+            let op = diagnostic::op(value);
+            let command = diagnostic::decode(value).map_err(|e| e.at(i, op))?;
             if matches!(
                 command,
                 Command::Checkpoint { .. } | Command::Rollback { .. }
             ) {
-                return Err(err(
+                return Err(diagnostic::field(
+                    "transaction.snapshot",
+                    "/op",
                     "checkpoint/rollback cannot appear inside a transaction",
-                ));
+                    "Use a separate checkpoint call before the batch.",
+                )
+                .at(i, op));
             }
             Ok(command)
         })
         .collect()
 }
 
-fn candidate(session: &Session, commands: &[Value]) -> Result<Session> {
+fn candidate(session: &Session, commands: &[Value]) -> DiagnosticResult<Session> {
     let mut scratch = Session::new(session.scene.name.clone());
     scratch.scene = Arc::clone(&session.scene);
     scratch.authoring = Arc::clone(&session.authoring);
@@ -146,10 +150,10 @@ fn candidate(session: &Session, commands: &[Value]) -> Result<Session> {
     scratch.last_stroke = session.last_stroke.clone();
     for (i, command) in decode_commands(commands)?.into_iter().enumerate() {
         scratch
-            .execute(command)
-            .map_err(|e| err(format!("command {}: {e}", i + 1)))?;
+            .execute_report_detailed(command)
+            .map_err(|e| e.at(i, diagnostic::op(&commands[i])))?;
         if scratch.scene.triangle_count() > GEOMETRY_BUDGET {
-            return Err(err(
+            return Err(diagnostic::failed(
                 "transaction exceeds the triangle QA budget during editing",
             ));
         }
@@ -167,9 +171,9 @@ fn plan_hash(revision: u64, sequence: u64, floor: f32, commands: &[Value]) -> Re
     Ok(crate::sha256(bytes.as_slice())?)
 }
 
-pub(crate) fn execute(args: Value, session: &mut Session) -> Result<Value> {
+pub(crate) fn execute(args: Value, session: &mut Session) -> DiagnosticResult<Value> {
     if session.live.is_some() {
-        return Err(err(
+        return Err(diagnostic::failed(
             "live sessions reject unscoped batches; use apply_live_delta",
         ));
     }
@@ -181,13 +185,17 @@ pub(crate) fn execute(args: Value, session: &mut Session) -> Result<Value> {
             || request.min_wall_m.is_some()
             || request.camera.is_some())
     {
-        return Err(err("a commit must contain only the original planHash"));
+        return Err(diagnostic::failed(
+            "a commit must contain only the original planHash",
+        ));
     }
     match (request.commands, request.plan_hash, request.floor_y_m) {
         (Some(mut commands), None, floor) => {
             let floor = floor.unwrap_or(0.);
             if !floor.is_finite() || floor.abs() > 1e5 {
-                return Err(err("floor_y_m must be finite and within 100000 m"));
+                return Err(diagnostic::failed(
+                    "floor_y_m must be finite and within 100000 m",
+                ));
             }
             // A successful preview is the only way to obtain a pending commit token.
             session.pending_edit = None;
@@ -212,7 +220,7 @@ pub(crate) fn execute(args: Value, session: &mut Session) -> Result<Value> {
             // presented before publication and included in the commit hash.
             if !adjustments.is_empty() {
                 if commands.len() + adjustments.len() > MAX_COMMANDS {
-                    return Err(err("automatic corrections exceed the 24-command plan limit; submit a smaller batch"));
+                    return Err(diagnostic::failed("automatic corrections exceed the 24-command plan limit; submit a smaller batch"));
                 }
                 commands.extend(adjustments.iter().cloned());
                 proposed = candidate(session, &commands)?;
@@ -222,7 +230,7 @@ pub(crate) fn execute(args: Value, session: &mut Session) -> Result<Value> {
             }
             let qa = check(&proposed.scene, floor)?;
             if !qa.passed() {
-                return Err(err(format!(
+                return Err(diagnostic::failed(format!(
                     "preview refused; scene unchanged; QA={}",
                     serde_json::to_string(&qa).map_err(|e| err(e.to_string()))?
                 )));
@@ -258,7 +266,7 @@ pub(crate) fn execute(args: Value, session: &mut Session) -> Result<Value> {
                 .as_ref()
                 .ok_or_else(|| err("no pending scene edit; preview commands first"))?;
             if hash != pending.hash {
-                return Err(err("planHash mismatch; scene unchanged"));
+                return Err(diagnostic::failed("planHash mismatch; scene unchanged"));
             }
             if pending.revision != session.revision
                 || plan_hash(
@@ -269,7 +277,9 @@ pub(crate) fn execute(args: Value, session: &mut Session) -> Result<Value> {
                 )? != pending.hash
             {
                 session.pending_edit = None;
-                return Err(err("stale planHash; scene changed since preview"));
+                return Err(diagnostic::failed(
+                    "stale planHash; scene changed since preview",
+                ));
             }
             let pending = session.pending_edit.take().expect("pending plan checked");
             let proposed = candidate(session, &pending.commands)?;
@@ -278,7 +288,7 @@ pub(crate) fn execute(args: Value, session: &mut Session) -> Result<Value> {
             }
             let qa = check(&proposed.scene, pending.floor_y_m)?;
             if !qa.passed() {
-                return Err(err(format!(
+                return Err(diagnostic::failed(format!(
                     "transaction rolled back; QA={}",
                     serde_json::to_string(&qa).map_err(|e| err(e.to_string()))?
                 )));
@@ -298,7 +308,7 @@ pub(crate) fn execute(args: Value, session: &mut Session) -> Result<Value> {
             Ok(json!({"phase":"committed","planHash":hash,"published":true,
                 "revision":session.revision,"command_count":pending.commands.len(),"qa":qa}))
         }
-        _ => Err(err(
+        _ => Err(diagnostic::failed(
             "preview with {commands,floor_y_m?} or commit with only {planHash}",
         )),
     }
