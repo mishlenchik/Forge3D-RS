@@ -175,3 +175,113 @@ fn mcp_recipe_prompt_is_read_only_and_unknown_ops_have_bounded_suggestions() {
     );
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
 }
+
+#[test]
+fn preflight_bounds_cover_single_recipe_and_active_scene_without_side_effects() {
+    let dir = Scratch::new();
+    let path = |s: &str| dir.0.join(s);
+    fs::write(
+        path("part.yaml"),
+        dir.run(&[
+            "schema",
+            "--op",
+            "geo_node_graph",
+            "--format",
+            "yaml-example",
+        ]),
+    )
+    .unwrap();
+    let graph = dir.json(&["validate", "--preflight", "part.yaml"]);
+    assert_eq!(graph["result"]["read_only"], true);
+    assert!(
+        graph["result"]["estimate"]["output"]["triangles"]["min"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    let sim = dir.json(&["schema", "--op", "physics_sim"])["examples"][0].clone();
+    fs::write(path("sim.json"), sim.to_string()).unwrap();
+    let missing = dir.fail(&["validate", "--preflight", "sim.json"]);
+    let error: Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(error["diagnostic"]["path"], "/parts/0");
+    let cost = dir.json(&[
+        "validate",
+        "--preflight",
+        "sim.json",
+        "--scene",
+        "part.yaml",
+    ]);
+    assert_eq!(cost["result"]["estimate"]["body_count"], 1);
+    assert_eq!(cost["result"]["estimate"]["steps"], sim["steps"]);
+    let sleeve = include_str!("../../../examples/hanging_sleeve.yaml");
+    let (base, physics) = sleeve.split_once("  - op: physics_sim").unwrap();
+    fs::write(path("base.yaml"), base).unwrap();
+    fs::write(
+        path("physics.yaml"),
+        format!("op: physics_sim{}", physics.replace("\n    ", "\n")),
+    )
+    .unwrap();
+    let result = dir.json(&[
+        "validate",
+        "--preflight",
+        "physics.yaml",
+        "--scene",
+        "base.yaml",
+    ]);
+    let estimate = &result["result"]["estimate"];
+    for (k, value) in [
+        ("body_count", 2),
+        ("substeps", 120),
+        ("welded_vertices", 72),
+        ("pinned_particles", 2),
+        ("minimum_work_units", 315600),
+    ] {
+        assert_eq!(estimate[k], value, "{result}");
+    }
+    let bad = dir.fail(&["validate", "--preflight", "base.yaml"]);
+    let body: Value = serde_json::from_slice(&bad.stdout).unwrap();
+    assert_eq!(body["diagnostic"]["code"], "preflight.single_command");
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 4);
+}
+
+#[test]
+fn mcp_preflight_is_bounded_read_only_and_returns_actionable_json_pointers() {
+    let dir = Scratch::new();
+    let graph = json!({"op":"geo_node_graph","id":"tower","graph":{
+        "nodes":[{"type":"primitive","primitive":{"type":"box","size":[1,1,1]}},
+                 {"type":"city","input":0,"grid":[256,256],"spacing":[1,1],"floors":[1,2]}],"output":1}});
+    let mut small = graph.clone();
+    small["graph"]["nodes"][1]["grid"] = json!([3, 3]);
+    let simulation = json!({"op":"physics_sim","parts":["parcel"],"steps":8});
+    let call = |id: u32, name: &str, args: Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args}});
+    let records=dir.rpc(&[
+        call(1,"plan_scene_edit",json!({"preflight":graph})),
+        call(2,"plan_scene_edit",json!({"preflight":small})),
+        call(3,"plan_scene_edit",json!({"preflight":simulation})),
+        call(4,"plan_scene_edit",json!({"preflight":graph,"planHash":"not_a_token"})),
+        call(5,"create_part",json!({"id":"parcel","primitive":{"type":"box","size":[1,1,1]},"transform":{"translation":[0,1,0]}})),
+        call(6,"plan_scene_edit",json!({"preflight":simulation})),
+        call(7,"inspect_scene",json!({})),
+    ]);
+    let data = |i: usize| &records[i]["result"]["structuredContent"];
+    let d = &data(0)["diagnostic"];
+    assert_eq!(d["code"], "graph.vertex_limit");
+    assert_eq!(d["path"], "/preflight/graph/nodes/1/grid");
+    assert_eq!(d["requested"], 1_572_864);
+    assert_eq!(d["limit"], 1_000_000);
+    assert!(d["hint"].as_str().is_some_and(|v| !v.is_empty()));
+    assert_eq!(data(1)["result"]["revision"], 0);
+    assert_eq!(data(1)["result"]["estimate"]["node_count"], 2);
+    assert_eq!(data(2)["diagnostic"]["path"], "/preflight/parts/0");
+    assert_eq!(data(3)["diagnostic"]["code"], "preflight.exclusive");
+    assert_eq!(data(5)["result"]["estimate"]["body_count"], 1);
+    assert_eq!(data(6)["result"]["revision"], 1);
+    assert_eq!(data(6)["result"]["parts"].as_array().unwrap().len(), 1);
+    for i in [0, 1, 2, 3, 5] {
+        assert!(data(i).get("qa_diagnostics").is_none());
+        assert!(data(i).get("telemetry").is_none());
+        assert!(data(i)["result"].get("planHash").is_none());
+        assert!(records[i].to_string().len() < 4096);
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}

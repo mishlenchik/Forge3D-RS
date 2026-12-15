@@ -74,28 +74,38 @@ pub struct Simulation {
 }
 
 impl Simulation {
+    /// Selection and editable-stack guards are shared by preview and execution.
+    pub(super) fn selection(
+        &self,
+        authoring: &Authoring,
+    ) -> crate::preflight::Checked<std::borrow::Cow<'_, [SceneBody]>> {
+        use std::borrow::Cow;
+        let bodies:Cow<'_,[SceneBody]>=match (&self.parts,&self.bodies) {
+            (Some(parts),None)=>Cow::Owned(parts.iter().map(SceneBody::rigid).collect()),
+            (None,Some(bodies))=>Cow::Borrowed(bodies),
+            _=>return Err(forge_core::KernelDiagnostic::new("physics.selection","",
+                "physics_sim needs exactly one of parts or bodies",
+                "Use parts for rigid bodies or bodies for custom mass, cloth, soft bodies and pins.")),
+        };
+        for (i, body) in bodies.iter().enumerate() {
+            if body.kind != SceneBodyKind::Rigid
+                && (authoring.sculpt.contains_key(&body.part)
+                    || authoring.stacks.contains_key(&body.part))
+            {
+                return Err(forge_core::KernelDiagnostic::new("physics.editable_stack",format!("/bodies/{i}/part"),
+                    format!("bake the sculpt or modifier stack on {:?} before deforming it", body.part),
+                    "Bake the evaluated mesh first, or select a rigid body that preserves the mesh."));
+            }
+        }
+        Ok(bodies)
+    }
     pub(super) fn apply(
         self,
         scene: &mut Scene,
         authoring: &Authoring,
         effect: &mut author_sculpt::EditEffect,
     ) -> Result<()> {
-        let bodies = match (self.parts, self.bodies) {
-            (Some(parts), None) => parts.into_iter().map(SceneBody::rigid).collect(),
-            (None, Some(bodies)) => bodies,
-            _ => return Err(err("physics_sim needs exactly one of parts or bodies")),
-        };
-        for body in &bodies {
-            if body.kind != SceneBodyKind::Rigid
-                && (authoring.sculpt.contains_key(&body.part)
-                    || authoring.stacks.contains_key(&body.part))
-            {
-                return Err(err(format!(
-                    "bake the sculpt or modifier stack on {:?} before deforming it",
-                    body.part
-                )));
-            }
-        }
+        let bodies = self.selection(authoring)?;
         let report = forge_geom::simulate_scene_motion(
             scene,
             &bodies,

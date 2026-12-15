@@ -5,6 +5,8 @@ mod critique;
 mod live;
 pub mod mcp;
 mod placement;
+mod preflight;
+pub use preflight::read_preflight;
 mod sha;
 mod spatial;
 mod studio;

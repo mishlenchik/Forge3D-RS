@@ -22,6 +22,7 @@ const HELP: &str = "Forge3D-RS · declarative 3D authoring (YAML / JSON / MCP)
 
 USAGE
   forge3d validate <scene>
+  forge3d validate --preflight <command.yaml|json> [--scene <base>]
   forge3d export <scene> <output.glb|gltf|obj|stl>
   forge3d render <scene> <output.png> [width height] [--beauty [--samples 1|4]|--diagnostic [--label-page N]] [--camera <name>]
   forge3d mcp [output-directory] [scene-name]
@@ -276,6 +277,27 @@ fn run() -> Result<()> {
                 Path::new(arg(4)?),
                 &RenderOptions::default(),
             )?;
+        }
+        "validate" if args.get(1).is_some_and(|a| a == "--preflight") => {
+            let base =
+                match &args[2..] {
+                    [_] => None,
+                    [_, flag, base] if flag == "--scene" => Some(Path::new(base)),
+                    _ => return Err(ForgeError(
+                        "usage: forge3d validate --preflight <command.yaml|json> [--scene <base>]"
+                            .into(),
+                    )),
+                };
+            match forge_agent::read_preflight(Path::new(arg(2)?), base) {
+                Ok(estimate) => println!("{}", serde_json::json!({"ok":true,"result":estimate})),
+                Err(e) => {
+                    println!(
+                        "{}",
+                        serde_json::json!({"ok":false,"diagnostic":e,"read_only":true})
+                    );
+                    return Err(e.into());
+                }
+            }
         }
         "inspect" | "validate" if args.len() == 2 => {
             let t = telemetry(&read_scene(Path::new(arg(1)?))?)?;

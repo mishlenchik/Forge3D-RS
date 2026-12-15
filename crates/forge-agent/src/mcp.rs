@@ -798,12 +798,14 @@ fn schemas(profile: McpToolsetProfile) -> Value {
     }
     add!("load_toolset","Change which Forge3D tool schemas tools/list advertises. The schema order is stable for each profile.",
         schema(json!({"profile":enum_of(&["core","sculpt","paint","rig_anim","render_qa"])}),&["profile"]));
-    add!("plan_scene_edit","Preview a command batch with bounded visual critique. auto_fix optionally appends visible repairs before strict geometric QA; nothing publishes until the exact planHash is returned alone. Camera aspect defaults to 4:3 and sampled wall threshold to 0.001 m.",{
+    add!("plan_scene_edit","Pass preflight alone with one tagged geo_node_graph or physics_sim command for cost bounds only (no output meshes, substeps, QA or new planHash). Or preview commands with bounded visual critique; auto_fix can append visible repairs before QA. Commit with the exact planHash alone.",{
         let mut input=schema(json!({"commands":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"object","properties":{"op":string()},"required":["op"],"additionalProperties":true}},
+            "preflight":{"type":"object","properties":{"op":enum_of(&["geo_node_graph","physics_sim"])},"required":["op"],"additionalProperties":true,
+                "description":"Same fields as the named MCP tool plus op. For physics, supply active part ids. Costs are bounds, not a topology guarantee."},
             "floor_y_m":number(),"planHash":string(),"auto_fix":{"type":"boolean"},"camera":string(),
             "aspect_ratio":scalar_limits(0.1,10.),"min_wall_m":scalar_limits(1e-6,1.)}),&[]);
-        input["oneOf"]=json!([{"required":["commands"]},{"required":["planHash"]}]);
-        input["if"]=json!({"required":["planHash"]});
+        input["oneOf"]=json!([{"required":["commands"]},{"required":["planHash"]},{"required":["preflight"]}]);
+        input["if"]=json!({"anyOf":[{"required":["planHash"]},{"required":["preflight"]}]});
         input["then"]=json!({"maxProperties":1});
         input
     });
@@ -1439,6 +1441,32 @@ fn write_json(writer: &mut impl Write, packet: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Inspections have no telemetry side effects. Never build spatial QA for an
+/// estimate and never touch a pending commit, even on a malformed request.
+fn preflight_result(id: Value, args: &Value, session: &Session) -> Value {
+    let result = if !args.as_object().is_some_and(|m| m.len() == 1) {
+        Err(forge_core::KernelDiagnostic::new(
+            "preflight.exclusive",
+            "",
+            "preflight must be passed alone",
+            "Send plan_scene_edit with just the preflight field.",
+        ))
+    } else {
+        session
+            .preflight(&args["preflight"])
+            .map_err(|e| e.under("/preflight"))
+    };
+    let structured = match &result {
+        Ok(estimate) => json!({"ok":true,"result":estimate}),
+        Err(e) => {
+            json!({"ok":false,"error":e.to_string(),"diagnostic":e,"revision":session.revision(),"read_only":true})
+        }
+    };
+    success(
+        id,
+        json!({"content":[{"type":"text","text":structured.to_string()}],"structuredContent":structured,"isError":result.is_err()}),
+    )
+}
 fn dispatch(raw: Value, session: &mut Session, root: Option<&Path>) -> Result<Option<Value>> {
     let id = raw.get("id");
     let method = raw.get("method").and_then(Value::as_str);
@@ -1506,6 +1534,13 @@ fn dispatch(raw: Value, session: &mut Session, root: Option<&Path>) -> Result<Op
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
+                if root.is_some()
+                    && session.live.is_none()
+                    && name == "plan_scene_edit"
+                    && args.get("preflight").is_some()
+                {
+                    return Ok(Some(preflight_result(id, &args, session)));
+                }
                 let revision = session.revision();
                 let result = match root {
                     Some(root) => run_tool(name, args, session, root),
