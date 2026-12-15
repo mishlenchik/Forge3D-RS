@@ -1592,3 +1592,83 @@ fn incremental_appends_equal_exact_replay_after_removal_and_reordering() {
     assert!(session.modifiers("block").is_empty());
     assert_eq!(session.scene().parts[0].mesh, base);
 }
+
+#[test]
+fn metric_repairs_target_only_the_offending_width_and_need_explicit_replay() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let source = json!({"op":"create_part","id":"unit","primitive":{"type":"box","size":[1,1,1]},"transform":{"translation":[0,0.5,0]}});
+    let stage = json!({"op":"add_modifier","id":"unit","modifier":{"type":"bevel","width":1}});
+    let graph = json!({"op":"geo_node_graph","id":"other","transform":{"translation":[2,0.5,0]},
+        "graph":{"nodes":[{"type":"primitive","primitive":source["primitive"]},
+            {"type":"modifier","input":0,"modifier":stage["modifier"]}],"output":1}});
+    let repair = |mut original: Value, packet: &Value, path: &str| {
+        let code = if path.contains("/nodes/") {
+            "graph.modifier_clearance"
+        } else {
+            "modifier.clearance"
+        };
+        let d = &packet["diagnostic"];
+        assert_eq!(d["code"], code, "{packet}");
+        assert_eq!(d["path"], path);
+        assert_eq!(d["suggested_values"], json!({(path):0.25}));
+        let width = original.pointer_mut(path).unwrap();
+        assert_eq!(*width, 1);
+        *width = d["suggested_values"][path].clone();
+        original
+    };
+    let file = json!({"commands":[source,stage]});
+    fs::write(dir.0.join("bevel.json"), file.to_string()).unwrap();
+    let failed = dir.fail(&["validate", "--diagnostics", "bevel.json"]);
+    let packet: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    let fixed = repair(file.clone(), &packet, "/commands/1/modifier/width");
+    assert_eq!(
+        fixed,
+        repair(file.clone(), &rpc.plan(file), "/commands/1/modifier/width")
+    );
+    fs::write(dir.0.join("copy.json"), fixed.to_string()).unwrap();
+    dir.run(&["validate", "--diagnostics", "copy.json"]);
+    assert_eq!(rpc.tool("create_part", source)["ok"], true);
+    let estimate = json!({"preflight":stage});
+    let corrected = repair(
+        estimate.clone(),
+        &rpc.plan(estimate),
+        "/preflight/modifier/width",
+    );
+    assert_eq!(rpc.plan(corrected)["ok"], true);
+    let direct = repair(
+        stage.clone(),
+        &rpc.tool("add_modifier", stage.clone()),
+        "/modifier/width",
+    );
+    let plan = json!({"commands":[stage]});
+    let preview = repair(plan.clone(), &rpc.plan(plan), "/commands/0/modifier/width");
+    assert_eq!(direct, preview["commands"][0]);
+    // A graph preflight predicts cost only. Clearance needs evaluated faces.
+    assert_eq!(rpc.plan(json!({"preflight":graph}))["ok"], true);
+    let candidate = json!({"commands":[graph],"review_only":true});
+    let repaired = repair(
+        candidate.clone(),
+        &rpc.plan(candidate),
+        "/commands/0/graph/nodes/1/modifier/width",
+    );
+    assert_eq!(
+        rpc.plan(repaired)["result"]["candidate"]["triangle_count"],
+        56
+    );
+    let pending = rpc.plan(preview);
+    assert_eq!(
+        pending["result"]["candidate"]["triangle_count"], 44,
+        "{pending}"
+    );
+    let before = rpc.tool("inspect_scene", json!({}));
+    assert_eq!(before["result"]["revision"], 1);
+    assert_eq!(before["result"]["parts"][0]["triangle_count"], 12);
+    let token = json!({"planHash":pending["result"]["planHash"]});
+    assert_eq!(rpc.plan(token.clone())["ok"], true);
+    assert_eq!(rpc.plan(token)["ok"], false);
+    let after = rpc.tool("inspect_scene", json!({}));
+    assert_eq!(after["result"]["revision"], 2);
+    assert_eq!(after["result"]["parts"][0]["triangle_count"], 44);
+    assert_eq!(after["result"]["parts"][0]["modifiers"][0]["width"], 0.25);
+}

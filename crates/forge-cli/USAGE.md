@@ -59,6 +59,8 @@ Run `forge3d validate --diagnostics scene.yaml` to execute and validate the enti
 
 When present, `suggested_values` maps pointers to proposed replacements. Check the change against the intended design, edit a copy, then validate or preflight again. Neither an error nor its suggested values apply an edit.
 
+For example, a 1 m bevel on a 1 m cube collapses the edges. A standalone modifier preflight can inspect the current faces, so `modifier.clearance` may suggest `{"/preflight/modifier/width":0.25}` **in metres**. In a procedural graph the new faces do not exist at preflight time. Use a read-only review to evaluate them: look for `graph.modifier_clearance` and a path such as `/commands/0/graph/nodes/1/modifier/width`. Apply the proposed number to a copy of that exact request only if the smaller bevel suits the design. Review it again before asking for a commit token.
+
 ### Repair a curve without replacing keyframes
 
 A `physics_sim` binding uses absolute `[seconds,value]` pairs for its Bézier handles. Keep times ordered between the segment's two key times. The following pair goes backwards from 0.95 s to 0.05 s:
