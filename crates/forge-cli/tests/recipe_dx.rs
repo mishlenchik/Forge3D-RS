@@ -517,3 +517,83 @@ fn compact_mcp_inspection_preserves_filters_and_refuses_mixed_revisions() {
         assert!(data(i).get("state_delta").is_none());
     }
 }
+
+#[test]
+fn failed_driven_sweep_reports_selection_in_request_order_and_rolls_back() {
+    let dir = Scratch::new();
+    let block = |id: &str, x: i32| {
+        json!({"op":"create_part","id":id,
+        "primitive":{"type":"box","size":[1,1,1]},"transform":{"translation":[x,2,0]}})
+    };
+    let drive = |target: &str, delta: i32| {
+        json!({"target":target,"channel":{"type":"translation","axis":"x"},
+        "curve":{"keys":[{"time_s":0,"value":0,"interpolation":"stepped"},{"time_s":0.1,"value":delta}]}})
+    };
+    // The scene is in a,b order but callers ask for b,a. A stepped crossing
+    // exceeds what either body can correct under kinematic animation.
+    let simulation = json!({"op":"physics_sim","steps":1,"parts":["b","a"],
+        "config":{"timestep_s":0.1,"substeps":1,"gravity_m_s2":[0,0,0],"contact":{"restitution":1}},
+        "bindings":[drive("b",-4),drive("a",4)]});
+    let recipe = json!({"commands":[block("a",-2),block("b",2),simulation]});
+    fs::write(dir.0.join("sweep.json"), recipe.to_string()).unwrap();
+    let output = dir.fail(&["validate", "--diagnostics", "sweep.json"]);
+    let failed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let issue = &failed["diagnostic"];
+    assert_eq!(issue["code"], "simulation.contact_pair", "{failed}");
+    assert_eq!(issue["path"], "/commands/2/parts/0");
+    assert_eq!(issue["command"], 3);
+    assert_eq!(issue["op"], "physics_sim");
+    assert_eq!(
+        recipe.pointer(issue["path"].as_str().unwrap()).unwrap(),
+        "b"
+    );
+    let call = |id: u32, name: &str, arguments: Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+    let invoke = |id: u32, mut command: Value| {
+        let name = command.as_object_mut().unwrap().remove("op").unwrap();
+        call(id, name.as_str().unwrap(), command)
+    };
+    let scan = |id: u32| {
+        call(
+            id,
+            "inspect_scene",
+            json!({"view":"parts","include_bounds":true}),
+        )
+    };
+    let mut detailed = simulation.clone();
+    detailed.as_object_mut().unwrap().remove("parts");
+    detailed["bodies"] = json!([{"part":"b"},{"part":"a"}]);
+    let mut safe = simulation.clone();
+    safe["bindings"] = json!([drive("b", 1), drive("a", -1)]);
+    let records = dir.rpc(&[
+        invoke(1, block("a", -2)),
+        invoke(2, block("b", 2)),
+        scan(3),
+        call(4, "plan_scene_edit", json!({"preflight":simulation})),
+        invoke(5, simulation),
+        call(6, "plan_scene_edit", json!({"commands":[detailed]})),
+        scan(7),
+        invoke(8, safe),
+        scan(9),
+    ]);
+    let data = |i: usize| &records[i]["result"]["structuredContent"];
+    assert_eq!(
+        data(3)["result"]["estimate"]["driven_count"],
+        2,
+        "{}",
+        data(3)
+    );
+    for (i, pointer) in [(4, "/parts/0"), (5, "/commands/0/bodies/0/part")] {
+        assert_eq!(
+            data(i)["diagnostic"]["code"],
+            "simulation.contact_pair",
+            "{}",
+            data(i)
+        );
+        assert_eq!(data(i)["diagnostic"]["path"], pointer);
+        assert!(data(i)["diagnostic"]["hint"].is_string());
+    }
+    assert_eq!(data(2), data(6), "no partial motion or revision changed");
+    assert_eq!(data(7)["ok"], true, "{}", data(7));
+    assert_eq!(data(8)["result"]["revision"], 3);
+    assert_ne!(data(2)["result"]["parts"], data(8)["result"]["parts"]);
+}

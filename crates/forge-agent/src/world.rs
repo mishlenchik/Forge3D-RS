@@ -150,7 +150,7 @@ impl Simulation {
         effect: &mut author_sculpt::EditEffect,
     ) -> DiagnosticResult<()> {
         let bodies = self.selection(authoring)?;
-        let report = forge_geom::simulate_scene_motion(
+        let report = forge_geom::simulate_scene_motion_detailed(
             scene,
             &bodies,
             self.steps,
@@ -158,28 +158,7 @@ impl Simulation {
             self.collider.as_deref(),
             &self.bindings,
         )
-        .map_err(|cause| {
-            // Failed simulations are transactional. Recover typed setup
-            // diagnostics on rejection without charging successful runs twice.
-            let detail = forge_geom::preflight_scene_motion_detailed(
-                scene,
-                &bodies,
-                self.steps,
-                &self.config,
-                self.collider.as_deref(),
-                &self.bindings,
-            )
-            .err()
-            .unwrap_or_else(|| {
-                forge_core::KernelDiagnostic::new(
-                    "physics.simulation",
-                    "",
-                    cause.to_string(),
-                    "Check the body setup and reduce the timestep or step count.",
-                )
-            });
-            preflight::body_path(detail, self.parts.is_some())
-        })?;
+        .map_err(|detail| preflight::body_path(detail, self.parts.is_some()))?;
         effect.hints.push(format!("Simulated {} bodies over {} substeps. Minimum authored Z: {:.6} m; maximum strain: {:.6}.",
             report.bodies.len(),report.substeps,report.minimum_z_m,report.max_strain));
         effect.simulation = Some(report);
