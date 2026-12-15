@@ -42,6 +42,11 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   without hiding sibling collisions. Shallow classification needs a separating
   translation below 5 mm, not just two nearby vertices: BVH support tests
   include skew edge pairs. On inconclusive dense edge sets keep the warning.
+  Parent transforms are composed in double precision for reports. Keep
+  submillimetre offsets local to a shared placement; fractional coordinates
+  already rounded away in the f32 recipe cannot be recovered. The public
+  `Obb` is still f32, but scene-wide broad and narrow tests never round-trip
+  through it. Parentage and overlay roles do not bridge empty space.
   `diagnostics` remains the strict physical audit. Validate positions,
   topology and transforms even for isolated geometry, but create a triangle
   BVH only for parts reaching the narrow phase. A point outside all closed

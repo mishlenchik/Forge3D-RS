@@ -1,8 +1,8 @@
 //! Narrow phase for the broad-phase OBB candidates. Triangle BVHs resolve
 //! contacts/intersections; solid-angle winding finds nested components.
 use super::*;
-use forge_core::{Mat4, Scene};
-use glam::DVec3;
+use forge_core::Scene;
+use glam::{DMat4, DVec3};
 use std::{cell::LazyCell, collections::BTreeMap};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -298,19 +298,19 @@ fn root(parent: &mut [usize], mut i: usize) -> usize {
 /// positions; only an actual OBB candidate needs triangles and an index.
 struct Prepared<'a> {
     mesh: &'a Mesh,
-    points: Vec<Vec3>,
+    points: Vec<DVec3>,
     weld: topology::audit::Weld,
     reverse: bool,
     bad: usize,
 }
 
 impl<'a> Prepared<'a> {
-    fn new(mesh: &'a Mesh, world: Mat4) -> Result<Self> {
+    fn new(mesh: &'a Mesh, world: DMat4) -> Result<Self> {
         topology::check_mesh(mesh)?;
         let points: Vec<_> = mesh
             .positions
             .iter()
-            .map(|&p| world.transform_point3(p))
+            .map(|&p| world.transform_point3(p.as_dvec3()))
             .collect();
         check(
             points.iter().all(|p| p.is_finite()),
@@ -335,10 +335,7 @@ impl<'a> Prepared<'a> {
     }
 
     fn triangle(&self, face: [u32; 3]) -> Triangle {
-        Triangle::new(
-            face.map(|i| self.points[i as usize].as_dvec3()),
-            self.reverse,
-        )
+        Triangle::new(face.map(|i| self.points[i as usize]), self.reverse)
     }
 
     fn index(self) -> Body {
@@ -416,10 +413,10 @@ impl Body {
     /// Test the fitted OBB first. For sloping walls, chamfers and rounded
     /// surfaces, use actual mesh support intervals as well. This is conservative
     /// for non-convex interlocks: uncertain contacts stay warnings.
-    fn shallow(&self, b: &Self, obb_penetration: f32) -> bool {
+    fn shallow(&self, b: &Self, obb_penetration: f64) -> bool {
         // Reserve a fraction of a micron for f32 metre-to-vertex roundoff.
         const LIMIT: f64 = 0.005 - 1e-7;
-        if (obb_penetration as f64) < LIMIT {
+        if obb_penetration < LIMIT {
             return true;
         }
         let support = |body: &Self, n: DVec3| body.tree.support(&body.faces, n, f64::NEG_INFINITY);
@@ -533,6 +530,7 @@ fn diagnose(
 ) -> Result<Diagnostics> {
     spatial::valid_tolerance(tolerance)?;
     let mut bodies = BTreeMap::new();
+    let mut worlds = spatial::Worlds::new(scene);
     let mut entries = Vec::with_capacity(scene.parts.len());
     let mut result = Diagnostics {
         triangles: scene.triangle_count(),
@@ -542,15 +540,12 @@ fn diagnose(
         if p.mesh.positions.is_empty() {
             continue;
         }
-        let world = scene.world_matrix(&p.id)?;
+        let world = worlds.matrix(&p.id)?;
         let prepared = Prepared::new(&p.mesh, world)?;
         result.non_manifold_edges += prepared.bad;
         result.quads += p.mesh.faces.iter().filter(|f| f.len() == 4).count();
         let points = prepared.points.iter().copied();
-        let obb = Obb::from_world_points(world, points.clone())?;
-        let bounds = forge_core::Aabb::from_points(points)
-            .ok_or_else(|| ForgeError("nonfinite bounds".into()))?;
-        entries.push((p.id.as_str(), bounds, obb));
+        entries.push((p.id.as_str(), spatial::Bounds64::fit(world, points)?));
         // LazyCell consumes the prepared arrays at first use. Multiple
         // neighboring parts share a single immutable narrow-phase tree.
         let body = LazyCell::new(move || prepared.index());
