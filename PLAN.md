@@ -84,6 +84,14 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   still count. Deferred counts (CSG, clipping, normal splits) are refined as
   inputs become available; a forecast is not a topology or packing guarantee.
   `evaluate_detailed` preserves that diagnostic format through execution.
+  For a transaction, pass its remaining triangle allowance to
+  `Primitive::evaluate_bounded(limit)`, `GeoNodeGraph::evaluate_bounded(limit)`
+  or `Modifier::evaluate_bounded(&mesh, limit)`. The inclusive limit applies
+  only to the replacement or new result; exclude the old part when counting
+  the rest of the scene. A proven excess rejects before construction. Check
+  deferred sizes again on the finished mesh. `geometry.triangle_limit`
+  points to the operation root, with a requested minimum and the allowance.
+  Intermediate graph nodes still obey independent kernel work limits.
   Empty CSG is a graph error (the standalone boolean still allows empty sets).
   Scatter suggests a real face's angle ranges or a count reached within the
   smaller replay budget. A packed count is not a proof of maximum density.

@@ -118,6 +118,46 @@ pub struct GeoNodeGraph {
     pub output: usize,
 }
 
+/// A caller's allowance is separate from kernel work and mesh limits.
+/// Apply it to the selected result only, never to temporary meshes.
+#[derive(Clone, Copy)]
+struct TriangleLimit(u64);
+
+impl TriangleLimit {
+    const NONE: Self = Self(u64::MAX);
+
+    fn before(self, estimate: MeshEstimate) -> crate::preflight::Forecast<()> {
+        self.require(estimate.triangles.min, "needs at least")
+    }
+
+    fn after(self, count: u64) -> crate::preflight::Forecast<()> {
+        self.require(count, "produced")
+    }
+
+    fn require(self, count: u64, verb: &str) -> crate::preflight::Forecast<()> {
+        if count > self.0 {
+            return Err(KernelDiagnostic::new(
+                "geometry.triangle_limit",
+                "",
+                format!(
+                    "operation {verb} {count} triangles, more than the {} available",
+                    self.0
+                ),
+                "reduce tessellation, subdivisions or copies, or free space elsewhere in the scene",
+            )
+            .budget(count, self.0));
+        }
+        Ok(())
+    }
+
+    fn finish(self, mesh: Mesh) -> crate::preflight::Forecast<Mesh> {
+        if self.0 != u64::MAX {
+            self.after(mesh.triangle_count() as u64)?;
+        }
+        Ok(mesh)
+    }
+}
+
 impl GeoNodeGraph {
     /// Deterministic, non-destructive evaluation. Release each intermediate
     /// immediately after its last consumer; bound total work as well as
@@ -130,11 +170,24 @@ impl GeoNodeGraph {
     /// Pointer and recovery hint for both preflight and geometric failures.
     /// A valid estimate need not have a nonempty CSG or feasible scatter.
     pub fn evaluate_detailed(&self) -> std::result::Result<Mesh, KernelDiagnostic> {
+        self.evaluate_bounded(u64::MAX)
+    }
+
+    /// As [Self::evaluate_detailed], with an inclusive triangle allowance for
+    /// the selected output. Reject a proven excess before any producer runs,
+    /// refine deferred counts at the output and verify the actual result.
+    /// Intermediate meshes still use the usual kernel limits.
+    pub fn evaluate_bounded(
+        &self,
+        max_triangles: u64,
+    ) -> std::result::Result<Mesh, KernelDiagnostic> {
+        let limit = TriangleLimit(max_triangles);
         let estimate::Plan {
             mut uses,
             summary,
             mut sizes,
         } = self.plan()?;
+        limit.before(summary.output)?;
         let mut values = Vec::with_capacity(self.nodes.len());
         let mut spent = 0u64;
         for (i, node) in self.nodes.iter().enumerate() {
@@ -145,15 +198,22 @@ impl GeoNodeGraph {
             let deferred = inputs
                 .iter()
                 .any(|id| summary.deferred_nodes.binary_search(id).is_ok());
-            at.forecast(
+            let forecast = at.forecast(
                 node,
                 &sizes,
                 CountBounds::exact(spent),
                 (!deferred).then_some(sizes[i]),
             )?;
-            let mesh = node.evaluate(&values, &at)?;
+            let output_limit = if i == self.output {
+                limit
+            } else {
+                TriangleLimit::NONE
+            };
+            output_limit.before(forecast)?;
+            let mesh = node.evaluate(&values, &at, output_limit)?;
             topology::check_mesh(&mesh).map_err(|cause| node.diagnose(&at, cause))?;
             sizes[i] = MeshEstimate::measured(&mesh);
+            output_limit.after(sizes[i].triangles.min)?;
             spent += sizes[i].units().min;
             at.check_work(spent)?;
             for id in inputs {
@@ -198,6 +258,7 @@ impl GeoNode {
         &self,
         values: &[Option<Mesh>],
         at: &estimate::At,
+        limit: TriangleLimit,
     ) -> crate::preflight::Forecast<Mesh> {
         let failure = |e| self.diagnose(at, e);
         let get = |i: usize| {
@@ -215,7 +276,7 @@ impl GeoNode {
             Self::Modifier {
                 input,
                 ref modifier,
-            } => return at.execute_modifier(get(input)?, modifier),
+            } => return at.execute_modifier(get(input)?, modifier, limit),
             Self::Transform { input, transform } => {
                 instances(get(input)?, &[matrix(transform).map_err(failure)?])
             }

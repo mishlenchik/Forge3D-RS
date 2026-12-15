@@ -683,3 +683,6 @@ mod modifiers;
 
 #[path = "graph/clearance.rs"]
 mod clearance;
+
+#[path = "graph/triangle_limit.rs"]
+mod triangle_limit;

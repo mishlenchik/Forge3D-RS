@@ -104,11 +104,19 @@ impl Primitive {
     /// Preflight checks parameters and count limits; generation can still
     /// reveal a degenerate bend, a collapsed cap or a precision problem.
     pub fn evaluate_detailed(&self) -> Forecast<Mesh> {
-        self.preflight_detailed()?;
-        crate::shapes::after_profile_check(self).map_err(|cause| {
+        self.evaluate_bounded(u64::MAX)
+    }
+
+    /// Enforce an inclusive triangle limit in the same evaluation. Check
+    /// the proven minimum before generating positions, then the real mesh.
+    pub fn evaluate_bounded(&self, max_triangles: u64) -> Forecast<Mesh> {
+        let limit = super::TriangleLimit(max_triangles);
+        limit.before(self.preflight_detailed()?)?;
+        let mesh = crate::shapes::after_profile_check(self).map_err(|cause| {
             let (code, path, hint) = primitive_failure(self);
             At::Primitive.error(code, path, &cause.0, hint)
-        })
+        })?;
+        limit.finish(mesh)
     }
 }
 
