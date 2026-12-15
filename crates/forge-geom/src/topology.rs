@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 pub(super) const MAX_CLIP_CORNERS: usize = 4096;
 
 // A translated, double precision Newell sum avoids cancellation far from origin.
-fn newell(size: usize, sample: impl Fn(usize) -> DVec3) -> DVec3 {
+pub(super) fn newell(size: usize, sample: impl Fn(usize) -> DVec3) -> DVec3 {
     let center = sample(0);
     (1..size - 1)
         .map(|i| (sample(i) - center).cross(sample(i + 1) - center))

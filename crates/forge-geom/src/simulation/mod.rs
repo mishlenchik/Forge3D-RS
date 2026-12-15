@@ -211,11 +211,19 @@ fn check_hierarchy<'a>(
     Ok(Placement { world, parent })
 }
 
-fn measure_floor(part: &mut Part, parent: Mat4, floor: f32, report: &mut BodyReport) -> Result<()> {
+fn measure_floor(
+    scene: &Scene,
+    part: &mut Part,
+    parent: Mat4,
+    floor: f32,
+    report: &mut BodyReport,
+) -> Result<()> {
     // Conversion back to f32 parent-local TRS can lose a few ULPs. Move
     // the whole part by the rounding residual only, never individual points.
     for _ in 0..3 {
-        let world = parent * part.transform.matrix();
+        // Validation forbids moving an ancestor in this transaction, so
+        // this staged world matrix is exactly what the scene will publish.
+        let world = scene.world_matrix_with_transform(&part.id, part.transform)?;
         let mut min = f32::INFINITY;
         // Only the height row contributes to roundoff in the floor
         // measurement. A far horizontal origin must not lift the body.
@@ -303,21 +311,7 @@ pub fn simulate_scene_motion_detailed(
 ) -> std::result::Result<SimulationReport, KernelDiagnostic> {
     let mut plan = estimate::prepare(scene, bodies, steps, config, collider, bindings)?;
     let substeps = plan.estimate.substeps;
-    let proxy = plan
-        .collider
-        .map(|(i, placement)| {
-            world_mesh(&scene.parts[i], plan.frame.relative(placement.world))
-                .and_then(|mesh| MeshCollider::from_engine_mesh(&mesh))
-        })
-        .transpose()
-        .map_err(|e| {
-            KernelDiagnostic::new(
-                "simulation.collider_mesh",
-                "/collider",
-                e.0,
-                "use a finite, nondegenerate world-space collider",
-            )
-        })?;
+    let proxy = plan.collider.take().map(MeshCollider::from_surface);
     let mut surfaces = SurfaceContacts::new(&plan.elastic).map_err(|e| {
         KernelDiagnostic::new(
             "simulation.surface_index",
@@ -368,6 +362,7 @@ pub fn simulate_scene_motion_detailed(
                 body.publish(&mut part, parent, spec, frame)?
             };
             measure_floor(
+                scene,
                 &mut part,
                 placements[i].parent.as_mat4(),
                 config.contact.floor_z_m,

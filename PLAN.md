@@ -161,6 +161,9 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   converting back to f32 local transforms and mesh samples. For fine details
   far from zero, author positions relative to a nearby parent; the wire
   format cannot encode submillimetre changes to a distant absolute f32.
+  `Scene::world_matrix_with_transform` previews one local edit in the exact
+  matrix order used after publication. Use it for final floor checks: a
+  precomposed parent can round differently with two or more ancestors.
   Mass is per body. Rigid parts need closed convex shells. Fast translating
   pairs use swept SAT in impact order; other pairs use discrete SAT with
   bottom-up support for stationary vertical loads. Increase substeps for
@@ -178,9 +181,15 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   rest scale. No part is published on validation or solver failure.
   `preflight_scene_motion_detailed` stages the same body geometry and pin
   constraints without advancing time, creating the static collision BVH or
-  editing the scene. A diagnostic points into the original request, not the
+  editing the scene. It checks a static collider in the solver frame, including
+  mirrored face winding and precision loss at large distances. Execution
+  reuses the compact triangle list without building a sculpt vertex index.
+  A diagnostic points into the original request, not the
   solver's sorted order. `minimum_work_units` includes mandatory particle
-  probes, triangle-pair tree visits and grid walks.
+  probes, triangle-pair tree visits and grid walks. A static collider adds a
+  root query per welded support or particle per pass. The solver clips lookups
+  to the swept segment or local contact skin, charging all visited nodes and
+  candidate triangles, even for overlapping surfaces with no resulting contact.
   `max_steps_before_contacts` is optimistic: reserve
   headroom for actual contacts, sweep iterations and BVH traversal. A suggested
   step count on a work-limit error is a shorter trial, not a guarantee. No

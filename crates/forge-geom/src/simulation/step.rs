@@ -208,10 +208,12 @@ impl Step<'_> {
                     Stage::Pair(other.slot, b[0].slot)
                         .check(b[0].rigid(other, dt, budget, report))?;
                 }
-                Stage::Boundary(b[0].slot).check(b[0].environment(config, proxy, report))?;
+                Stage::Boundary(b[0].slot)
+                    .check(b[0].environment(config, proxy, budget, report))?;
             }
             for body in &mut *rigid {
-                Stage::Boundary(body.slot).check(body.environment(config, proxy, report))?;
+                Stage::Boundary(body.slot)
+                    .check(body.environment(config, proxy, budget, report))?;
             }
         }
         for body in rigid {
@@ -228,6 +230,48 @@ impl Step<'_> {
 mod tests {
     use super::*;
     use crate::simulation::Budget;
+    use forge_core::{Mesh, Vec3};
+
+    #[test]
+    fn swept_proxy_clips_distant_queries_and_charges_candidates_even_on_a_miss() {
+        // An open triangle soup can contain many coplanar surfaces.
+        let proxy = MeshCollider::from_engine_mesh(&Mesh {
+            positions: vec![Vec3::new(-1., 0., -1.), Vec3::Z, Vec3::new(1., 0., -1.)],
+            faces: vec![vec![0, 1, 2]; 256],
+            ..Default::default()
+        })
+        .unwrap();
+        let mut budget = Budget::new(3);
+        let up = Vec3::Z;
+        // Stationary: just the root. Short downward sweep: two roots.
+        assert!(proxy
+            .resolve_metered(up, up, 0., &mut budget)
+            .unwrap()
+            .is_none());
+        assert!(proxy
+            .resolve_metered(up, up * 0.9, 0., &mut budget)
+            .unwrap()
+            .is_none());
+        assert_eq!(budget.remaining, 0);
+
+        // Within the root box but outside all triangles. Reject the query
+        // promptly if its leaves alone cannot fit the remaining allowance.
+        let corner = Vec3::new(0.9, -0.9, 0.);
+        let mut budget = Budget::new(255);
+        assert!(proxy
+            .resolve_metered(corner, corner, 0., &mut budget)
+            .is_err());
+        assert!(budget.overrun > 0);
+        assert!(proxy.resolve(corner, corner, 0.).is_none());
+
+        let mut budget = Budget::new(1024);
+        assert_eq!(
+            proxy.resolve_metered(up, -up, 0., &mut budget).unwrap(),
+            Some((up, up))
+        );
+        assert!(budget.remaining < 1024 - 256);
+    }
+
     #[test]
     fn dynamic_budget_reports_the_rejected_charge_and_only_complete_prefixes() {
         let mut budget = Budget::new(9);

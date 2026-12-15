@@ -911,3 +911,53 @@ mod hinge;
 
 #[path = "simulation/precision.rs"]
 mod precision;
+
+#[test]
+fn static_proxy_forecast_counts_welded_supports_and_particles_each_pass() {
+    let s = scene(vec![
+        sheet("platform", 1, 0.2, 4.),
+        block("cube", Vec3::Y * 1.5, Vec3::splat(0.25)),
+        sheet("fabric", 3, 2., 0.5),
+    ]);
+    let specs = [
+        SceneBody::rigid("cube"),
+        fabric("fabric", SceneBodyKind::Cloth),
+    ];
+    let cfg = settings();
+    let plain = preflight_scene_motion(&s, &specs, 12, &cfg, None, &[]).unwrap();
+    let guarded = preflight_scene_motion(&s, &specs, 12, &cfg, Some("platform"), &[]).unwrap();
+    assert_eq!(guarded.welded_vertices, 8 + 16);
+    assert_eq!(
+        guarded.minimum_work_units - plain.minimum_work_units,
+        24 * guarded.solver_passes
+    );
+}
+
+#[test]
+fn static_proxy_limit_rejects_before_simulating_or_editing() {
+    let mut s = scene(vec![
+        sheet("platform", 1, 0.2, 4.),
+        block("cube", Vec3::Y * 1.5, Vec3::splat(0.25)),
+    ]);
+    let saved = s.clone();
+    let cfg = PhysicsSimConfig {
+        iterations: 40,
+        substeps: 40,
+        ..Default::default()
+    };
+    let specs = [SceneBody::rigid("cube")];
+    let plain = preflight_scene_motion(&s, &specs, 4096, &cfg, None, &[]).unwrap();
+    let preflight =
+        preflight_scene_motion_detailed(&s, &specs, 4096, &cfg, Some("platform"), &[]).unwrap_err();
+    let error = simulate_scene_motion_detailed(&mut s, &specs, 4096, &cfg, Some("platform"), &[])
+        .unwrap_err();
+    assert_eq!(error, preflight);
+    assert_eq!(s, saved);
+    assert_eq!(error.code, "simulation.work_limit");
+    assert_eq!(error.path, "/steps");
+    assert_eq!(
+        error.requested,
+        Some(plain.minimum_work_units + 8 * plain.solver_passes)
+    );
+    assert_eq!(error.limit, Some(plain.work_limit));
+}

@@ -89,7 +89,7 @@ impl Rigid {
             for &v in &self.shape {
                 let start = self.old.point(v).as_vec3();
                 let end = (self.pose.point(v) - before).as_vec3();
-                if proxy.resolve(start, end, 0.).is_some() {
+                if proxy.resolve_metered(start, end, 0., budget)?.is_some() {
                     return Ok(true);
                 }
             }

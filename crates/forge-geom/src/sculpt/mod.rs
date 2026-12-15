@@ -12,6 +12,7 @@ mod stroke;
 pub use stroke::{brush_falloff, sculpt_stroke};
 mod remesh;
 pub use bvh::{SculptBvh, SurfaceHit};
+pub(crate) use bvh::{TriangleBvh, TriangleSoup};
 pub use remesh::{remesh_isotropic, remesh_sculpt};
 
 #[derive(Debug, Copy, Clone, Deserialize, Serialize, PartialEq)]

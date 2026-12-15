@@ -2,6 +2,7 @@
 //! engine Y-up at API boundaries. The rigid solver is translational: orientation
 //! comes from the authored animation, not simulated inertia. Proxy contact is
 //! sampled at support vertices or strand particles (not full mesh-mesh CCD).
+use crate::sculpt::{TriangleBvh, TriangleSoup};
 use crate::{check, sample_authored_clip_scene_with_mode, SculptBvh};
 use forge_core::*;
 use serde::Serialize;
@@ -18,51 +19,65 @@ pub struct ContactStats {
 /// An oriented one-sided surface proxy, valid also for open platforms.
 /// Distances/normals are transformed along with the vertices before BVH build.
 pub struct MeshCollider {
-    bvh: SculptBvh,
+    bvh: TriangleBvh,
 }
 impl MeshCollider {
     pub fn from_engine_mesh(mesh: &Mesh) -> Result<Self> {
-        let mut m = mesh.clone();
-        for p in &mut m.positions {
-            *p = Frame::engine_to_authored(*p);
+        TriangleSoup::mapped(mesh, false, Frame::engine_to_authored).map(Self::from_surface)
+    }
+
+    pub(crate) fn from_surface(surface: TriangleSoup) -> Self {
+        Self {
+            bvh: TriangleBvh::new(surface),
         }
-        for n in &mut m.normals {
-            *n = Frame::engine_to_authored(*n);
-        }
-        Ok(Self {
-            bvh: SculptBvh::new(&m)?,
-        })
     }
 
     pub(crate) fn resolve(&self, old: Vec3, p: Vec3, radius: f32) -> Option<(Vec3, Vec3)> {
+        let Ok(hit) = self.resolve_metered(old, p, radius, &mut crate::bvh::Unmetered);
+        hit
+    }
+
+    pub(crate) fn resolve_metered<M: crate::bvh::WorkMeter>(
+        &self,
+        old: Vec3,
+        p: Vec3,
+        radius: f32,
+        meter: &mut M,
+    ) -> std::result::Result<Option<(Vec3, Vec3)>, M::Error> {
         // Sweep the center to catch a fast crossing of even a zero-thickness sheet.
         let dp = p - old;
+        let length = dp.length();
         if dp.length_squared() > 1e-14 {
-            if let Some(h) = self.bvh.raycast(old, dp) {
-                if h.distance <= dp.length() + 1e-7 && h.normal.dot(dp) < 0. {
-                    let penetration = radius - (p - h.position).dot(h.normal);
-                    if penetration > 0. {
-                        return Some((h.normal * penetration, h.normal));
+            if let Some(direction) = dp.try_normalize() {
+                if let Some(h) =
+                    self.bvh
+                        .nearest_limited(old, Some(direction), length + 1e-7, meter)?
+                {
+                    if h.normal.dot(dp) < 0. {
+                        let penetration = radius - (p - h.position).dot(h.normal);
+                        if penetration > 0. {
+                            return Ok(Some((h.normal * penetration, h.normal)));
+                        }
                     }
                 }
             }
         }
-        let h = self.bvh.closest(p)?;
-        let d = p - h.position;
-        let signed = d.dot(h.normal);
         // One-sided recovery within the local contact skin; don't treat the
         // infinite extension of a triangle plane as a collider at a distance.
-        if h.distance > radius.max(1e-5) * 2. + dp.length() {
-            return None;
-        }
+        let reach = radius.max(1e-5) * 2. + length;
+        let Some(h) = self.bvh.nearest_limited(p, None, reach, meter)? else {
+            return Ok(None);
+        };
+        let d = p - h.position;
+        let signed = d.dot(h.normal);
         if signed < 0. && -signed >= h.distance * 0.6 {
-            return Some((h.normal * (radius - signed), h.normal));
+            return Ok(Some((h.normal * (radius - signed), h.normal)));
         }
         if h.distance < radius {
             let normal = d.try_normalize().unwrap_or(h.normal);
-            return Some((normal * (radius - h.distance), normal));
+            return Ok(Some((normal * (radius - h.distance), normal)));
         }
-        None
+        Ok(None)
     }
 }
 fn proxy_for(cfg: &PhysicsSimConfig, proxy: Option<&MeshCollider>) -> Result<()> {

@@ -199,6 +199,18 @@ impl Scene {
         self.parts.iter_mut().find(|p| p.id == id)
     }
     pub fn world_matrix(&self, id: &str) -> Result<Mat4> {
+        self.resolve_world(id, None)
+    }
+
+    /// Evaluate one proposed local transform without changing the scene.
+    /// The named part must already exist. Use the exact same multiplication
+    /// order as [Self::world_matrix] so near-contact decisions agree after
+    /// committing the proposed transform, including in deep hierarchies.
+    pub fn world_matrix_with_transform(&self, id: &str, transform: Transform) -> Result<Mat4> {
+        self.resolve_world(id, Some(transform))
+    }
+
+    fn resolve_world(&self, id: &str, mut proposed: Option<Transform>) -> Result<Mat4> {
         let mut id = Some(id);
         let mut matrix = Mat4::IDENTITY;
         let mut visited = HashSet::new();
@@ -209,7 +221,7 @@ impl Scene {
             let p = self
                 .part(key)
                 .ok_or_else(|| ForgeError(format!("unknown part {key}")))?;
-            matrix = p.transform.matrix() * matrix;
+            matrix = proposed.take().unwrap_or(p.transform).matrix() * matrix;
             id = p.parent.as_deref();
         }
         Ok(matrix)
@@ -239,6 +251,36 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn previewed_pose_matches_publication_without_mutating_ancestors() {
+        let mut s = Scene::default();
+        for i in 0..5 {
+            s.parts.push(Part {
+                id: i.to_string(),
+                parent: (i > 0).then(|| (i - 1).to_string()),
+                transform: Transform {
+                    translation: Vec3::new(0.1, 0.3, -0.2),
+                    rotation_deg: Some([27., -9., 13.]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        }
+        let before = s.clone();
+        let proposed = Transform {
+            translation: Vec3::new(0.53, 0.181, 0.992),
+            rotation_deg: Some([33., -14., 0.]),
+            ..Default::default()
+        };
+        let m = s.world_matrix_with_transform("4", proposed).unwrap();
+        assert_eq!(s, before);
+        s.parts[4].transform = proposed;
+        assert_eq!(s.world_matrix("4").unwrap(), m);
+        assert!(s.world_matrix_with_transform("missing", proposed).is_err());
+        s.parts[0].parent = Some("4".into());
+        assert!(s.world_matrix_with_transform("4", proposed).is_err());
+    }
+
     #[test]
     fn hierarchy_bounds_and_cycles() {
         let mut s = Scene {

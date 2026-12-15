@@ -383,7 +383,7 @@ impl Rigid {
             let b = &mut bodies[i];
             // A triangle platform along the sweep takes precedence over the floor.
             if let Some(collider) = proxy {
-                if b.sweep_proxy(cfg, collider, report)? {
+                if b.sweep_proxy(cfg, collider, budget, report)? {
                     continue;
                 }
             }
@@ -536,6 +536,7 @@ impl Rigid {
         &mut self,
         cfg: &PhysicsSimConfig,
         collider: &MeshCollider,
+        budget: &mut Budget,
         report: &mut SimulationReport,
     ) -> Result<bool> {
         let mut best = 0.;
@@ -544,7 +545,8 @@ impl Rigid {
         let mut count = 0.;
         for &x in &self.shape {
             let p = self.pose.point(x);
-            if let Some((delta, n)) = collider.resolve(self.old.point(x).as_vec3(), p.as_vec3(), 0.)
+            if let Some((delta, n)) =
+                collider.resolve_metered(self.old.point(x).as_vec3(), p.as_vec3(), 0., budget)?
             {
                 let d = f64::from(delta.length());
                 if d > best + SKIN {
@@ -579,10 +581,11 @@ impl Rigid {
         &mut self,
         cfg: &PhysicsSimConfig,
         proxy: Option<&MeshCollider>,
+        budget: &mut Budget,
         report: &mut SimulationReport,
     ) -> Result<()> {
         if let Some(collider) = proxy {
-            self.sweep_proxy(cfg, collider, report)?;
+            self.sweep_proxy(cfg, collider, budget, report)?;
         }
         let low = self.support(DVec3::Z).0;
         let penetration = f64::from(cfg.contact.floor_z_m) - low;
