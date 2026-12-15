@@ -7,6 +7,7 @@ use crate::{
 use forge_core::*;
 use std::fmt::Write;
 mod batch;
+mod hdri;
 pub(crate) use batch::SceneGraphs;
 pub struct Hdri {
     pub key: String,
@@ -37,11 +38,6 @@ impl Hdri {
             key: "studio7".into(),
             linear_rgb: map,
         }
-    }
-    pub(crate) fn sample(&self, d: Vec3) -> Vec3 {
-        let u = (0.5 + d.z.atan2(d.x) / std::f32::consts::TAU).fract();
-        let v = d.y.clamp(-1., 1.).acos() / std::f32::consts::PI;
-        self.linear_rgb[((u * 128.) as usize).min(127) + 128 * ((v * 64.) as usize).min(63)]
     }
 }
 fn vec(v: [f32; 3]) -> String {

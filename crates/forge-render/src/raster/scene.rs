@@ -76,21 +76,19 @@ fn environment(env: &SceneEnvironment, pngs: &mut ScenePngCache) -> Result<Optio
             let im = image::DynamicImage::from_decoder(dec)
                 .map_err(err)?
                 .into_rgb32f();
-            let mut hdr = Hdri::studio();
-            for (i, color) in hdr.linear_rgb.iter_mut().enumerate() {
-                let p = im.get_pixel((i as u32 % 128) * w / 128, (i as u32 / 128) * h / 64);
-                *color = Vec3::from_array(p.0).clamp(Vec3::ZERO, Vec3::splat(1e8));
-            }
-            return Ok(Some(hdr));
+            return Ok(Some(Hdri::from_latlong(w, h, |x, y| {
+                Vec3::from_array(im.get_pixel(x, y).0).clamp(Vec3::ZERO, Vec3::splat(1e8))
+            })));
         }
         let im = pngs.load(path)?;
-        let mut hdr = Hdri::studio();
-        for (i, color) in hdr.linear_rgb.iter_mut().enumerate() {
-            let x = (i % 128) * im.width as usize / 128;
-            let y = (i / 128) * im.height as usize / 64;
-            *color = crate::paint::linear(&im.rgba[4 * (x + y * im.width as usize)..]).truncate();
-        }
-        return Ok(Some(hdr));
+        // Convert sRGB before averaging. Only 256 distinct channel values
+        // exist; don't run a transfer-function powf per source channel.
+        let lut: [f32; 256] = std::array::from_fn(|i| crate::paint::linear(&[i as u8; 4]).x);
+        return Ok(Some(Hdri::from_latlong(im.width, im.height, |x, y| {
+            let at = 4 * (x as usize + y as usize * im.width as usize);
+            let channel = |k: usize| lut[im.rgba[at + k] as usize];
+            Vec3::new(channel(0), channel(1), channel(2))
+        })));
     }
     match env.hdri_preset.as_deref() {
         None => Ok(None),

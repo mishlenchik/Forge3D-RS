@@ -1,9 +1,20 @@
 // Header is a 128 x 64 linear HDR latlong map, followed by visible packets.
 fn radiance(d:vec3f)->vec3f{
- let u=fract(0.5+atan2(d.z,d.x)/6.2831853);
- let v=acos(clamp(d.y,-1.,1.))/3.14159265;
- let ij=min(vec2u(vec2f(u,v)*vec2f(128.,64.)),vec2u(127u,63u));
- return input7.map[ij.x+128u*ij.y].rgb;
+ // Texel centers, periodic longitude and a clamped polar cap. Never ask
+ // atan2 to choose an arbitrary longitude for an exactly vertical ray.
+ var longitude=0.;
+ if max(abs(d.x),abs(d.z))>1e-7 { longitude=atan2(d.z,d.x); }
+ let p=vec2f(0.5+longitude/6.2831853,acos(clamp(d.y,-1.,1.))/3.14159265)
+       *vec2f(128.,64.)-vec2f(0.5);
+ let ij=vec2i(floor(p));
+ let f=fract(p);
+ let left=u32(ij.x+128)%128u;
+ let right=(left+1u)%128u;
+ let top=u32(clamp(ij.y,0,63))*128u;
+ let bottom=u32(clamp(ij.y+1,0,63))*128u;
+ let a=mix(input7.map[top+left].rgb,input7.map[top+right].rgb,f.x);
+ let b=mix(input7.map[bottom+left].rgb,input7.map[bottom+right].rgb,f.x);
+ return mix(a,b,f.y);
 }
 fn fbm(p:vec3f,count:u32)->f32{
  var total=0.; var weight=1.; var norm=0.; var v=p;

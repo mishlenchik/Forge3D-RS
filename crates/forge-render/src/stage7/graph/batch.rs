@@ -141,6 +141,62 @@ mod tests {
         studio::surface(&Material::default(), p, Vec3::Z, Vec3::Z, 0.021, 0.91)
     }
     #[test]
+    fn external_radiance_matches_linear_materials_across_the_longitude_seam() -> Result<()> {
+        let mut graph = crate::stage7::gauntlet_graph();
+        if let ShaderNode::PrincipledBSDF {
+            base_color,
+            subsurface,
+            transmission,
+            ..
+        } = &mut graph.nodes[4]
+        {
+            *base_color = ColorSocket::Constant([1.; 3]);
+            subsurface.weight = ScalarSocket::Constant(0.);
+            transmission.weight = ScalarSocket::Constant(0.33);
+        }
+        let map = Hdri::from_latlong(3, 2, |x, y| Vec3::new(x as f32 * 1.5, y as f32 * 2., 0.25));
+        let programs = [GraphProgram::for_scene(graph, map)?];
+        let mut device = studio::Studio::new();
+        #[cfg(feature = "gpu")]
+        if std::env::var("FORGE_RENDER_BACKEND").as_deref() == Ok("wgpu") {
+            assert!(device.graph_kernel().is_some());
+        }
+        let mut pass = SceneGraphs::new(&programs, &mut device);
+        let mut packets = vec![];
+        for normal in [
+            Vec3::Y,
+            -Vec3::Y,
+            -Vec3::X,
+            Vec3::new(-1., 0., 1e-5),
+            Vec3::new(-1., 0., -1e-5),
+            Vec3::new(1., 0.25, -0.48).normalize(),
+        ] {
+            pass.assign(packets.len(), Some(0));
+            packets.push(studio::surface(
+                &Material::default(),
+                Vec3::ZERO,
+                normal,
+                normal,
+                0.,
+                1.,
+            ));
+        }
+        let reference = packets
+            .iter()
+            .map(|p| programs[0].evaluate_packet(p).0[4])
+            .collect::<Vec<_>>();
+        pass.resolve(&mut packets)?;
+        for (p, wanted) in packets.iter().zip(reference) {
+            let actual = Vec4::from_array(p[4]);
+            assert!(
+                actual.abs_diff_eq(Vec4::from_array(wanted), 1e-3),
+                "{actual} vs {wanted:?}"
+            );
+        }
+        assert!(Vec4::from_array(packets[3][4]).abs_diff_eq(Vec4::from_array(packets[4][4]), 1e-4));
+        Ok(())
+    }
+    #[test]
     fn interleaved_visible_graphs_restore_pixel_order_and_hdr_backdrop() -> Result<()> {
         let programs = programs()?;
         let mut device = studio::Studio::new();
