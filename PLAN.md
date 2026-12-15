@@ -72,6 +72,10 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   returns a new mesh or a diagnostic under the same modifier-relative path.
   Mount these under `/modifier`. Array cap removal, mirror clipping and
   final normal splits can leave counts as intervals rather than exact values.
+  Inset, full and weighted bevel, and solidify inspect each offset edge.
+  `modifier.clearance` can suggest a smaller signed value in metres after
+  a second pass over all relevant edges. It is a local clearance check;
+  it does not prove that unrelated regions will not intersect.
   Call `GeoNodeGraph::preflight_detailed` to check resource bounds before
   generating meshes. Its diagnostics carry a stable `code`, a JSON Pointer
   relative to the graph, a repair hint, and counts for exceeded budgets.
