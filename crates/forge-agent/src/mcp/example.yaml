@@ -14,8 +14,19 @@ commands:
     primitive: {type: cylinder, radius: 0.12, height: 0.08}
     transform: {translation: [-1, 0.5, 0.14], rotation_deg: [90, 0, 0]}
     material: {emissive: [8, 3, 0.7]}
+  - op: geo_node_graph
+    id: parcel
+    label: Falling parcel
+    transform: {translation: [0.8, 0.75, 0.55]}
+    material: {name: paper, base_color: [0.72, 0.11, 0.04, 1]}
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.32, 0.24, 0.26]}}
+        - {type: transform, input: 0, transform: {rotation_deg: [0, 18, 0]}}
+      output: 1
+  - {op: physics_sim, parts: [parcel], steps: 40, config: {contact: {restitution: 0}}}
   - op: set_environment
-    environment: {sky_color: [0.13, 0.2, 0.36], sky_top: [0.012, 0.02, 0.08], fog_density: 0.01}
+    environment: {sky_color: [0.13, 0.2, 0.36], sky_top: [0.012, 0.02, 0.08], fog_density: 0.01, fog_height_falloff: 0.6, fog_base_height: 0}
   - op: add_light
     light: {name: porch, kind: point, position: [-1, 1.5, 0.8], color: [1, 0.55, 0.19], intensity: 3, radius: 0.15}
   - op: add_light

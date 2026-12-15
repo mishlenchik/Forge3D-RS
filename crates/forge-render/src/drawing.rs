@@ -1,3 +1,4 @@
+mod callouts;
 pub(crate) mod motion;
 mod sculpt;
 mod skin;
@@ -201,65 +202,6 @@ impl Canvas {
         );
     }
 
-    fn callouts(&mut self, frame: &Frame, model: &Model, origin: Vec2, span: Vec2, u: f32) {
-        // Normalise and deduplicate before spacing the leader rows.
-        let mut seen = std::collections::HashSet::new();
-        let candidates: Vec<_> = frame
-            .anchors
-            .iter()
-            .copied()
-            .filter(|(i, p)| {
-                p.y > span.y * 0.13
-                    && p.y < span.y * 0.90
-                    && p.x < span.x * 0.73
-                    && seen.insert(
-                        model.parts[*i]
-                            .label
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                            .to_lowercase(),
-                    )
-            })
-            .collect();
-        let x = origin.x + span.x * 0.748;
-        let available = span.x * 0.232;
-        for (index, point) in leader_rows(&candidates, u * 1.31) {
-            let tail = Vec2::new(x - 0.39 * u, origin.y + point.y);
-            let anchor = origin + point;
-            let text = model.parts[index].label.trim();
-            let font = (available / self.measure(text, 1.).max(0.01)).min(u * 1.03);
-            let mut lines = vec![text];
-            let mut size = font;
-            if font < u * 0.88 {
-                let split = text
-                    .match_indices(char::is_whitespace)
-                    .map(|(i, _)| i)
-                    .min_by_key(|i| i.abs_diff(text.len() / 2));
-                if let Some(idx) = split {
-                    lines = vec![text[..idx].trim_end(), text[idx..].trim_start()];
-                    let longest = lines
-                        .iter()
-                        .map(|s| self.measure(s, 1.))
-                        .fold(0.01, f32::max);
-                    size = (available / longest).min(u * 0.97);
-                }
-            }
-            if size < u * 0.65 {
-                continue;
-            }
-            self.line(anchor, tail, (u * 0.065).max(0.86), GREY);
-            self.dot(anchor, (u * 0.25).max(2.), BLACK);
-            self.dot(anchor, (u * 0.162).max(1.3), ACCENT);
-            let first = tail.y + size * (0.33 - 0.52 * (lines.len() - 1) as f32);
-            for (row, line) in lines.iter().enumerate() {
-                let pos = Vec2::new(x, first + size * row as f32 * 1.04);
-                self.label(pos + Vec2::splat(0.9), line, size, BLACK);
-                self.label(pos, line, size, WHITE);
-            }
-        }
-    }
-
     fn annotate(
         &mut self,
         frame: &Frame,
@@ -297,9 +239,6 @@ impl Canvas {
         if view.ortho() {
             self.dimensions(frame, origin, span, model.size, view, u);
         }
-        if view == View::Hero && frame.viewport {
-            self.callouts(frame, model, origin, span, u);
-        }
         if view == View::Normals {
             let legend = "RGB   =   XYZ";
             self.label(
@@ -313,8 +252,8 @@ impl Canvas {
     }
 }
 
-/// Keep leaders horizontal and at their real surface height. Thin out
-/// crowded rows before sampling, so small fasteners cannot swamp the view.
+/// Select representative first-page priorities across the full height.
+/// All remaining anchors are still paginated by the measured layout.
 fn leader_rows(anchors: &[(usize, Vec2)], u: f32) -> Vec<(usize, Vec2)> {
     let mut rows = anchors.to_vec();
     rows.sort_by(|a, b| {
@@ -372,7 +311,8 @@ pub fn sheet(
     height: usize,
     studio: &mut Studio,
     overlays: Option<&forge_core::SculptOverlays>,
-) -> Result<Vec<u8>> {
+    label_page: usize,
+) -> Result<(Vec<u8>, usize)> {
     let font = FontRef::try_from_slice(include_bytes!("../assets/LiberationSans-Bold.ttf"))
         .map_err(|e| ForgeError(e.to_string()))?;
     let mut canvas = Canvas {
@@ -418,6 +358,7 @@ pub fn sheet(
     canvas.label(Vec2::new(stats, base.y), &counts, u * 0.98, GREY);
     let w = (width - gap) / 2;
     let h = (height - top - gap) / 2;
+    let mut pages = 1;
     for (view, x, y) in [
         (View::Hero, 0, top),
         (View::Front, w + gap, top),
@@ -446,7 +387,17 @@ pub fn sheet(
             view,
             u,
         );
+        if view == View::Hero && frame.viewport {
+            pages = canvas.callouts(
+                &frame,
+                model,
+                Vec2::new(x as f32, y as f32),
+                Vec2::new(fw as f32, fh as f32),
+                u,
+                label_page,
+            )?;
+        }
     }
-    Ok(canvas.pixels)
+    Ok((canvas.pixels, pages))
 }
 pub(crate) mod gauntlet;

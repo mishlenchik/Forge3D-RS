@@ -1,0 +1,2368 @@
+# MIDNIGHT LINE 24 / The last tram to Northlight
+
+# Metres, Y-up; linear RGB. Procedural materials and pixel-art decals are inline.
+# The same file runs as a recipe, with no image paths, scripts or random state.
+name: Midnight Line 24 / Northlight
+commands:
+
+  # 01 / Street lens, a closer postcard and the overhead survey
+  - {op: set_environment, environment: {sky_color: [0.145, 0.096, 0.168], sky_top: [0.001, 0.006, 0.033], fog_color: [0.039, 0.071, 0.153], fog_density: 0.0114, fog_base_height: 1.2, fog_height_falloff: 0.172, exposure: -0.181}}
+  - {op: set_camera, camera: {name: street, position: [7.1, 5.354, 24.55], target: [0, 4.39, 0], fov_deg: 32.15}}
+  - {op: set_camera, camera: {name: postcard, position: [-4.55, 3.68, 11.4], target: [-4.95, 3.63, -0.2], fov_deg: 29}}
+  - {op: set_camera, camera: {name: platform, position: [10.25, 2.32, 11.79], target: [1.75, 1.98, 3.48], fov_deg: 32}}
+  - {op: set_camera, camera: {name: survey, position: [14, 21, 19], target: [0, 2, 0], fov_deg: 45}}
+  - {op: add_light, light: {name: moonlight, kind: directional, color: [0.51, 0.64, 1], intensity: 1.18, direction: [0.62, -0.78, -0.48], radius: 0.44}}
+  - {op: add_light, light: {name: rim, kind: directional, color: [0.196, 0.53, 1], intensity: 2.58, direction: [-0.77, -0.28, 0.63], radius: 0.29}}
+
+  # 02 / Two seeded city bands, lake ice and cobbles
+  - op: geo_node_graph
+    id: horizon
+    label: "Distant city"
+    transform: {translation: [0, 0, -12.7]}
+    material: {name: mountains, base_color: [0.081, 0.095, 0.19, 1], roughness: 0.62, metallic: 0}
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [2.08, 0.99, 2.02]}}
+        - {type: city, input: 0, grid: [18, 2], spacing: [2.35, 2.4], floors: [3, 9], seed: 41}
+      output: 1
+  - op: geo_node_graph
+    id: backstreet
+    label: "Back street"
+    transform: {translation: [0, 0, -6.5]}
+    material: {name: twilight, base_color: [0.075, 0.091, 0.17, 1], roughness: 0.62, metallic: 0}
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [2.08, 0.99, 2.02]}}
+        - {type: city, input: 0, grid: [14, 1], spacing: [2.35, 2.4], floors: [3, 8], seed: 88}
+      output: 1
+  - op: create_part
+    id: ground
+    label: "Packed snow"
+    primitive: {type: box, size: [45, 0.2, 26]}
+    transform: {translation: [0, -0.1, -2]}
+    material: {name: snow, base_color: [0.97, 0.98, 1, 1], roughness: 0.91, metallic: 0}
+  - op: create_part
+    id: ice
+    label: "Blue ice"
+    primitive: {type: box, size: [36, 0.034, 5.5]}
+    transform: {translation: [0, 0.017, 5.36]}
+    material: {name: ice, base_color: [0.036, 0.071, 0.115, 1], roughness: 0.18, metallic: 0.47}
+  - op: create_part
+    id: quay
+    label: "Granite platform"
+    primitive: {type: box, size: [33, 0.135, 2.5]}
+    transform: {translation: [0, 0.0675, 1.32]}
+    material: {name: granite, base_color: [0.113, 0.14, 0.195, 1], roughness: 0.62, metallic: 0}
+  - {op: apply_modifier, id: quay, modifier: {type: bevel, width: 0.026}}
+  - op: create_part
+    id: pavement
+    label: "Fresh powder"
+    primitive: {type: box, size: [33, 0.065, 2.5]}
+    transform: {translation: [0, 0.1675, 1.32]}
+    material: {name: snow, base_color: [0.97, 0.98, 1, 1], roughness: 0.91, metallic: 0}
+  - {op: apply_modifier, id: pavement, modifier: {type: bevel, width: 0.024}}
+  - op: create_part
+    id: kerbs
+    label: "Carved kerbs"
+    primitive: {type: box, size: [0.86, 0.2, 0.094]}
+    transform: {translation: [-13.15, 0.1, 2.567]}
+    material: {name: glaze, base_color: [0.53, 0.75, 0.93, 1], roughness: 0.66, metallic: 0}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: kerbs, modifier: {type: bevel, width: 0.018}}
+  - {op: apply_modifier, id: kerbs, modifier: {type: array, count: 31, offset: [0.87, 0, 0]}}
+  - op: create_part
+    id: rails
+    label: "Polished rails"
+    primitive: {type: box, size: [32, 0.039, 0.084]}
+    transform: {translation: [0, 0.0535, 3.42]}
+    material: {name: iron, base_color: [0.03, 0.044, 0.064, 1], roughness: 0.31, metallic: 0.72}
+  - {op: apply_modifier, id: rails, modifier: {type: bevel, width: 0.012}}
+  - {op: apply_modifier, id: rails, modifier: {type: array, count: 2, offset: [0, 0, 1.12]}}
+  - op: create_part
+    id: rail_tops
+    label: "Frost on rails"
+    primitive: {type: box, size: [32, 0.009, 0.027]}
+    transform: {translation: [0, 0.0775, 3.413]}
+    material: {name: glaze, base_color: [0.53, 0.75, 0.93, 1], roughness: 0.66, metallic: 0}
+  - {op: apply_modifier, id: rail_tops, modifier: {type: array, count: 2, offset: [0, 0, 1.12]}}
+  - op: create_part
+    id: edge
+    label: "Snowbank"
+    primitive: {type: box, size: [34, 0.104, 1.3]}
+    transform: {translation: [0, 0.052, 8.678]}
+    material: {name: snow, base_color: [0.97, 0.98, 1, 1], roughness: 0.91, metallic: 0}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: edge, modifier: {type: bevel, width: 0.048}}
+
+  # 03 / The old funicular station. Dial fixed at 23:50
+  - op: create_part
+    id: station
+    label: "Northlight station"
+    primitive: {type: box, size: [2.79, 8.19, 3.9]}
+    transform: {translation: [-0.76, 4.095, -1.9]}
+    material: {name: masonry, base_color: [1, 1, 1, 1], roughness: 0.83, metallic: 0}
+  - {op: apply_modifier, id: station, modifier: {type: bevel, width: 0.055}}
+  - op: geo_node_graph
+    id: station_trim
+    label: "Limestone piers"
+    transform: {translation: [0, 0, 0]}
+    material: {name: sandstone, base_color: [0.706, 0.44, 0.245, 1], roughness: 0.79, metallic: 0}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [2.97, 0.164, 4.04]}}
+        - {type: transform, input: 0, transform: {translation: [-0.76, 0.26, -1.9]}}
+        - {type: transform, input: 0, transform: {translation: [-0.76, 2.6, -1.9]}}
+        - {type: transform, input: 0, transform: {translation: [-0.76, 5.28, -1.9]}}
+        - {type: transform, input: 0, transform: {translation: [-0.76, 8.06, -1.9]}}
+        - {type: primitive, primitive: {type: box, size: [0.156, 7.875, 0.162]}}
+        - {type: transform, input: 5, transform: {translation: [-2.059, 4.17, 0.065]}}
+        - {type: transform, input: 5, transform: {translation: [0.539, 4.17, 0.065]}}
+        - {type: join, inputs: [1, 2, 3, 4, 6, 7]}
+      output: 8
+  - op: geo_node_graph
+    id: station_snow
+    label: "Tower ledges"
+    transform: {translation: [0, 0, 0]}
+    material: {name: snow, base_color: [0.97, 0.98, 1, 1], roughness: 0.91, metallic: 0}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [3.04, 0.073, 4.1]}}
+        - {type: transform, input: 0, transform: {translation: [-0.76, 0.376, -1.9]}}
+        - {type: transform, input: 0, transform: {translation: [-0.76, 2.716, -1.9]}}
+        - {type: transform, input: 0, transform: {translation: [-0.76, 5.396, -1.9]}}
+        - {type: transform, input: 0, transform: {translation: [-0.76, 8.176, -1.9]}}
+        - {type: join, inputs: [1, 2, 3, 4]}
+      output: 5
+  - op: geo_node_graph
+    id: station_piers
+    label: "Brass trim"
+    transform: {translation: [0, 0, 0]}
+    material: {name: brass, base_color: [0.85, 0.475, 0.118, 1], roughness: 0.29, metallic: 0.69}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.115, 4.5, 0.044]}}
+        - {type: transform, input: 0, transform: {translation: [-1.89, 2.91, 0.069]}}
+        - {type: transform, input: 0, transform: {translation: [0.37, 2.91, 0.069]}}
+        - {type: join, inputs: [1, 2]}
+      output: 3
+  - op: create_part
+    id: porch
+    label: "Door recess"
+    primitive: {type: box, size: [1.93, 2.33, 0.24]}
+    transform: {translation: [-0.76, 1.34, 0.13]}
+    material: {name: spire, base_color: [0.024, 0.156, 0.187, 1], roughness: 0.39, metallic: 0.47}
+    contact_role: surface_attached
+  - op: create_part
+    id: porch_glaze
+    label: "Station doors"
+    primitive: {type: box, size: [0.795, 1.765, 0.047]}
+    transform: {translation: [-1.215, 1.413, 0.262]}
+    material: {name: amber, base_color: [0.82, 0.32, 0.04, 1], roughness: 0.26, metallic: 0.2, emissive: [1.58, 0.36, 0.044]}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: porch_glaze, modifier: {type: bevel, width: 0.018}}
+  - {op: apply_modifier, id: porch_glaze, modifier: {type: array, count: 2, offset: [0.91, 0, 0]}}
+  - op: create_part
+    id: porch_rails
+    label: "Door rails"
+    primitive: {type: box, size: [0.083, 1.9, 0.058]}
+    transform: {translation: [-1.223, 1.41, 0.29]}
+    material: {name: iron, base_color: [0.03, 0.044, 0.064, 1], roughness: 0.31, metallic: 0.72}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: porch_rails, modifier: {type: array, count: 2, offset: [0.925, 0, 0]}}
+  - op: create_part
+    id: station_sign
+    label: "Station sign"
+    primitive: {type: box, size: [2.35, 0.564, 0.212]}
+    transform: {translation: [-0.76, 2.967, 0.124]}
+    material: {name: lapis, base_color: [0.04, 0.105, 0.193, 1], roughness: 0.76, metallic: 0}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: station_sign, modifier: {type: bevel, width: 0.023}}
+  - op: apply_decal
+    decal:
+      target: station_sign
+      face: pos_z
+      center: [0.5, 0.5]
+      size: [0.845, 0.6]
+      color: [0.996, 0.81, 0.34, 1]
+      pattern: stencil
+      stencil:
+        - '#...#...###...####...#####..#...#'
+        - '##..#..#...#..#...#....#....#...#'
+        - '#.#.#..#...#..#...#....#....#...#'
+        - '#.#.#..#...#..####.....#....#####'
+        - '#..##..#...#..#.#......#....#...#'
+        - '#...#..#...#..#..#.....#....#...#'
+        - '#...#...###...#...#....#....#...#'
+  - op: create_part
+    id: window_frames
+    label: "Workshop frames"
+    primitive: {type: box, size: [0.586, 1.512, 0.056]}
+    transform: {translation: [-1.47, 4.25, 0.176]}
+    material: {name: spire, base_color: [0.024, 0.156, 0.187, 1], roughness: 0.39, metallic: 0.47}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: window_frames, modifier: {type: array, count: 3, offset: [0.71, 0, 0]}}
+  - op: create_part
+    id: upper_lights
+    label: "Clockmaker’s workshop"
+    primitive: {type: box, size: [0.456, 1.382, 0.056]}
+    transform: {translation: [-1.47, 4.25, 0.219]}
+    material: {name: window, base_color: [0.82, 0.39, 0.08, 1], roughness: 0.23, metallic: 0.08, emissive: [2.21, 0.544, 0.07]}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: upper_lights, modifier: {type: array, count: 3, offset: [0.71, 0, 0]}}
+  - op: create_part
+    id: lancets
+    label: "Mullions"
+    primitive: {type: box, size: [0.036, 1.414, 0.056]}
+    transform: {translation: [-1.47, 4.25, 0.244]}
+    material: {name: iron, base_color: [0.03, 0.044, 0.064, 1], roughness: 0.31, metallic: 0.72}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: lancets, modifier: {type: array, count: 3, offset: [0.71, 0, 0]}}
+  - op: create_part
+    id: tower_sill
+    label: "Workshop sill"
+    primitive: {type: box, size: [2.48, 0.108, 0.415]}
+    transform: {translation: [-0.76, 3.464, 0.097]}
+    material: {name: snow, base_color: [0.97, 0.98, 1, 1], roughness: 0.91, metallic: 0}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: tower_sill, modifier: {type: bevel, width: 0.026}}
+  - op: create_part
+    id: bezel
+    label: "Clock bezel"
+    primitive: {type: cylinder, radius: 1.19, height: 0.273, segments: 72}
+    transform: {translation: [-0.76, 6.82, 0.185], rotation_deg: [90, 0, 0]}
+    material: {name: spire, base_color: [0.024, 0.156, 0.187, 1], roughness: 0.39, metallic: 0.47}
+    contact_role: surface_attached
+  - op: create_part
+    id: rim
+    label: "Gilt bezel"
+    primitive: {type: cylinder, radius: 1.085, height: 0.07, segments: 72}
+    transform: {translation: [-0.76, 6.82, 0.319], rotation_deg: [90, 0, 0]}
+    material: {name: brass, base_color: [0.85, 0.475, 0.118, 1], roughness: 0.29, metallic: 0.69}
+    contact_role: surface_attached
+  - op: create_part
+    id: dial
+    label: "Illuminated dial"
+    primitive: {type: cylinder, radius: 1.012, height: 0.052, segments: 72}
+    transform: {translation: [-0.76, 6.82, 0.371], rotation_deg: [90, 0, 0]}
+    material: {name: warm, base_color: [1, 0.63, 0.191, 1], roughness: 0.31, metallic: 0.05, emissive: [4.6, 1.86, 0.36]}
+    contact_role: surface_attached
+  - op: geo_node_graph
+    id: minutes
+    label: "Minute indices"
+    transform: {translation: [0, 0, 0]}
+    material: {name: sapphire, base_color: [0.019, 0.04, 0.093, 1], roughness: 0.42, metallic: 0.23}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.063, 0.224, 0.027]}}
+        - {type: transform, input: 0, transform: {translation: [-0.76, 7.648, 0.409], rotation_deg: [0, 0, 0]}}
+        - {type: primitive, primitive: {type: box, size: [0.021, 0.061, 0.027]}}
+        - {type: transform, input: 2, transform: {translation: [-0.66645, 7.7101, 0.409], rotation_deg: [0, 0, -6]}}
+        - {type: transform, input: 2, transform: {translation: [-0.57392, 7.69544, 0.409], rotation_deg: [0, 0, -12]}}
+        - {type: transform, input: 2, transform: {translation: [-0.48343, 7.6712, 0.409], rotation_deg: [0, 0, -18]}}
+        - {type: transform, input: 2, transform: {translation: [-0.39597, 7.63762, 0.409], rotation_deg: [0, 0, -24]}}
+        - {type: transform, input: 0, transform: {translation: [-0.346, 7.53707, 0.409], rotation_deg: [0, 0, -30]}}
+        - {type: transform, input: 2, transform: {translation: [-0.23393, 7.54407, 0.409], rotation_deg: [0, 0, -36]}}
+        - {type: transform, input: 2, transform: {translation: [-0.16113, 7.48511, 0.409], rotation_deg: [0, 0, -42]}}
+        - {type: transform, input: 2, transform: {translation: [-0.09489, 7.41887, 0.409], rotation_deg: [0, 0, -48]}}
+        - {type: transform, input: 2, transform: {translation: [-0.03593, 7.34607, 0.409], rotation_deg: [0, 0, -54]}}
+        - {type: transform, input: 0, transform: {translation: [-0.04293, 7.234, 0.409], rotation_deg: [0, 0, -60]}}
+        - {type: transform, input: 2, transform: {translation: [0.05762, 7.18403, 0.409], rotation_deg: [0, 0, -66]}}
+        - {type: transform, input: 2, transform: {translation: [0.0912, 7.09657, 0.409], rotation_deg: [0, 0, -72]}}
+        - {type: transform, input: 2, transform: {translation: [0.11544, 7.00608, 0.409], rotation_deg: [0, 0, -78]}}
+        - {type: transform, input: 2, transform: {translation: [0.1301, 6.91355, 0.409], rotation_deg: [0, 0, -84]}}
+        - {type: transform, input: 0, transform: {translation: [0.068, 6.82, 0.409], rotation_deg: [0, 0, -90]}}
+        - {type: transform, input: 2, transform: {translation: [0.1301, 6.72645, 0.409], rotation_deg: [0, 0, -96]}}
+        - {type: transform, input: 2, transform: {translation: [0.11544, 6.63392, 0.409], rotation_deg: [0, 0, -102]}}
+        - {type: transform, input: 2, transform: {translation: [0.0912, 6.54343, 0.409], rotation_deg: [0, 0, -108]}}
+        - {type: transform, input: 2, transform: {translation: [0.05762, 6.45597, 0.409], rotation_deg: [0, 0, -114]}}
+        - {type: transform, input: 0, transform: {translation: [-0.04293, 6.406, 0.409], rotation_deg: [0, 0, -120]}}
+        - {type: transform, input: 2, transform: {translation: [-0.03593, 6.29393, 0.409], rotation_deg: [0, 0, -126]}}
+        - {type: transform, input: 2, transform: {translation: [-0.09489, 6.22113, 0.409], rotation_deg: [0, 0, -132]}}
+        - {type: transform, input: 2, transform: {translation: [-0.16113, 6.15489, 0.409], rotation_deg: [0, 0, -138]}}
+        - {type: transform, input: 2, transform: {translation: [-0.23393, 6.09593, 0.409], rotation_deg: [0, 0, -144]}}
+        - {type: transform, input: 0, transform: {translation: [-0.346, 6.10293, 0.409], rotation_deg: [0, 0, -150]}}
+        - {type: transform, input: 2, transform: {translation: [-0.39597, 6.00238, 0.409], rotation_deg: [0, 0, -156]}}
+        - {type: transform, input: 2, transform: {translation: [-0.48343, 5.9688, 0.409], rotation_deg: [0, 0, -162]}}
+        - {type: transform, input: 2, transform: {translation: [-0.57392, 5.94456, 0.409], rotation_deg: [0, 0, -168]}}
+        - {type: transform, input: 2, transform: {translation: [-0.66645, 5.9299, 0.409], rotation_deg: [0, 0, -174]}}
+        - {type: transform, input: 0, transform: {translation: [-0.76, 5.992, 0.409], rotation_deg: [0, 0, -180]}}
+        - {type: transform, input: 2, transform: {translation: [-0.85355, 5.9299, 0.409], rotation_deg: [0, 0, -186]}}
+        - {type: transform, input: 2, transform: {translation: [-0.94608, 5.94456, 0.409], rotation_deg: [0, 0, -192]}}
+        - {type: transform, input: 2, transform: {translation: [-1.03657, 5.9688, 0.409], rotation_deg: [0, 0, -198]}}
+        - {type: transform, input: 2, transform: {translation: [-1.12403, 6.00238, 0.409], rotation_deg: [0, 0, -204]}}
+        - {type: transform, input: 0, transform: {translation: [-1.174, 6.10293, 0.409], rotation_deg: [0, 0, -210]}}
+        - {type: transform, input: 2, transform: {translation: [-1.28607, 6.09593, 0.409], rotation_deg: [0, 0, -216]}}
+        - {type: transform, input: 2, transform: {translation: [-1.35887, 6.15489, 0.409], rotation_deg: [0, 0, -222]}}
+        - {type: transform, input: 2, transform: {translation: [-1.42511, 6.22113, 0.409], rotation_deg: [0, 0, -228]}}
+        - {type: transform, input: 2, transform: {translation: [-1.48407, 6.29393, 0.409], rotation_deg: [0, 0, -234]}}
+        - {type: transform, input: 0, transform: {translation: [-1.47707, 6.406, 0.409], rotation_deg: [0, 0, -240]}}
+        - {type: transform, input: 2, transform: {translation: [-1.57762, 6.45597, 0.409], rotation_deg: [0, 0, -246]}}
+        - {type: transform, input: 2, transform: {translation: [-1.6112, 6.54343, 0.409], rotation_deg: [0, 0, -252]}}
+        - {type: transform, input: 2, transform: {translation: [-1.63544, 6.63392, 0.409], rotation_deg: [0, 0, -258]}}
+        - {type: transform, input: 2, transform: {translation: [-1.6501, 6.72645, 0.409], rotation_deg: [0, 0, -264]}}
+        - {type: transform, input: 0, transform: {translation: [-1.588, 6.82, 0.409], rotation_deg: [0, 0, -270]}}
+        - {type: transform, input: 2, transform: {translation: [-1.6501, 6.91355, 0.409], rotation_deg: [0, 0, -276]}}
+        - {type: transform, input: 2, transform: {translation: [-1.63544, 7.00608, 0.409], rotation_deg: [0, 0, -282]}}
+        - {type: transform, input: 2, transform: {translation: [-1.6112, 7.09657, 0.409], rotation_deg: [0, 0, -288]}}
+        - {type: transform, input: 2, transform: {translation: [-1.57762, 7.18403, 0.409], rotation_deg: [0, 0, -294]}}
+        - {type: transform, input: 0, transform: {translation: [-1.47707, 7.234, 0.409], rotation_deg: [0, 0, -300]}}
+        - {type: transform, input: 2, transform: {translation: [-1.48407, 7.34607, 0.409], rotation_deg: [0, 0, -306]}}
+        - {type: transform, input: 2, transform: {translation: [-1.42511, 7.41887, 0.409], rotation_deg: [0, 0, -312]}}
+        - {type: transform, input: 2, transform: {translation: [-1.35887, 7.48511, 0.409], rotation_deg: [0, 0, -318]}}
+        - {type: transform, input: 2, transform: {translation: [-1.28607, 7.54407, 0.409], rotation_deg: [0, 0, -324]}}
+        - {type: transform, input: 0, transform: {translation: [-1.174, 7.53707, 0.409], rotation_deg: [0, 0, -330]}}
+        - {type: transform, input: 2, transform: {translation: [-1.12403, 7.63762, 0.409], rotation_deg: [0, 0, -336]}}
+        - {type: transform, input: 2, transform: {translation: [-1.03657, 7.6712, 0.409], rotation_deg: [0, 0, -342]}}
+        - {type: transform, input: 2, transform: {translation: [-0.94608, 7.69544, 0.409], rotation_deg: [0, 0, -348]}}
+        - {type: transform, input: 2, transform: {translation: [-0.85355, 7.7101, 0.409], rotation_deg: [0, 0, -354]}}
+        - {type: join, inputs: [1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61]}
+      output: 62
+  - op: geo_node_graph
+    id: hands
+    label: "Hands at 23:50"
+    transform: {translation: [0, 0, 0]}
+    material: {name: sapphire, base_color: [0.019, 0.04, 0.093, 1], roughness: 0.42, metallic: 0.23}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.064, 0.77, 0.05]}}
+        - {type: transform, input: 0, transform: {translation: [-1.05, 6.989, 0.469], rotation_deg: [0, 0, 60]}}
+        - {type: primitive, primitive: {type: box, size: [0.096, 0.56, 0.062]}}
+        - {type: transform, input: 2, transform: {translation: [-0.78, 7.049, 0.521], rotation_deg: [0, 0, 5]}}
+        - {type: primitive, primitive: {type: cylinder, radius: 0.112, height: 0.215, segments: 28}}
+        - {type: transform, input: 4, transform: {translation: [-0.76, 6.82, 0.5015], rotation_deg: [90, 0, 0]}}
+        - {type: join, inputs: [1, 3, 5]}
+      output: 6
+  - op: create_part
+    id: cornice
+    label: "Belfry cornice"
+    primitive: {type: box, size: [3.13, 0.147, 4.24]}
+    transform: {translation: [-0.76, 8.256, -1.9]}
+    material: {name: spire, base_color: [0.024, 0.156, 0.187, 1], roughness: 0.39, metallic: 0.47}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: cornice, modifier: {type: bevel, width: 0.039}}
+  - op: create_part
+    id: cap
+    label: "Belfry snow"
+    primitive: {type: box, size: [3.17, 0.112, 4.28]}
+    transform: {translation: [-0.76, 8.37, -1.9]}
+    material: {name: snow, base_color: [0.97, 0.98, 1, 1], roughness: 0.91, metallic: 0}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: cap, modifier: {type: bevel, width: 0.04}}
+  - op: create_part
+    id: turret
+    label: "Copper turret"
+    primitive: {type: lathe, profile: [[2.27, 0], [1.65, 0.39], [0.683, 1.99], [0.435, 2.16], [0.382, 2.37], [0.086, 2.83]], segments: 4}
+    transform: {translation: [-0.76, 8.397, -1.9], rotation_deg: [0, 45, 0], scale: [1, 1, 1.33]}
+    material: {name: spire, base_color: [0.024, 0.156, 0.187, 1], roughness: 0.39, metallic: 0.47}
+    contact_role: surface_attached
+  - op: create_part
+    id: turret_snow
+    label: "Turret snow"
+    primitive: {type: lathe, profile: [[2.296, 0], [1.677, 0.386], [1.64, 0.391]], segments: 4}
+    transform: {translation: [-0.76, 8.47, -1.9], rotation_deg: [0, 45, 0], scale: [1, 1, 1.33]}
+    material: {name: snow, base_color: [0.97, 0.98, 1, 1], roughness: 0.91, metallic: 0}
+    contact_role: surface_attached
+  - op: create_part
+    id: pin
+    label: "Beacon"
+    primitive: {type: icosphere, radius: 0.128, subdivisions: 2}
+    transform: {translation: [-0.76, 11.22, -1.9]}
+    material: {name: star, base_color: [1, 0.85, 0.49, 1], roughness: 0.2, metallic: 0.03, emissive: [13.2, 6.1, 1.45]}
+    contact_role: surface_attached
+
+  # 04 / Streetfronts, storefront lights, cornices and dormers
+  - op: create_part
+    id: hotel
+    label: "Midnight hotel"
+    primitive: {type: box, size: [4.34, 7.115, 3.26]}
+    transform: {translation: [-10.101, 3.5575, -2.73]}
+    material: {name: lapis, base_color: [0.04, 0.105, 0.193, 1], roughness: 0.76, metallic: 0}
+  - {op: apply_modifier, id: hotel, modifier: {type: bevel, width: 0.042}}
+  - op: create_part
+    id: gallery
+    label: "Aurora gallery"
+    primitive: {type: box, size: [5.554, 6.37, 3.26]}
+    transform: {translation: [-5.085, 3.185, -1.83]}
+    material: {name: turquoise, base_color: [0.006, 0.128, 0.205, 1], roughness: 0.8, metallic: 0}
+  - op: create_part
+    id: cafe
+    label: "Platform café"
+    primitive: {type: box, size: [5.129, 6.766, 3.26]}
+    transform: {translation: [3.335, 3.383, -2.11]}
+    material: {name: masonry, base_color: [1, 1, 1, 1], roughness: 0.83, metallic: 0}
+  - {op: apply_modifier, id: cafe, modifier: {type: bevel, width: 0.042}}
+  - op: create_part
+    id: library
+    label: "Arctic library"
+    primitive: {type: box, size: [4.65, 5.746, 3.26]}
+    transform: {translation: [8.36, 2.873, -1.73]}
+    material: {name: spire, base_color: [0.024, 0.156, 0.187, 1], roughness: 0.39, metallic: 0.47}
+  - {op: apply_modifier, id: library, modifier: {type: bevel, width: 0.042}}
+  - op: create_part
+    id: lodge
+    label: "The red lodge"
+    primitive: {type: box, size: [3.985, 7.112, 3.26]}
+    transform: {translation: [12.832, 3.556, -2.54]}
+    material: {name: chestnut, base_color: [0.383, 0.032, 0.009, 1], roughness: 0.4, metallic: 0}
+  - {op: apply_modifier, id: lodge, modifier: {type: bevel, width: 0.042}}
+  - op: create_part
+    id: hostel
+    label: "Mountain hostel"
+    primitive: {type: box, size: [4.58, 5.56, 3.26]}
+    transform: {translation: [-14.75, 2.78, -1.975]}
+    material: {name: masonry, base_color: [1, 1, 1, 1], roughness: 0.83, metallic: 0}
+  - {op: apply_modifier, id: hostel, modifier: {type: bevel, width: 0.042}}
+  - op: geo_node_graph
+    id: lintels
+    label: "Carved cornices"
+    transform: {translation: [0, 0, 0]}
+    material: {name: spire, base_color: [0.024, 0.156, 0.187, 1], roughness: 0.39, metallic: 0.47}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [4.446, 0.184, 3.403]}}
+        - {type: transform, input: 0, transform: {translation: [-10.101, 7.026, -2.73]}}
+        - {type: primitive, primitive: {type: box, size: [4.435, 0.163, 0.25]}}
+        - {type: transform, input: 2, transform: {translation: [-10.101, 2.709, -1.033]}}
+        - {type: primitive, primitive: {type: box, size: [5.66, 0.184, 3.403]}}
+        - {type: transform, input: 4, transform: {translation: [-5.085, 6.281, -1.83]}}
+        - {type: primitive, primitive: {type: box, size: [5.649, 0.163, 0.25]}}
+        - {type: transform, input: 6, transform: {translation: [-5.085, 2.709, -0.133]}}
+        - {type: primitive, primitive: {type: box, size: [5.235, 0.184, 3.403]}}
+        - {type: transform, input: 8, transform: {translation: [3.335, 6.677, -2.11]}}
+        - {type: primitive, primitive: {type: box, size: [5.224, 0.163, 0.25]}}
+        - {type: transform, input: 10, transform: {translation: [3.335, 2.709, -0.413]}}
+        - {type: primitive, primitive: {type: box, size: [4.756, 0.184, 3.403]}}
+        - {type: transform, input: 12, transform: {translation: [8.36, 5.657, -1.73]}}
+        - {type: primitive, primitive: {type: box, size: [4.745, 0.163, 0.25]}}
+        - {type: transform, input: 14, transform: {translation: [8.36, 2.709, -0.033]}}
+        - {type: primitive, primitive: {type: box, size: [4.091, 0.184, 3.403]}}
+        - {type: transform, input: 16, transform: {translation: [12.832, 7.023, -2.54]}}
+        - {type: primitive, primitive: {type: box, size: [4.08, 0.163, 0.25]}}
+        - {type: transform, input: 18, transform: {translation: [12.832, 2.709, -0.843]}}
+        - {type: primitive, primitive: {type: box, size: [4.686, 0.184, 3.403]}}
+        - {type: transform, input: 20, transform: {translation: [-14.75, 5.471, -1.975]}}
+        - {type: primitive, primitive: {type: box, size: [4.675, 0.163, 0.25]}}
+        - {type: transform, input: 22, transform: {translation: [-14.75, 2.709, -0.278]}}
+        - {type: join, inputs: [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23]}
+      output: 24
+  - op: geo_node_graph
+    id: cills
+    label: "Frosted sills"
+    transform: {translation: [0, 0, 0]}
+    material: {name: snow, base_color: [0.97, 0.98, 1, 1], roughness: 0.91, metallic: 0}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [4.475, 0.076, 0.266]}}
+        - {type: transform, input: 0, transform: {translation: [-10.101, 2.811, -1.01]}}
+        - {type: primitive, primitive: {type: box, size: [0.585, 0.165, 0.722]}}
+        - {type: transform, input: 2, transform: {translation: [-11.52018, 8.066, -3.086]}}
+        - {type: primitive, primitive: {type: box, size: [0.96129, 0.094, 0.3]}}
+        - {type: transform, input: 4, transform: {translation: [-11.5995, 3.1185, -1]}}
+        - {type: transform, input: 4, transform: {translation: [-11.5995, 5.4635, -1]}}
+        - {type: transform, input: 4, transform: {translation: [-10.6005, 3.1185, -1]}}
+        - {type: transform, input: 4, transform: {translation: [-10.6005, 5.4635, -1]}}
+        - {type: transform, input: 4, transform: {translation: [-9.6015, 3.1185, -1]}}
+        - {type: transform, input: 4, transform: {translation: [-9.6015, 5.4635, -1]}}
+        - {type: transform, input: 4, transform: {translation: [-8.6025, 3.1185, -1]}}
+        - {type: transform, input: 4, transform: {translation: [-8.6025, 5.4635, -1]}}
+        - {type: primitive, primitive: {type: box, size: [5.689, 0.076, 0.266]}}
+        - {type: transform, input: 13, transform: {translation: [-5.085, 2.811, -0.11]}}
+        - {type: transform, input: 2, transform: {translation: [-6.90116, 7.321, -2.186]}}
+        - {type: primitive, primitive: {type: box, size: [5.264, 0.076, 0.266]}}
+        - {type: transform, input: 16, transform: {translation: [3.335, 2.811, -0.39]}}
+        - {type: transform, input: 2, transform: {translation: [1.65782, 7.717, -2.466]}}
+        - {type: primitive, primitive: {type: box, size: [1.10094, 0.094, 0.3]}}
+        - {type: transform, input: 19, transform: {translation: [1.54063, 3.1185, -0.38]}}
+        - {type: transform, input: 19, transform: {translation: [1.54063, 5.1145, -0.38]}}
+        - {type: transform, input: 19, transform: {translation: [2.73688, 3.1185, -0.38]}}
+        - {type: transform, input: 19, transform: {translation: [2.73688, 5.1145, -0.38]}}
+        - {type: transform, input: 19, transform: {translation: [3.93313, 3.1185, -0.38]}}
+        - {type: transform, input: 19, transform: {translation: [3.93313, 5.1145, -0.38]}}
+        - {type: transform, input: 19, transform: {translation: [5.12937, 3.1185, -0.38]}}
+        - {type: transform, input: 19, transform: {translation: [5.12937, 5.1145, -0.38]}}
+        - {type: primitive, primitive: {type: box, size: [4.785, 0.076, 0.266]}}
+        - {type: transform, input: 28, transform: {translation: [8.36, 2.811, -0.01]}}
+        - {type: transform, input: 2, transform: {translation: [6.83945, 6.697, -2.086]}}
+        - {type: primitive, primitive: {type: box, size: [1.27022, 0.094, 0.3]}}
+        - {type: transform, input: 31, transform: {translation: [6.92467, 3.3205, 0]}}
+        - {type: transform, input: 31, transform: {translation: [8.36, 3.3205, 0]}}
+        - {type: transform, input: 31, transform: {translation: [9.79533, 3.3205, 0]}}
+        - {type: primitive, primitive: {type: box, size: [4.12, 0.076, 0.266]}}
+        - {type: transform, input: 35, transform: {translation: [12.832, 2.811, -0.82]}}
+        - {type: transform, input: 2, transform: {translation: [11.52891, 8.063, -2.896]}}
+        - {type: primitive, primitive: {type: box, size: [1.11328, 0.094, 0.3]}}
+        - {type: transform, input: 38, transform: {translation: [11.61833, 3.1185, -0.81]}}
+        - {type: transform, input: 38, transform: {translation: [11.61833, 5.4605, -0.81]}}
+        - {type: transform, input: 38, transform: {translation: [12.832, 3.1185, -0.81]}}
+        - {type: transform, input: 38, transform: {translation: [12.832, 5.4605, -0.81]}}
+        - {type: transform, input: 38, transform: {translation: [14.04567, 3.1185, -0.81]}}
+        - {type: transform, input: 38, transform: {translation: [14.04567, 5.4605, -0.81]}}
+        - {type: primitive, primitive: {type: box, size: [4.715, 0.076, 0.266]}}
+        - {type: transform, input: 45, transform: {translation: [-14.75, 2.811, -0.255]}}
+        - {type: transform, input: 2, transform: {translation: [-16.24766, 6.511, -2.331]}}
+        - {type: primitive, primitive: {type: box, size: [1.2537, 0.094, 0.3]}}
+        - {type: transform, input: 48, transform: {translation: [-16.162, 3.3205, -0.245]}}
+        - {type: transform, input: 48, transform: {translation: [-14.75, 3.3205, -0.245]}}
+        - {type: transform, input: 48, transform: {translation: [-13.338, 3.3205, -0.245]}}
+        - {type: join, inputs: [1, 3, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 17, 18, 20, 21, 22, 23, 24, 25, 26, 27, 29, 30, 32, 33, 34, 36, 37, 39, 40, 41, 42, 43, 44, 46, 47, 49, 50, 51]}
+      output: 52
+  - op: geo_node_graph
+    id: roofs
+    label: "Snow caps"
+    transform: {translation: [0, 0, 0]}
+    material: {name: snow, base_color: [0.97, 0.98, 1, 1], roughness: 0.91, metallic: 0}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [4.513, 0.155, 3.477]}}
+        - {type: transform, input: 0, transform: {translation: [-10.101, 7.178, -2.73]}}
+        - {type: primitive, primitive: {type: box, size: [5.727, 0.155, 3.477]}}
+        - {type: transform, input: 2, transform: {translation: [-5.085, 6.433, -1.83]}}
+        - {type: primitive, primitive: {type: box, size: [5.302, 0.155, 3.477]}}
+        - {type: transform, input: 4, transform: {translation: [3.335, 6.829, -2.11]}}
+        - {type: primitive, primitive: {type: box, size: [4.823, 0.155, 3.477]}}
+        - {type: transform, input: 6, transform: {translation: [8.36, 5.809, -1.73]}}
+        - {type: primitive, primitive: {type: box, size: [4.158, 0.155, 3.477]}}
+        - {type: transform, input: 8, transform: {translation: [12.832, 7.175, -2.54]}}
+        - {type: primitive, primitive: {type: box, size: [4.753, 0.155, 3.477]}}
+        - {type: transform, input: 10, transform: {translation: [-14.75, 5.623, -1.975]}}
+        - {type: join, inputs: [1, 3, 5, 7, 9, 11]}
+      output: 12
+  - op: geo_node_graph
+    id: piers
+    label: "Façade trim"
+    transform: {translation: [0, 0, 0]}
+    material: {name: sandstone, base_color: [0.706, 0.44, 0.245, 1], roughness: 0.79, metallic: 0}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.107, 6.875, 0.146]}}
+        - {type: transform, input: 0, transform: {translation: [-12.161, 3.6375, -1.06]}}
+        - {type: transform, input: 0, transform: {translation: [-8.041, 3.6375, -1.06]}}
+        - {type: primitive, primitive: {type: box, size: [0.107, 6.13, 0.146]}}
+        - {type: transform, input: 3, transform: {translation: [-7.752, 3.265, -0.16]}}
+        - {type: transform, input: 3, transform: {translation: [-2.418, 3.265, -0.16]}}
+        - {type: primitive, primitive: {type: box, size: [0.107, 6.526, 0.146]}}
+        - {type: transform, input: 6, transform: {translation: [0.8805, 3.463, -0.44]}}
+        - {type: transform, input: 6, transform: {translation: [5.7895, 3.463, -0.44]}}
+        - {type: primitive, primitive: {type: box, size: [0.107, 5.506, 0.146]}}
+        - {type: transform, input: 9, transform: {translation: [6.145, 2.953, -0.06]}}
+        - {type: transform, input: 9, transform: {translation: [10.575, 2.953, -0.06]}}
+        - {type: primitive, primitive: {type: box, size: [0.107, 6.872, 0.146]}}
+        - {type: transform, input: 12, transform: {translation: [10.9495, 3.636, -0.87]}}
+        - {type: transform, input: 12, transform: {translation: [14.7145, 3.636, -0.87]}}
+        - {type: primitive, primitive: {type: box, size: [0.107, 5.32, 0.146]}}
+        - {type: transform, input: 15, transform: {translation: [-16.93, 2.86, -0.305]}}
+        - {type: transform, input: 15, transform: {translation: [-12.57, 2.86, -0.305]}}
+        - {type: join, inputs: [1, 2, 4, 5, 7, 8, 10, 11, 13, 14, 16, 17]}
+      output: 18
+  - op: geo_node_graph
+    id: bases
+    label: "Stone plinths"
+    transform: {translation: [0, 0, 0]}
+    material: {name: granite, base_color: [0.113, 0.14, 0.195, 1], roughness: 0.62, metallic: 0}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [4.409, 0.21, 0.135]}}
+        - {type: transform, input: 0, transform: {translation: [-10.101, 0.126, -1.069]}}
+        - {type: primitive, primitive: {type: box, size: [5.623, 0.21, 0.135]}}
+        - {type: transform, input: 2, transform: {translation: [-5.085, 0.126, -0.169]}}
+        - {type: primitive, primitive: {type: box, size: [5.198, 0.21, 0.135]}}
+        - {type: transform, input: 4, transform: {translation: [3.335, 0.126, -0.449]}}
+        - {type: primitive, primitive: {type: box, size: [4.719, 0.21, 0.135]}}
+        - {type: transform, input: 6, transform: {translation: [8.36, 0.126, -0.069]}}
+        - {type: primitive, primitive: {type: box, size: [4.054, 0.21, 0.135]}}
+        - {type: transform, input: 8, transform: {translation: [12.832, 0.126, -0.879]}}
+        - {type: primitive, primitive: {type: box, size: [4.649, 0.21, 0.135]}}
+        - {type: transform, input: 10, transform: {translation: [-14.75, 0.126, -0.314]}}
+        - {type: join, inputs: [1, 3, 5, 7, 9, 11]}
+      output: 12
+  - op: geo_node_graph
+    id: frames
+    label: "Midnight frames"
+    transform: {translation: [0, 0, 0]}
+    material: {name: sapphire, base_color: [0.019, 0.04, 0.093, 1], roughness: 0.42, metallic: 0.23}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [4.018, 2.194, 0.119]}}
+        - {type: transform, input: 0, transform: {translation: [-10.101, 1.351, -1.03]}}
+        - {type: primitive, primitive: {type: box, size: [0.83029, 1.266, 0.125]}}
+        - {type: transform, input: 2, transform: {translation: [-11.5995, 3.769, -1.075]}}
+        - {type: transform, input: 2, transform: {translation: [-11.5995, 6.114, -1.075]}}
+        - {type: transform, input: 2, transform: {translation: [-10.6005, 3.769, -1.075]}}
+        - {type: transform, input: 2, transform: {translation: [-10.6005, 6.114, -1.075]}}
+        - {type: transform, input: 2, transform: {translation: [-9.6015, 3.769, -1.075]}}
+        - {type: transform, input: 2, transform: {translation: [-9.6015, 6.114, -1.075]}}
+        - {type: transform, input: 2, transform: {translation: [-8.6025, 3.769, -1.075]}}
+        - {type: transform, input: 2, transform: {translation: [-8.6025, 6.114, -1.075]}}
+        - {type: primitive, primitive: {type: box, size: [5.232, 2.194, 0.119]}}
+        - {type: transform, input: 11, transform: {translation: [-5.085, 1.351, -0.13]}}
+        - {type: primitive, primitive: {type: box, size: [4.807, 2.194, 0.119]}}
+        - {type: transform, input: 13, transform: {translation: [3.335, 1.351, -0.41]}}
+        - {type: primitive, primitive: {type: box, size: [0.96994, 1.266, 0.125]}}
+        - {type: transform, input: 15, transform: {translation: [1.54063, 3.769, -0.455]}}
+        - {type: transform, input: 15, transform: {translation: [1.54063, 5.765, -0.455]}}
+        - {type: transform, input: 15, transform: {translation: [2.73688, 3.769, -0.455]}}
+        - {type: transform, input: 15, transform: {translation: [2.73688, 5.765, -0.455]}}
+        - {type: transform, input: 15, transform: {translation: [3.93313, 3.769, -0.455]}}
+        - {type: transform, input: 15, transform: {translation: [3.93313, 5.765, -0.455]}}
+        - {type: transform, input: 15, transform: {translation: [5.12937, 3.769, -0.455]}}
+        - {type: transform, input: 15, transform: {translation: [5.12937, 5.765, -0.455]}}
+        - {type: primitive, primitive: {type: box, size: [4.328, 2.194, 0.119]}}
+        - {type: transform, input: 24, transform: {translation: [8.36, 1.351, -0.03]}}
+        - {type: primitive, primitive: {type: box, size: [1.13922, 1.482, 0.125]}}
+        - {type: transform, input: 26, transform: {translation: [6.92467, 4.079, -0.075]}}
+        - {type: transform, input: 26, transform: {translation: [8.36, 4.079, -0.075]}}
+        - {type: transform, input: 26, transform: {translation: [9.79533, 4.079, -0.075]}}
+        - {type: primitive, primitive: {type: box, size: [3.663, 2.194, 0.119]}}
+        - {type: transform, input: 30, transform: {translation: [12.832, 1.351, -0.84]}}
+        - {type: primitive, primitive: {type: box, size: [0.98228, 1.266, 0.125]}}
+        - {type: transform, input: 32, transform: {translation: [11.61833, 3.769, -0.885]}}
+        - {type: transform, input: 32, transform: {translation: [11.61833, 6.111, -0.885]}}
+        - {type: transform, input: 32, transform: {translation: [12.832, 3.769, -0.885]}}
+        - {type: transform, input: 32, transform: {translation: [12.832, 6.111, -0.885]}}
+        - {type: transform, input: 32, transform: {translation: [14.04567, 3.769, -0.885]}}
+        - {type: transform, input: 32, transform: {translation: [14.04567, 6.111, -0.885]}}
+        - {type: primitive, primitive: {type: box, size: [4.258, 2.194, 0.119]}}
+        - {type: transform, input: 39, transform: {translation: [-14.75, 1.351, -0.275]}}
+        - {type: primitive, primitive: {type: box, size: [1.1227, 1.482, 0.125]}}
+        - {type: transform, input: 41, transform: {translation: [-16.162, 4.079, -0.32]}}
+        - {type: transform, input: 41, transform: {translation: [-14.75, 4.079, -0.32]}}
+        - {type: transform, input: 41, transform: {translation: [-13.338, 4.079, -0.32]}}
+        - {type: join, inputs: [1, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 17, 18, 19, 20, 21, 22, 23, 25, 27, 28, 29, 31, 33, 34, 35, 36, 37, 38, 40, 42, 43, 44]}
+      output: 45
+  - op: geo_node_graph
+    id: crossbars
+    label: "Window bars"
+    transform: {translation: [0, 0, 0]}
+    material: {name: iron, base_color: [0.03, 0.044, 0.064, 1], roughness: 0.31, metallic: 0.72}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.698, 0.049, 0.043]}}
+        - {type: transform, input: 0, transform: {translation: [-11.613, 1.819, -0.93]}}
+        - {type: primitive, primitive: {type: box, size: [0.036, 1.787, 0.042]}}
+        - {type: transform, input: 2, transform: {translation: [-11.613, 1.325, -0.93]}}
+        - {type: transform, input: 0, transform: {translation: [-10.857, 1.819, -0.93]}}
+        - {type: transform, input: 2, transform: {translation: [-10.857, 1.325, -0.93]}}
+        - {type: transform, input: 0, transform: {translation: [-10.101, 1.819, -0.93]}}
+        - {type: transform, input: 0, transform: {translation: [-9.345, 1.819, -0.93]}}
+        - {type: transform, input: 0, transform: {translation: [-8.589, 1.819, -0.93]}}
+        - {type: primitive, primitive: {type: box, size: [0.046, 1.184, 0.04]}}
+        - {type: transform, input: 9, transform: {translation: [-11.5995, 3.769, -0.968]}}
+        - {type: primitive, primitive: {type: box, size: [0.70729, 0.048, 0.042]}}
+        - {type: transform, input: 11, transform: {translation: [-11.5995, 3.983, -0.969]}}
+        - {type: transform, input: 9, transform: {translation: [-11.5995, 6.114, -0.968]}}
+        - {type: transform, input: 11, transform: {translation: [-11.5995, 6.328, -0.969]}}
+        - {type: transform, input: 9, transform: {translation: [-10.6005, 3.769, -0.968]}}
+        - {type: transform, input: 11, transform: {translation: [-10.6005, 3.983, -0.969]}}
+        - {type: transform, input: 9, transform: {translation: [-10.6005, 6.114, -0.968]}}
+        - {type: transform, input: 11, transform: {translation: [-10.6005, 6.328, -0.969]}}
+        - {type: transform, input: 9, transform: {translation: [-9.6015, 3.769, -0.968]}}
+        - {type: transform, input: 11, transform: {translation: [-9.6015, 3.983, -0.969]}}
+        - {type: transform, input: 9, transform: {translation: [-9.6015, 6.114, -0.968]}}
+        - {type: transform, input: 11, transform: {translation: [-9.6015, 6.328, -0.969]}}
+        - {type: transform, input: 9, transform: {translation: [-8.6025, 3.769, -0.968]}}
+        - {type: transform, input: 11, transform: {translation: [-8.6025, 3.983, -0.969]}}
+        - {type: transform, input: 9, transform: {translation: [-8.6025, 6.114, -0.968]}}
+        - {type: transform, input: 11, transform: {translation: [-8.6025, 6.328, -0.969]}}
+        - {type: primitive, primitive: {type: box, size: [0.65543, 0.049, 0.043]}}
+        - {type: transform, input: 27, transform: {translation: [-7.22529, 1.819, -0.03]}}
+        - {type: transform, input: 2, transform: {translation: [-7.22529, 1.325, -0.03]}}
+        - {type: transform, input: 27, transform: {translation: [-6.51186, 1.819, -0.03]}}
+        - {type: transform, input: 2, transform: {translation: [-6.51186, 1.325, -0.03]}}
+        - {type: transform, input: 27, transform: {translation: [-5.79843, 1.819, -0.03]}}
+        - {type: transform, input: 27, transform: {translation: [-5.085, 1.819, -0.03]}}
+        - {type: transform, input: 27, transform: {translation: [-4.37157, 1.819, -0.03]}}
+        - {type: transform, input: 27, transform: {translation: [-3.65814, 1.819, -0.03]}}
+        - {type: transform, input: 27, transform: {translation: [-2.94471, 1.819, -0.03]}}
+        - {type: primitive, primitive: {type: box, size: [0.7035, 0.049, 0.043]}}
+        - {type: transform, input: 37, transform: {translation: [1.43125, 1.819, -0.31]}}
+        - {type: transform, input: 2, transform: {translation: [1.43125, 1.325, -0.31]}}
+        - {type: transform, input: 37, transform: {translation: [2.19275, 1.819, -0.31]}}
+        - {type: transform, input: 2, transform: {translation: [2.19275, 1.325, -0.31]}}
+        - {type: transform, input: 37, transform: {translation: [2.95425, 1.819, -0.31]}}
+        - {type: transform, input: 37, transform: {translation: [3.71575, 1.819, -0.31]}}
+        - {type: transform, input: 37, transform: {translation: [4.47725, 1.819, -0.31]}}
+        - {type: transform, input: 37, transform: {translation: [5.23875, 1.819, -0.31]}}
+        - {type: transform, input: 9, transform: {translation: [1.54063, 3.769, -0.348]}}
+        - {type: primitive, primitive: {type: box, size: [0.84694, 0.048, 0.042]}}
+        - {type: transform, input: 47, transform: {translation: [1.54063, 3.983, -0.349]}}
+        - {type: transform, input: 9, transform: {translation: [1.54063, 5.765, -0.348]}}
+        - {type: transform, input: 47, transform: {translation: [1.54063, 5.979, -0.349]}}
+        - {type: transform, input: 9, transform: {translation: [2.73688, 3.769, -0.348]}}
+        - {type: transform, input: 47, transform: {translation: [2.73688, 3.983, -0.349]}}
+        - {type: transform, input: 9, transform: {translation: [2.73688, 5.765, -0.348]}}
+        - {type: transform, input: 47, transform: {translation: [2.73688, 5.979, -0.349]}}
+        - {type: transform, input: 9, transform: {translation: [3.93313, 3.769, -0.348]}}
+        - {type: transform, input: 47, transform: {translation: [3.93313, 3.983, -0.349]}}
+        - {type: transform, input: 9, transform: {translation: [3.93313, 5.765, -0.348]}}
+        - {type: transform, input: 47, transform: {translation: [3.93313, 5.979, -0.349]}}
+        - {type: transform, input: 9, transform: {translation: [5.12937, 3.769, -0.348]}}
+        - {type: transform, input: 47, transform: {translation: [5.12937, 3.983, -0.349]}}
+        - {type: transform, input: 9, transform: {translation: [5.12937, 5.765, -0.348]}}
+        - {type: transform, input: 47, transform: {translation: [5.12937, 5.979, -0.349]}}
+        - {type: primitive, primitive: {type: box, size: [0.62367, 0.049, 0.043]}}
+        - {type: transform, input: 63, transform: {translation: [6.65583, 1.819, 0.07]}}
+        - {type: transform, input: 2, transform: {translation: [6.65583, 1.325, 0.07]}}
+        - {type: transform, input: 63, transform: {translation: [7.3375, 1.819, 0.07]}}
+        - {type: transform, input: 2, transform: {translation: [7.3375, 1.325, 0.07]}}
+        - {type: transform, input: 63, transform: {translation: [8.01917, 1.819, 0.07]}}
+        - {type: transform, input: 63, transform: {translation: [8.70083, 1.819, 0.07]}}
+        - {type: transform, input: 63, transform: {translation: [9.3825, 1.819, 0.07]}}
+        - {type: transform, input: 63, transform: {translation: [10.06417, 1.819, 0.07]}}
+        - {type: primitive, primitive: {type: box, size: [0.046, 1.4, 0.04]}}
+        - {type: transform, input: 72, transform: {translation: [6.92467, 4.079, 0.032]}}
+        - {type: primitive, primitive: {type: box, size: [1.01622, 0.048, 0.042]}}
+        - {type: transform, input: 74, transform: {translation: [6.92467, 4.293, 0.031]}}
+        - {type: transform, input: 72, transform: {translation: [8.36, 4.079, 0.032]}}
+        - {type: transform, input: 74, transform: {translation: [8.36, 4.293, 0.031]}}
+        - {type: join, inputs: [1, 3, 4, 5, 6, 7, 8, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 29, 30, 31, 32, 33, 34, 35, 36, 38, 39, 40, 41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 64, 65, 66, 67, 68, 69, 70, 71, 73, 75, 76, 77]}
+      output: 78
+  - op: geo_node_graph
+    id: crossbars2
+    label: "Window bars"
+    transform: {translation: [0, 0, 0]}
+    material: {name: iron, base_color: [0.03, 0.044, 0.064, 1], roughness: 0.31, metallic: 0.72}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.046, 1.4, 0.04]}}
+        - {type: transform, input: 0, transform: {translation: [9.79533, 4.079, 0.032]}}
+        - {type: primitive, primitive: {type: box, size: [1.01622, 0.048, 0.042]}}
+        - {type: transform, input: 2, transform: {translation: [9.79533, 4.293, 0.031]}}
+        - {type: primitive, primitive: {type: box, size: [0.627, 0.049, 0.043]}}
+        - {type: transform, input: 4, transform: {translation: [11.462, 1.819, -0.74]}}
+        - {type: primitive, primitive: {type: box, size: [0.036, 1.787, 0.042]}}
+        - {type: transform, input: 6, transform: {translation: [11.462, 1.325, -0.74]}}
+        - {type: transform, input: 4, transform: {translation: [12.147, 1.819, -0.74]}}
+        - {type: transform, input: 6, transform: {translation: [12.147, 1.325, -0.74]}}
+        - {type: transform, input: 4, transform: {translation: [12.832, 1.819, -0.74]}}
+        - {type: transform, input: 4, transform: {translation: [13.517, 1.819, -0.74]}}
+        - {type: transform, input: 4, transform: {translation: [14.202, 1.819, -0.74]}}
+        - {type: primitive, primitive: {type: box, size: [0.046, 1.184, 0.04]}}
+        - {type: transform, input: 13, transform: {translation: [11.61833, 3.769, -0.778]}}
+        - {type: primitive, primitive: {type: box, size: [0.85928, 0.048, 0.042]}}
+        - {type: transform, input: 15, transform: {translation: [11.61833, 3.983, -0.779]}}
+        - {type: transform, input: 13, transform: {translation: [11.61833, 6.111, -0.778]}}
+        - {type: transform, input: 15, transform: {translation: [11.61833, 6.325, -0.779]}}
+        - {type: transform, input: 13, transform: {translation: [12.832, 3.769, -0.778]}}
+        - {type: transform, input: 15, transform: {translation: [12.832, 3.983, -0.779]}}
+        - {type: transform, input: 13, transform: {translation: [12.832, 6.111, -0.778]}}
+        - {type: transform, input: 15, transform: {translation: [12.832, 6.325, -0.779]}}
+        - {type: transform, input: 13, transform: {translation: [14.04567, 3.769, -0.778]}}
+        - {type: transform, input: 15, transform: {translation: [14.04567, 3.983, -0.779]}}
+        - {type: transform, input: 13, transform: {translation: [14.04567, 6.111, -0.778]}}
+        - {type: transform, input: 15, transform: {translation: [14.04567, 6.325, -0.779]}}
+        - {type: primitive, primitive: {type: box, size: [0.612, 0.049, 0.043]}}
+        - {type: transform, input: 27, transform: {translation: [-16.425, 1.819, -0.175]}}
+        - {type: transform, input: 6, transform: {translation: [-16.425, 1.325, -0.175]}}
+        - {type: transform, input: 27, transform: {translation: [-15.755, 1.819, -0.175]}}
+        - {type: transform, input: 6, transform: {translation: [-15.755, 1.325, -0.175]}}
+        - {type: transform, input: 27, transform: {translation: [-15.085, 1.819, -0.175]}}
+        - {type: transform, input: 27, transform: {translation: [-14.415, 1.819, -0.175]}}
+        - {type: transform, input: 27, transform: {translation: [-13.745, 1.819, -0.175]}}
+        - {type: transform, input: 27, transform: {translation: [-13.075, 1.819, -0.175]}}
+        - {type: transform, input: 0, transform: {translation: [-16.162, 4.079, -0.213]}}
+        - {type: primitive, primitive: {type: box, size: [0.9997, 0.048, 0.042]}}
+        - {type: transform, input: 37, transform: {translation: [-16.162, 4.293, -0.214]}}
+        - {type: transform, input: 0, transform: {translation: [-14.75, 4.079, -0.213]}}
+        - {type: transform, input: 37, transform: {translation: [-14.75, 4.293, -0.214]}}
+        - {type: transform, input: 0, transform: {translation: [-13.338, 4.079, -0.213]}}
+        - {type: transform, input: 37, transform: {translation: [-13.338, 4.293, -0.214]}}
+        - {type: join, inputs: [1, 3, 5, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 29, 30, 31, 32, 33, 34, 35, 36, 38, 39, 40, 41, 42]}
+      output: 43
+  - op: geo_node_graph
+    id: gold
+    label: "Candlelit panes"
+    transform: {translation: [0, 0, 0]}
+    material: {name: warm, base_color: [1, 0.63, 0.191, 1], roughness: 0.31, metallic: 0.05, emissive: [4.6, 1.86, 0.36]}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.679, 1.763, 0.047]}}
+        - {type: transform, input: 0, transform: {translation: [-10.101, 1.325, -0.957]}}
+        - {type: primitive, primitive: {type: box, size: [0.70729, 1.151, 0.046]}}
+        - {type: transform, input: 2, transform: {translation: [-10.6005, 6.114, -0.999]}}
+        - {type: primitive, primitive: {type: box, size: [0.63643, 1.763, 0.047]}}
+        - {type: transform, input: 4, transform: {translation: [-5.085, 1.325, -0.057]}}
+        - {type: primitive, primitive: {type: box, size: [0.6845, 1.763, 0.047]}}
+        - {type: transform, input: 6, transform: {translation: [3.71575, 1.325, -0.337]}}
+        - {type: primitive, primitive: {type: box, size: [0.84694, 1.151, 0.046]}}
+        - {type: transform, input: 8, transform: {translation: [2.73688, 5.765, -0.379]}}
+        - {type: primitive, primitive: {type: box, size: [0.60467, 1.763, 0.047]}}
+        - {type: transform, input: 10, transform: {translation: [8.70083, 1.325, 0.043]}}
+        - {type: primitive, primitive: {type: box, size: [0.608, 1.763, 0.047]}}
+        - {type: transform, input: 12, transform: {translation: [12.832, 1.325, -0.767]}}
+        - {type: primitive, primitive: {type: box, size: [0.593, 1.763, 0.047]}}
+        - {type: transform, input: 14, transform: {translation: [-14.415, 1.325, -0.202]}}
+        - {type: join, inputs: [1, 3, 5, 7, 9, 11, 13, 15]}
+      output: 16
+  - op: geo_node_graph
+    id: shops
+    label: "Storefronts"
+    transform: {translation: [0, 0, 0]}
+    material: {name: window, base_color: [0.82, 0.39, 0.08, 1], roughness: 0.23, metallic: 0.08, emissive: [2.21, 0.544, 0.07]}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.679, 1.763, 0.047]}}
+        - {type: transform, input: 0, transform: {translation: [-10.857, 1.325, -0.957]}}
+        - {type: transform, input: 0, transform: {translation: [-9.345, 1.325, -0.957]}}
+        - {type: primitive, primitive: {type: box, size: [0.70729, 1.151, 0.046]}}
+        - {type: transform, input: 3, transform: {translation: [-11.5995, 3.769, -0.999]}}
+        - {type: transform, input: 3, transform: {translation: [-9.6015, 3.769, -0.999]}}
+        - {type: transform, input: 3, transform: {translation: [-8.6025, 3.769, -0.999]}}
+        - {type: transform, input: 3, transform: {translation: [-8.6025, 6.114, -0.999]}}
+        - {type: primitive, primitive: {type: box, size: [0.63643, 1.763, 0.047]}}
+        - {type: transform, input: 8, transform: {translation: [-6.51186, 1.325, -0.057]}}
+        - {type: transform, input: 8, transform: {translation: [-5.79843, 1.325, -0.057]}}
+        - {type: transform, input: 8, transform: {translation: [-4.37157, 1.325, -0.057]}}
+        - {type: transform, input: 8, transform: {translation: [-3.65814, 1.325, -0.057]}}
+        - {type: primitive, primitive: {type: box, size: [0.6845, 1.763, 0.047]}}
+        - {type: transform, input: 13, transform: {translation: [2.19275, 1.325, -0.337]}}
+        - {type: transform, input: 13, transform: {translation: [2.95425, 1.325, -0.337]}}
+        - {type: transform, input: 13, transform: {translation: [4.47725, 1.325, -0.337]}}
+        - {type: primitive, primitive: {type: box, size: [0.84694, 1.151, 0.046]}}
+        - {type: transform, input: 17, transform: {translation: [1.54063, 3.769, -0.379]}}
+        - {type: transform, input: 17, transform: {translation: [3.93313, 3.769, -0.379]}}
+        - {type: transform, input: 17, transform: {translation: [5.12937, 3.769, -0.379]}}
+        - {type: transform, input: 17, transform: {translation: [5.12937, 5.765, -0.379]}}
+        - {type: primitive, primitive: {type: box, size: [0.60467, 1.763, 0.047]}}
+        - {type: transform, input: 22, transform: {translation: [7.3375, 1.325, 0.043]}}
+        - {type: transform, input: 22, transform: {translation: [8.01917, 1.325, 0.043]}}
+        - {type: transform, input: 22, transform: {translation: [9.3825, 1.325, 0.043]}}
+        - {type: primitive, primitive: {type: box, size: [1.01622, 1.367, 0.046]}}
+        - {type: transform, input: 26, transform: {translation: [6.92467, 4.079, 0.001]}}
+        - {type: transform, input: 26, transform: {translation: [8.36, 4.079, 0.001]}}
+        - {type: primitive, primitive: {type: box, size: [0.608, 1.763, 0.047]}}
+        - {type: transform, input: 29, transform: {translation: [12.147, 1.325, -0.767]}}
+        - {type: transform, input: 29, transform: {translation: [13.517, 1.325, -0.767]}}
+        - {type: primitive, primitive: {type: box, size: [0.85928, 1.151, 0.046]}}
+        - {type: transform, input: 32, transform: {translation: [11.61833, 3.769, -0.809]}}
+        - {type: transform, input: 32, transform: {translation: [12.832, 3.769, -0.809]}}
+        - {type: transform, input: 32, transform: {translation: [12.832, 6.111, -0.809]}}
+        - {type: primitive, primitive: {type: box, size: [0.593, 1.763, 0.047]}}
+        - {type: transform, input: 36, transform: {translation: [-15.755, 1.325, -0.202]}}
+        - {type: transform, input: 36, transform: {translation: [-15.085, 1.325, -0.202]}}
+        - {type: transform, input: 36, transform: {translation: [-13.745, 1.325, -0.202]}}
+        - {type: primitive, primitive: {type: box, size: [0.9997, 1.367, 0.046]}}
+        - {type: transform, input: 40, transform: {translation: [-16.162, 4.079, -0.244]}}
+        - {type: transform, input: 40, transform: {translation: [-14.75, 4.079, -0.244]}}
+        - {type: join, inputs: [1, 2, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16, 18, 19, 20, 21, 23, 24, 25, 27, 28, 30, 31, 33, 34, 35, 37, 38, 39, 41, 42]}
+      output: 43
+  - op: geo_node_graph
+    id: amber
+    label: "Ember windows"
+    transform: {translation: [0, 0, 0]}
+    material: {name: amber, base_color: [0.82, 0.32, 0.04, 1], roughness: 0.26, metallic: 0.2, emissive: [1.58, 0.36, 0.044]}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.679, 1.763, 0.047]}}
+        - {type: transform, input: 0, transform: {translation: [-11.613, 1.325, -0.957]}}
+        - {type: transform, input: 0, transform: {translation: [-8.589, 1.325, -0.957]}}
+        - {type: primitive, primitive: {type: box, size: [0.70729, 1.151, 0.046]}}
+        - {type: transform, input: 3, transform: {translation: [-11.5995, 6.114, -0.999]}}
+        - {type: primitive, primitive: {type: box, size: [0.63643, 1.763, 0.047]}}
+        - {type: transform, input: 5, transform: {translation: [-7.22529, 1.325, -0.057]}}
+        - {type: transform, input: 5, transform: {translation: [-2.94471, 1.325, -0.057]}}
+        - {type: primitive, primitive: {type: box, size: [0.6845, 1.763, 0.047]}}
+        - {type: transform, input: 8, transform: {translation: [1.43125, 1.325, -0.337]}}
+        - {type: transform, input: 8, transform: {translation: [5.23875, 1.325, -0.337]}}
+        - {type: primitive, primitive: {type: box, size: [0.84694, 1.151, 0.046]}}
+        - {type: transform, input: 11, transform: {translation: [1.54063, 5.765, -0.379]}}
+        - {type: primitive, primitive: {type: box, size: [0.60467, 1.763, 0.047]}}
+        - {type: transform, input: 13, transform: {translation: [6.65583, 1.325, 0.043]}}
+        - {type: transform, input: 13, transform: {translation: [10.06417, 1.325, 0.043]}}
+        - {type: primitive, primitive: {type: box, size: [1.01622, 1.367, 0.046]}}
+        - {type: transform, input: 16, transform: {translation: [9.79533, 4.079, 0.001]}}
+        - {type: primitive, primitive: {type: box, size: [0.608, 1.763, 0.047]}}
+        - {type: transform, input: 18, transform: {translation: [11.462, 1.325, -0.767]}}
+        - {type: transform, input: 18, transform: {translation: [14.202, 1.325, -0.767]}}
+        - {type: primitive, primitive: {type: box, size: [0.85928, 1.151, 0.046]}}
+        - {type: transform, input: 21, transform: {translation: [14.04567, 3.769, -0.809]}}
+        - {type: primitive, primitive: {type: box, size: [0.593, 1.763, 0.047]}}
+        - {type: transform, input: 23, transform: {translation: [-16.425, 1.325, -0.202]}}
+        - {type: transform, input: 23, transform: {translation: [-13.075, 1.325, -0.202]}}
+        - {type: primitive, primitive: {type: box, size: [0.9997, 1.367, 0.046]}}
+        - {type: transform, input: 26, transform: {translation: [-13.338, 4.079, -0.244]}}
+        - {type: join, inputs: [1, 2, 4, 6, 7, 9, 10, 12, 14, 15, 17, 19, 20, 22, 24, 25, 27]}
+      output: 28
+  - op: geo_node_graph
+    id: dark
+    label: "Blue glazing"
+    transform: {translation: [0, 0, 0]}
+    material: {name: glass, base_color: [0.017, 0.062, 0.113, 1], roughness: 0.13, metallic: 0.33, emissive: [0.023, 0.085, 0.19]}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.70729, 1.151, 0.046]}}
+        - {type: transform, input: 0, transform: {translation: [-10.6005, 3.769, -0.999]}}
+        - {type: transform, input: 0, transform: {translation: [-9.6015, 6.114, -0.999]}}
+        - {type: primitive, primitive: {type: box, size: [0.84694, 1.151, 0.046]}}
+        - {type: transform, input: 3, transform: {translation: [2.73688, 3.769, -0.379]}}
+        - {type: transform, input: 3, transform: {translation: [3.93313, 5.765, -0.379]}}
+        - {type: primitive, primitive: {type: box, size: [0.85928, 1.151, 0.046]}}
+        - {type: transform, input: 6, transform: {translation: [11.61833, 6.111, -0.809]}}
+        - {type: transform, input: 6, transform: {translation: [14.04567, 6.111, -0.809]}}
+        - {type: join, inputs: [1, 2, 4, 5, 7, 8]}
+      output: 9
+  - op: geo_node_graph
+    id: stripes
+    label: "Striped awnings"
+    transform: {translation: [0, 0, 0]}
+    material: {name: lacquer, base_color: [0.965, 0.017, 0.005, 1], roughness: 0.31, metallic: 0.105}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.3982, 0.092, 0.735]}}
+        - {type: transform, input: 0, transform: {translation: [-11.5122, 2.4, -0.687], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-10.7058, 2.4, -0.687], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-9.8994, 2.4, -0.687], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-9.093, 2.4, -0.687], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-8.2866, 2.4, -0.687], rotation_deg: [18, 0, 0]}}
+        - {type: primitive, primitive: {type: box, size: [0.36971, 0.092, 0.735]}}
+        - {type: transform, input: 6, transform: {translation: [-7.14593, 2.4, 0.213], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 6, transform: {translation: [-6.3965, 2.4, 0.213], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 6, transform: {translation: [-5.64707, 2.4, 0.213], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 6, transform: {translation: [-4.89764, 2.4, 0.213], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 6, transform: {translation: [-4.14821, 2.4, 0.213], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 6, transform: {translation: [-3.39879, 2.4, 0.213], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 6, transform: {translation: [-2.64936, 2.4, 0.213], rotation_deg: [18, 0, 0]}}
+        - {type: primitive, primitive: {type: box, size: [0.39675, 0.092, 0.735]}}
+        - {type: transform, input: 14, transform: {translation: [1.52713, 2.4, -0.067], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 14, transform: {translation: [2.33063, 2.4, -0.067], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 14, transform: {translation: [3.13413, 2.4, -0.067], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 14, transform: {translation: [3.93762, 2.4, -0.067], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 14, transform: {translation: [4.74113, 2.4, -0.067], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 14, transform: {translation: [5.54463, 2.4, -0.067], rotation_deg: [18, 0, 0]}}
+        - {type: primitive, primitive: {type: box, size: [0.35683, 0.092, 0.735]}}
+        - {type: transform, input: 21, transform: {translation: [6.73175, 2.4, 0.313], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 21, transform: {translation: [7.45542, 2.4, 0.313], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 21, transform: {translation: [8.17908, 2.4, 0.313], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 21, transform: {translation: [8.90275, 2.4, 0.313], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 21, transform: {translation: [9.62642, 2.4, 0.313], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 21, transform: {translation: [10.35008, 2.4, 0.313], rotation_deg: [18, 0, 0]}}
+        - {type: primitive, primitive: {type: box, size: [0.3627, 0.092, 0.735]}}
+        - {type: transform, input: 28, transform: {translation: [11.54505, 2.4, -0.497], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 28, transform: {translation: [12.28045, 2.4, -0.497], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 28, transform: {translation: [13.01585, 2.4, -0.497], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 28, transform: {translation: [13.75125, 2.4, -0.497], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 28, transform: {translation: [14.48665, 2.4, -0.497], rotation_deg: [18, 0, 0]}}
+        - {type: primitive, primitive: {type: box, size: [0.351, 0.092, 0.735]}}
+        - {type: transform, input: 34, transform: {translation: [-16.352, 2.4, 0.068], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 34, transform: {translation: [-15.64, 2.4, 0.068], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 34, transform: {translation: [-14.928, 2.4, 0.068], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 34, transform: {translation: [-14.216, 2.4, 0.068], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 34, transform: {translation: [-13.504, 2.4, 0.068], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 34, transform: {translation: [-12.792, 2.4, 0.068], rotation_deg: [18, 0, 0]}}
+        - {type: join, inputs: [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 29, 30, 31, 32, 33, 35, 36, 37, 38, 39, 40]}
+      output: 41
+  - op: geo_node_graph
+    id: scallops
+    label: "Cream canvas"
+    transform: {translation: [0, 0, 0]}
+    material: {name: cream, base_color: [0.985, 0.738, 0.396, 1], roughness: 0.35, metallic: 0.11}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.3982, 0.092, 0.735]}}
+        - {type: transform, input: 0, transform: {translation: [-11.9154, 2.4, -0.687], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-11.109, 2.4, -0.687], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-10.3026, 2.4, -0.687], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-9.4962, 2.4, -0.687], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-8.6898, 2.4, -0.687], rotation_deg: [18, 0, 0]}}
+        - {type: primitive, primitive: {type: box, size: [0.36971, 0.092, 0.735]}}
+        - {type: transform, input: 6, transform: {translation: [-7.52064, 2.4, 0.213], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 6, transform: {translation: [-6.77121, 2.4, 0.213], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 6, transform: {translation: [-6.02179, 2.4, 0.213], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 6, transform: {translation: [-5.27236, 2.4, 0.213], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 6, transform: {translation: [-4.52293, 2.4, 0.213], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 6, transform: {translation: [-3.7735, 2.4, 0.213], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 6, transform: {translation: [-3.02407, 2.4, 0.213], rotation_deg: [18, 0, 0]}}
+        - {type: primitive, primitive: {type: box, size: [0.39675, 0.092, 0.735]}}
+        - {type: transform, input: 14, transform: {translation: [1.12538, 2.4, -0.067], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 14, transform: {translation: [1.92888, 2.4, -0.067], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 14, transform: {translation: [2.73238, 2.4, -0.067], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 14, transform: {translation: [3.53588, 2.4, -0.067], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 14, transform: {translation: [4.33937, 2.4, -0.067], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 14, transform: {translation: [5.14288, 2.4, -0.067], rotation_deg: [18, 0, 0]}}
+        - {type: primitive, primitive: {type: box, size: [0.35683, 0.092, 0.735]}}
+        - {type: transform, input: 21, transform: {translation: [6.36992, 2.4, 0.313], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 21, transform: {translation: [7.09358, 2.4, 0.313], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 21, transform: {translation: [7.81725, 2.4, 0.313], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 21, transform: {translation: [8.54092, 2.4, 0.313], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 21, transform: {translation: [9.26458, 2.4, 0.313], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 21, transform: {translation: [9.98825, 2.4, 0.313], rotation_deg: [18, 0, 0]}}
+        - {type: primitive, primitive: {type: box, size: [0.3627, 0.092, 0.735]}}
+        - {type: transform, input: 28, transform: {translation: [11.17735, 2.4, -0.497], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 28, transform: {translation: [11.91275, 2.4, -0.497], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 28, transform: {translation: [12.64815, 2.4, -0.497], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 28, transform: {translation: [13.38355, 2.4, -0.497], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 28, transform: {translation: [14.11895, 2.4, -0.497], rotation_deg: [18, 0, 0]}}
+        - {type: primitive, primitive: {type: box, size: [0.351, 0.092, 0.735]}}
+        - {type: transform, input: 34, transform: {translation: [-16.708, 2.4, 0.068], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 34, transform: {translation: [-15.996, 2.4, 0.068], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 34, transform: {translation: [-15.284, 2.4, 0.068], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 34, transform: {translation: [-14.572, 2.4, 0.068], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 34, transform: {translation: [-13.86, 2.4, 0.068], rotation_deg: [18, 0, 0]}}
+        - {type: transform, input: 34, transform: {translation: [-13.148, 2.4, 0.068], rotation_deg: [18, 0, 0]}}
+        - {type: join, inputs: [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 29, 30, 31, 32, 33, 35, 36, 37, 38, 39, 40]}
+      output: 41
+  - op: geo_node_graph
+    id: stacks
+    label: "Chimneys"
+    transform: {translation: [0, 0, 0]}
+    material: {name: chestnut, base_color: [0.383, 0.032, 0.009, 1], roughness: 0.4, metallic: 0}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.494, 0.866, 0.607]}}
+        - {type: transform, input: 0, transform: {translation: [-11.52018, 7.586, -3.086]}}
+        - {type: transform, input: 0, transform: {translation: [-6.90116, 6.841, -2.186]}}
+        - {type: transform, input: 0, transform: {translation: [1.65782, 7.237, -2.466]}}
+        - {type: transform, input: 0, transform: {translation: [6.83945, 6.217, -2.086]}}
+        - {type: transform, input: 0, transform: {translation: [11.52891, 7.583, -2.896]}}
+        - {type: transform, input: 0, transform: {translation: [-16.24766, 6.031, -2.331]}}
+        - {type: join, inputs: [1, 2, 3, 4, 5, 6]}
+      output: 7
+  - op: create_part
+    id: cafe_sign
+    label: "Café sign"
+    primitive: {type: box, size: [2.096, 0.474, 0.146]}
+    transform: {translation: [3.335, 2.91, -0.255]}
+    material: {name: lacquer, base_color: [0.965, 0.017, 0.005, 1], roughness: 0.31, metallic: 0.105}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: cafe_sign, modifier: {type: bevel, width: 0.033}}
+  - op: apply_decal
+    decal:
+      target: cafe_sign
+      face: pos_z
+      center: [0.5, 0.5]
+      size: [0.802, 0.692]
+      color: [1, 0.93, 0.58, 1]
+      pattern: stencil
+      stencil:
+        - '.####...###...#####..#####'
+        - '#......#...#..#......#....'
+        - '#......#...#..#......#....'
+        - '#......#####..####...####.'
+        - '#......#...#..#......#....'
+        - '#......#...#..#......#....'
+        - '.####..#...#..#......#####'
+  - op: create_part
+    id: book_sign
+    label: "Northlight library"
+    primitive: {type: box, size: [2.93, 0.446, 0.146]}
+    transform: {translation: [8.25, 2.945, 0.116]}
+    material: {name: sapphire, base_color: [0.019, 0.04, 0.093, 1], roughness: 0.42, metallic: 0.23}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: book_sign, modifier: {type: bevel, width: 0.027}}
+  - op: apply_decal
+    decal:
+      target: book_sign
+      face: pos_z
+      center: [0.5, 0.5]
+      size: [0.856, 0.68]
+      color: [0.548, 0.945, 0.98, 1]
+      pattern: stencil
+      stencil:
+        - '####....###...#.......###...####...#####...####'
+        - '#...#..#...#..#......#...#..#...#....#....#....'
+        - '#...#..#...#..#......#...#..#...#....#....#....'
+        - '####...#...#..#......#####..####.....#.....###.'
+        - '#......#...#..#......#...#..#.#......#........#'
+        - '#......#...#..#......#...#..#..#.....#........#'
+        - '#.......###...#####..#...#..#...#..#####..####.'
+
+  # 05 / The moon fox. Five colour separations painted directly on the gallery
+  - op: apply_decal
+    decal:
+      target: gallery
+      face: pos_z
+      center: [0.5, 0.696]
+      size: [0.892, 0.455]
+      color: [1, 0.514, 0.06, 1]
+      pattern: stencil
+      stencil:
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '........................................................##########..............................................'
+        - '........................................................##############..........................................'
+        - '..................................................###..#################........................................'
+        - '................................................##########################......................................'
+        - '..............................................##############################....................................'
+        - '.............................................############.###################...................................'
+        - '............................................############..####################..................................'
+        - '...........................................############...#####################.................................'
+        - '..........................................############....######################................................'
+        - '.........................................############....########################...............................'
+        - '........................................############.....#########################..............................'
+        - '.......................................############......##########################.............................'
+        - '.......................................##########........##########################.............................'
+        - '......................................##########.........###########################............................'
+        - '......................................#########..........###########..##############............................'
+        - '......................................########...........##########....##############...........................'
+        - '.......................................######............##########....##############...........................'
+        - '........................................####.............###########..################..........................'
+        - '.........................................##.............##############################..........................'
+        - '........................................................##############################..........................'
+        - '........................................................##############################..........................'
+        - '........................................................###############################.........................'
+        - '........................................................###############################.........................'
+        - '........................................................###############################.........................'
+        - '........................................................############################.##.........................'
+        - '................................................................###################..##.........................'
+        - '.....................................................................##############..##.........................'
+        - '........................................................................##########...##.........................'
+        - '..........................................................................#######....##.........................'
+        - '............................................................................#####....##.........................'
+        - '..............................................................................##.....##.........................'
+        - '...............................................................................#....##..........................'
+        - '....................................................................................##..........................'
+        - '....................................................................................#...........................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+  - op: apply_decal
+    decal:
+      target: gallery
+      face: pos_z
+      center: [0.5, 0.696]
+      size: [0.892, 0.455]
+      color: [0.008, 0.021, 0.067, 1]
+      pattern: stencil
+      stencil:
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '.....................................................#..........................................................'
+        - '....................................................#...........................................................'
+        - '...................................#...............##...........................................................'
+        - '.............##...................###.............###.............................................##............'
+        - '..............#...................####...........###...............................................#............'
+        - '..............#....................####.........####...............................................#............'
+        - '..............#.......................##.......#####...............................................#............'
+        - '.............##...............................#####...............................................##............'
+        - '............####..............................#####..............................................####...........'
+        - '......##....####...............................####..............................................####...........'
+        - '.......#....####.................................#...............................................####...##......'
+        - '.......#......##...................................................................................##....#......'
+        - '.......#......##..............#....................................................................##....#......'
+        - '......##.......................#####...............................................................##....#......'
+        - '.....####..#....................#####...........................................................#..###..##......'
+        - '.....####..#......................#.............................................................#..###.####.....'
+        - '.....####..#....#...............................................................................#..###.####.....'
+        - '.......##..#..###.....##........................................................................#..###.####.....'
+        - '.......##..######....####.......................................................................######...##.....'
+        - '.......##.########.#######.....................................................................########..##.....'
+        - '....#..###########..#####......................................................................########..##.....'
+        - '....#..###########..#.....................................................................##...########..###....'
+        - '....#..####...####..#......................................................................#...#...####..###....'
+        - '....#..####...####.##......................................................................#...#...####..###....'
+        - '....#######...########.....................................................................#...#...####..###....'
+        - '...#######....########....................................................................##..#....#########....'
+        - '...#######....########...................................................................####.#....##########...'
+        - '...#######....####..##...................................................................####.#....##########...'
+        - '...#...###....####..##.....#.............................................................####.#....##########...'
+        - '...#...###########..##.....##.........................................................###..##.########...####...'
+        - '...#...###########..###.................................................................#..##.########...####...'
+        - '..#....###########..###..##..#..........................................................#..###########...####...'
+        - '#.#....###########..#######..#..........................................................#..##########....#####..'
+        - '###....##.....####..#######..##.........................................................#..###.....##....#####..'
+        - '###....##.....##################........................................................#..###.....##....#####..'
+        - '#########.....##################........................................................######.....##....#####.#'
+        - '#################################.......................................................########################'
+        - '##################################......................................................########################'
+        - '..###############...###############........................................................#####################'
+        - '......###########...################..........................................................##################'
+        - '..........#######...##################............................................................##############'
+        - '..............##....###################...............................................................##########'
+        - '...................##############...........................................................................####'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+  - op: apply_decal
+    decal:
+      target: gallery
+      face: pos_z
+      center: [0.5, 0.696]
+      size: [0.892, 0.455]
+      color: [1, 0.114, 0.016, 1]
+      pattern: stencil
+      stencil:
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '.........................................................#......................................................'
+        - '........................................................##......................................................'
+        - '.......................................................###......................................................'
+        - '......................................................####......................................................'
+        - '.....................................................####.......................................................'
+        - '................................#...................#####.......................................................'
+        - '................................##.................######.......................................................'
+        - '................................###..............####.###.......................................................'
+        - '................................####............####.####.......................................................'
+        - '................................###.#..........####..####.......................................................'
+        - '................................##...#........####...####.......................................................'
+        - '................................##....#......####...#####.......................................................'
+        - '...............................####....#....####....#####.......................................................'
+        - '...............................#######..#..####.....####........................................................'
+        - '...............................###############.....#####........................................................'
+        - '...............................###############.....#####........................................................'
+        - '...............................################....#####........................................................'
+        - '...............................##################.######........................................................'
+        - '...............................#########################........................................................'
+        - '...............................#########################............................#...........................'
+        - '..............................#.....############################...................##...........................'
+        - '.............................###.....#############.##################..............##...........................'
+        - '...........................#######.#############..######################..........###...........................'
+        - '..........................####################...#########################.......####...........................'
+        - '........................####..##############.....###########################.....####...#.......................'
+        - '.........................#.....############.....##############################..#####..##.......................'
+        - '................................#########......################################.####..##........................'
+        - '..................................#####.......######################################..##........................'
+        - '...................................##.........############............##############.###........................'
+        - '.............................................########......................#############........................'
+        - '............................................#######..........................###########........................'
+        - '............................................#####...........................############........................'
+        - '...........................................####............................############.........................'
+        - '..........................................###.............................#############.........................'
+        - '........................................................................###############.........................'
+        - '.......................................##..............................################.........................'
+        - '......................................######.........................#################..........................'
+        - '......................................##################################################........................'
+        - '.......................................#################################################........................'
+        - '........................................################################################........................'
+        - '..........................................#################..###########################........................'
+        - '..........................................##############################################........................'
+        - '..........................................##############################################........................'
+        - '.........................................###############################################........................'
+        - '.........................................###############################################........................'
+        - '..........................................##############################################........................'
+        - '............................................############################################........................'
+        - '..............................................########################################..........................'
+        - '................................................####################################............................'
+        - '..................................................################################..............................'
+        - '....................................................############################................................'
+        - '........................................................####################....................................'
+        - '............................................................############........................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+  - op: apply_decal
+    decal:
+      target: gallery
+      face: pos_z
+      center: [0.5, 0.696]
+      size: [0.892, 0.455]
+      color: [0.927, 0.982, 1, 1]
+      pattern: stencil
+      stencil:
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '.........................................................................................................##.....'
+        - '..................##.................................##.................................................####....'
+        - '.................####...............................####................................................####....'
+        - '.................####...............................####..........................##.....................##.....'
+        - '..................##.................................##..........................####...........................'
+        - '......................................##.........................................####...........................'
+        - '........##...........................####.........................................##.........##.................'
+        - '.......####..........................####...................................................####................'
+        - '.......####...........................##....................................................####................'
+        - '........##...................................................................................##.................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '........................##......................................................................................'
+        - '...##..................####.....................................................................................'
+        - '..####.................####.....................................................................................'
+        - '..####..................##..........................................##..........................................'
+        - '...##..............................................................####.........................................'
+        - '.............#.....................................................####...........................#.............'
+        - '.............#......................................................##............................#.............'
+        - '.............#...........................................................................##.......#.............'
+        - '........................................................................................####....................'
+        - '........................................................................................####....................'
+        - '.........................................................................................##.....................'
+        - '......#.........................................................................................................'
+        - '......#.....##...................................................................................##.....#.......'
+        - '......#.....##...................................................................................##.....#.......'
+        - '............####.................................................................................##.....#.......'
+        - '............#####.................................#..............................................##.............'
+        - '............#####...............................##...............................................##.............'
+        - '............####..............................###................................................##.............'
+        - '.....##.....##..............##..............#####................................................##.............'
+        - '.....##...................#####............#####.......................................................##.......'
+        - '.....##...................######.........######........................................................##.......'
+        - '.....##............#.....#########.....#######.........................................................##.......'
+        - '.....##............#....###########..#########.........................................................##.......'
+        - '.....##....###.....#....#####################.............................................#.....###....##.......'
+        - '.....##....###...........###################..............................................#.....###....##.......'
+        - '...........###............##################..............................................#.....###....##.......'
+        - '..........####............#################....................................................####.............'
+        - '..........####.............###############...#.................................................####.............'
+        - '..........####....##.......##################..................................................####.............'
+        - '....###...####....##........###########..###...................................................####.............'
+        - '....###...........##.........#########...................................................##...........###.......'
+        - '....###...........##.......###########...................................................##...........###.......'
+        - '...####...........##.......##.#########..................................................##...........###.......'
+        - '...####...........##.......##.##########.................................................##..........####.......'
+        - '...####..#####....##.......##..#...#######...............................................##...#####..####.......'
+        - '...####..#####......................######...............................................##...#####..####.......'
+        - '.........#####..................#.....####....................................................#####..####.......'
+        - '.......................................##.......................................................................'
+        - '................................................................................................................'
+        - '##...............###....................................................................###.....................'
+        - '######...........###....................................................................######..................'
+        - '##########.......###..................................................................############..............'
+        - '##############..####...................#............................................##################..........'
+        - '###################..............#########........................................##########################....'
+        - '#############################################...................................################################'
+        - '###################################################.........................####################################'
+        - '############################################################............########################################'
+        - '################################################################################################################'
+        - '################################################################################################################'
+        - '################################################################################################################'
+  - op: apply_decal
+    decal:
+      target: gallery
+      face: pos_z
+      center: [0.5, 0.696]
+      size: [0.892, 0.455]
+      color: [0.307, 0.004, 0.019, 1]
+      pattern: stencil
+      stencil:
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '..........................................................############..........................................'
+        - '.....................................................######################.....................................'
+        - '...................................................##########################...................................'
+        - '.................................................###########################....................................'
+        - '...............................................############################.....................................'
+        - '..............................................############################......................................'
+        - '.............................................###########################........................................'
+        - '............................................###########################.........................................'
+        - '............................................#########################...........................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................###........................##...................................................'
+        - '................................####............................................................................'
+        - '.................................#####..........................................................................'
+        - '.................................######.........................................................................'
+        - '..................................#######.......................................................................'
+        - '...................................#######......................................................................'
+        - '....................................########....................................................................'
+        - '......................................########..................................................................'
+        - '........................................########................................................................'
+        - '..........................................########..............................................................'
+        - '.............................................#######............................................................'
+        - '...................................................#####........................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+        - '................................................................................................................'
+  - op: geo_node_graph
+    id: gallery_frame
+    label: "Gold mural frame"
+    transform: {translation: [0, 0, 0]}
+    material: {name: brass, base_color: [0.85, 0.475, 0.118, 1], roughness: 0.29, metallic: 0.69}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [5.074, 0.076, 0.079]}}
+        - {type: transform, input: 0, transform: {translation: [-5.085, 2.975, -0.174]}}
+        - {type: transform, input: 0, transform: {translation: [-5.085, 5.917, -0.174]}}
+        - {type: primitive, primitive: {type: box, size: [0.073, 3, 0.079]}}
+        - {type: transform, input: 3, transform: {translation: [-7.606, 4.45, -0.174]}}
+        - {type: transform, input: 3, transform: {translation: [-2.565, 4.45, -0.174]}}
+        - {type: join, inputs: [1, 2, 4, 5]}
+      output: 6
+  - {op: add_light, light: {name: mural, kind: spot, color: [0.955, 0.894, 1], intensity: 52, position: [-5.037, 4.71, 2.963], direction: [0, -0.1, -3.163], range: 8, radius: 0.16, inner_cone_deg: 33, outer_cone_deg: 58}}
+  - {op: add_light, light: {name: station, kind: spot, color: [1, 0.67, 0.26], intensity: 13, position: [-0.76, 4.34, 2.13], direction: [0, -0.06, -2.12], range: 5, radius: 0.16, inner_cone_deg: 28, outer_cone_deg: 49}}
+  - {op: add_light, light: {name: cafe, kind: spot, color: [1, 0.55, 0.22], intensity: 28, position: [3.66, 4.41, 1.2], direction: [-0.21, -1.47, -1.66], range: 4.96, radius: 0.16, inner_cone_deg: 30, outer_cone_deg: 51}}
+
+  # 06 / Heritage tram, eastbound. Nested parts travel with the body
+  - op: create_part
+    id: tram
+    label: "Line 24"
+    primitive: {type: box, size: [5.64, 0.85, 1.654]}
+    transform: {translation: [3.8, 0.887, 3.98]}
+    material: {name: lacquer, base_color: [0.965, 0.017, 0.005, 1], roughness: 0.31, metallic: 0.105}
+  - {op: apply_modifier, id: tram, modifier: {type: bevel, width: 0.116}}
+  - op: create_part
+    id: tram_belly
+    label: "Undercarriage"
+    parent: tram
+    primitive: {type: box, size: [5.29, 0.315, 1.37]}
+    transform: {translation: [0, -0.394, 0]}
+    material: {name: iron, base_color: [0.03, 0.044, 0.064, 1], roughness: 0.31, metallic: 0.72}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: tram_belly, modifier: {type: bevel, width: 0.05}}
+  - op: create_part
+    id: tram_border
+    label: "Coachline"
+    parent: tram
+    primitive: {type: box, size: [5.659, 0.066, 1.686]}
+    transform: {translation: [0, -0.221, 0]}
+    material: {name: brass, base_color: [0.85, 0.475, 0.118, 1], roughness: 0.29, metallic: 0.69}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: tram_border, modifier: {type: bevel, width: 0.024}}
+  - op: create_part
+    id: tram_waist
+    label: "Ivory waist"
+    parent: tram
+    primitive: {type: box, size: [5.635, 0.163, 1.697]}
+    transform: {translation: [0, 0.366, 0]}
+    material: {name: cream, base_color: [0.985, 0.738, 0.396, 1], roughness: 0.35, metallic: 0.11}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: tram_waist, modifier: {type: bevel, width: 0.043}}
+  - op: create_part
+    id: tram_cab
+    label: "Cabin"
+    parent: tram
+    primitive: {type: box, size: [5.456, 1.034, 1.53]}
+    transform: {translation: [0, 0.936, 0]}
+    material: {name: cream, base_color: [0.985, 0.738, 0.396, 1], roughness: 0.35, metallic: 0.11}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: tram_cab, modifier: {type: bevel, width: 0.127}}
+  - op: create_part
+    id: tram_top
+    label: "Roof cornice"
+    parent: tram
+    primitive: {type: box, size: [5.716, 0.178, 1.765]}
+    transform: {translation: [0, 1.491, 0]}
+    material: {name: spire, base_color: [0.024, 0.156, 0.187, 1], roughness: 0.39, metallic: 0.47}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: tram_top, modifier: {type: bevel, width: 0.07}}
+  - op: create_part
+    id: tram_snow
+    label: "Snow on the tram"
+    parent: tram
+    primitive: {type: box, size: [5.567, 0.098, 1.688]}
+    transform: {translation: [0, 1.601, 0]}
+    material: {name: snow, base_color: [0.97, 0.98, 1, 1], roughness: 0.91, metallic: 0}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: tram_snow, modifier: {type: bevel, width: 0.043}}
+  - op: create_part
+    id: tram_vent
+    label: "Ventilator"
+    parent: tram
+    primitive: {type: box, size: [2.728, 0.186, 0.91]}
+    transform: {translation: [-0.523, 1.713, 0]}
+    material: {name: spire, base_color: [0.024, 0.156, 0.187, 1], roughness: 0.39, metallic: 0.47}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: tram_vent, modifier: {type: bevel, width: 0.064}}
+  - op: create_part
+    id: tram_vent_cap
+    label: "Ventilator snow"
+    parent: tram
+    primitive: {type: box, size: [2.798, 0.092, 0.974]}
+    transform: {translation: [-0.523, 1.821, 0]}
+    material: {name: snow, base_color: [0.97, 0.98, 1, 1], roughness: 0.91, metallic: 0}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: tram_vent_cap, modifier: {type: bevel, width: 0.044}}
+  - op: geo_node_graph
+    id: tram_bogies
+    label: "Tram wheels"
+    parent: tram
+    transform: {translation: [0, 0, 0]}
+    material: {name: iron, base_color: [0.03, 0.044, 0.064, 1], roughness: 0.31, metallic: 0.72}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: cylinder, radius: 0.299, height: 0.181, segments: 32}}
+        - {type: transform, input: 0, transform: {translation: [-1.971, -0.505, 0.571], rotation_deg: [90, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-1.287, -0.505, 0.571], rotation_deg: [90, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [1.287, -0.505, 0.571], rotation_deg: [90, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [1.971, -0.505, 0.571], rotation_deg: [90, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-1.971, -0.505, -0.571], rotation_deg: [90, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-1.287, -0.505, -0.571], rotation_deg: [90, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [1.287, -0.505, -0.571], rotation_deg: [90, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [1.971, -0.505, -0.571], rotation_deg: [90, 0, 0]}}
+        - {type: join, inputs: [1, 2, 3, 4, 5, 6, 7, 8]}
+      output: 9
+  - op: geo_node_graph
+    id: tram_hubs
+    label: "Axle caps"
+    parent: tram
+    transform: {translation: [0, 0, 0]}
+    material: {name: brass, base_color: [0.85, 0.475, 0.118, 1], roughness: 0.29, metallic: 0.69}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: cylinder, radius: 0.156, height: 0.05, segments: 24}}
+        - {type: transform, input: 0, transform: {translation: [-1.971, -0.505, 0.678], rotation_deg: [90, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-1.287, -0.505, 0.678], rotation_deg: [90, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [1.287, -0.505, 0.678], rotation_deg: [90, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [1.971, -0.505, 0.678], rotation_deg: [90, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-1.971, -0.505, -0.678], rotation_deg: [90, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-1.287, -0.505, -0.678], rotation_deg: [90, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [1.287, -0.505, -0.678], rotation_deg: [90, 0, 0]}}
+        - {type: transform, input: 0, transform: {translation: [1.971, -0.505, -0.678], rotation_deg: [90, 0, 0]}}
+        - {type: join, inputs: [1, 2, 3, 4, 5, 6, 7, 8]}
+      output: 9
+  - op: geo_node_graph
+    id: tram_trim
+    label: "Window trim"
+    parent: tram
+    transform: {translation: [0, 0, 0]}
+    material: {name: spire, base_color: [0.024, 0.156, 0.187, 1], roughness: 0.39, metallic: 0.47}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.658, 0.887, 0.078]}}
+        - {type: transform, input: 0, transform: {translation: [-2.196, 0.935, 0.766]}}
+        - {type: transform, input: 0, transform: {translation: [-1.464, 0.935, 0.766]}}
+        - {type: transform, input: 0, transform: {translation: [-0.732, 0.935, 0.766]}}
+        - {type: transform, input: 0, transform: {translation: [0, 0.935, 0.766]}}
+        - {type: transform, input: 0, transform: {translation: [0.732, 0.935, 0.766]}}
+        - {type: transform, input: 0, transform: {translation: [1.464, 0.935, 0.766]}}
+        - {type: transform, input: 0, transform: {translation: [2.196, 0.935, 0.766]}}
+        - {type: primitive, primitive: {type: box, size: [0.07, 0.876, 0.45]}}
+        - {type: transform, input: 8, transform: {translation: [2.727, 0.925, -0.453]}}
+        - {type: transform, input: 8, transform: {translation: [2.727, 0.925, 0]}}
+        - {type: transform, input: 8, transform: {translation: [2.727, 0.925, 0.453]}}
+        - {type: transform, input: 0, transform: {translation: [-2.196, 0.935, -0.766]}}
+        - {type: transform, input: 0, transform: {translation: [-1.464, 0.935, -0.766]}}
+        - {type: transform, input: 0, transform: {translation: [-0.732, 0.935, -0.766]}}
+        - {type: transform, input: 0, transform: {translation: [0, 0.935, -0.766]}}
+        - {type: transform, input: 0, transform: {translation: [0.732, 0.935, -0.766]}}
+        - {type: transform, input: 0, transform: {translation: [1.464, 0.935, -0.766]}}
+        - {type: transform, input: 0, transform: {translation: [2.196, 0.935, -0.766]}}
+        - {type: transform, input: 8, transform: {translation: [-2.727, 0.925, -0.453]}}
+        - {type: transform, input: 8, transform: {translation: [-2.727, 0.925, 0]}}
+        - {type: transform, input: 8, transform: {translation: [-2.727, 0.925, 0.453]}}
+        - {type: join, inputs: [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]}
+      output: 22
+  - op: geo_node_graph
+    id: tram_lit
+    label: "Passenger windows"
+    parent: tram
+    transform: {translation: [0, 0, 0]}
+    material: {name: warm, base_color: [1, 0.63, 0.191, 1], roughness: 0.31, metallic: 0.05, emissive: [4.6, 1.86, 0.36]}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.557, 0.79, 0.043]}}
+        - {type: transform, input: 0, transform: {translation: [-2.196, 0.935, 0.813]}}
+        - {type: transform, input: 0, transform: {translation: [-0.732, 0.935, 0.813]}}
+        - {type: transform, input: 0, transform: {translation: [0, 0.935, 0.813]}}
+        - {type: transform, input: 0, transform: {translation: [1.464, 0.935, 0.813]}}
+        - {type: transform, input: 0, transform: {translation: [2.196, 0.935, 0.813]}}
+        - {type: primitive, primitive: {type: box, size: [0.046, 0.787, 0.364]}}
+        - {type: transform, input: 6, transform: {translation: [2.776, 0.925, -0.453]}}
+        - {type: transform, input: 6, transform: {translation: [2.776, 0.925, 0]}}
+        - {type: transform, input: 6, transform: {translation: [2.776, 0.925, 0.453]}}
+        - {type: transform, input: 0, transform: {translation: [-2.196, 0.935, -0.813]}}
+        - {type: transform, input: 0, transform: {translation: [-0.732, 0.935, -0.813]}}
+        - {type: transform, input: 0, transform: {translation: [0, 0.935, -0.813]}}
+        - {type: transform, input: 0, transform: {translation: [1.464, 0.935, -0.813]}}
+        - {type: transform, input: 0, transform: {translation: [2.196, 0.935, -0.813]}}
+        - {type: transform, input: 6, transform: {translation: [-2.776, 0.925, -0.453]}}
+        - {type: transform, input: 6, transform: {translation: [-2.776, 0.925, 0]}}
+        - {type: transform, input: 6, transform: {translation: [-2.776, 0.925, 0.453]}}
+        - {type: join, inputs: [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]}
+      output: 18
+  - op: geo_node_graph
+    id: tram_shade
+    label: "Tinted windows"
+    parent: tram
+    transform: {translation: [0, 0, 0]}
+    material: {name: amber, base_color: [0.82, 0.32, 0.04, 1], roughness: 0.26, metallic: 0.2, emissive: [1.58, 0.36, 0.044]}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.557, 0.79, 0.043]}}
+        - {type: transform, input: 0, transform: {translation: [-1.464, 0.935, 0.813]}}
+        - {type: transform, input: 0, transform: {translation: [0.732, 0.935, 0.813]}}
+        - {type: transform, input: 0, transform: {translation: [-1.464, 0.935, -0.813]}}
+        - {type: transform, input: 0, transform: {translation: [0.732, 0.935, -0.813]}}
+        - {type: join, inputs: [1, 2, 3, 4]}
+      output: 5
+  - op: geo_node_graph
+    id: tram_bars
+    label: "Coach bars"
+    parent: tram
+    transform: {translation: [0, 0, 0]}
+    material: {name: iron, base_color: [0.03, 0.044, 0.064, 1], roughness: 0.31, metallic: 0.72}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.599, 0.052, 0.044]}}
+        - {type: transform, input: 0, transform: {translation: [-2.196, 1.106, 0.833]}}
+        - {type: transform, input: 0, transform: {translation: [-1.464, 1.106, 0.833]}}
+        - {type: transform, input: 0, transform: {translation: [-0.732, 1.106, 0.833]}}
+        - {type: transform, input: 0, transform: {translation: [0, 1.106, 0.833]}}
+        - {type: transform, input: 0, transform: {translation: [0.732, 1.106, 0.833]}}
+        - {type: transform, input: 0, transform: {translation: [1.464, 1.106, 0.833]}}
+        - {type: transform, input: 0, transform: {translation: [2.196, 1.106, 0.833]}}
+        - {type: transform, input: 0, transform: {translation: [-2.196, 1.106, -0.833]}}
+        - {type: transform, input: 0, transform: {translation: [-1.464, 1.106, -0.833]}}
+        - {type: transform, input: 0, transform: {translation: [-0.732, 1.106, -0.833]}}
+        - {type: transform, input: 0, transform: {translation: [0, 1.106, -0.833]}}
+        - {type: transform, input: 0, transform: {translation: [0.732, 1.106, -0.833]}}
+        - {type: transform, input: 0, transform: {translation: [1.464, 1.106, -0.833]}}
+        - {type: transform, input: 0, transform: {translation: [2.196, 1.106, -0.833]}}
+        - {type: join, inputs: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]}
+      output: 15
+  - op: geo_node_graph
+    id: tram_panels
+    label: "Red coach panels"
+    parent: tram
+    transform: {translation: [0, 0, 0]}
+    material: {name: chestnut, base_color: [0.383, 0.032, 0.009, 1], roughness: 0.4, metallic: 0}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.564, 0.309, 0.024]}}
+        - {type: transform, input: 0, transform: {translation: [-2.196, -0.007, 0.828]}}
+        - {type: transform, input: 0, transform: {translation: [-0.732, -0.007, 0.828]}}
+        - {type: transform, input: 0, transform: {translation: [0, -0.007, 0.828]}}
+        - {type: transform, input: 0, transform: {translation: [0.732, -0.007, 0.828]}}
+        - {type: transform, input: 0, transform: {translation: [2.196, -0.007, 0.828]}}
+        - {type: primitive, primitive: {type: box, size: [0.161, 0.155, 1.71]}}
+        - {type: transform, input: 6, transform: {translation: [2.816, -0.342, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-2.196, -0.007, -0.828]}}
+        - {type: transform, input: 0, transform: {translation: [-0.732, -0.007, -0.828]}}
+        - {type: transform, input: 0, transform: {translation: [0, -0.007, -0.828]}}
+        - {type: transform, input: 0, transform: {translation: [0.732, -0.007, -0.828]}}
+        - {type: transform, input: 0, transform: {translation: [2.196, -0.007, -0.828]}}
+        - {type: transform, input: 6, transform: {translation: [-2.816, -0.342, 0]}}
+        - {type: join, inputs: [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13]}
+      output: 14
+  - op: geo_node_graph
+    id: tram_doors
+    label: "Cab doors"
+    parent: tram
+    transform: {translation: [0, 0, 0]}
+    material: {name: spire, base_color: [0.024, 0.156, 0.187, 1], roughness: 0.39, metallic: 0.47}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.677, 0.739, 0.051]}}
+        - {type: transform, input: 0, transform: {translation: [-1.464, -0.069, 0.83]}}
+        - {type: transform, input: 0, transform: {translation: [1.464, -0.069, 0.83]}}
+        - {type: transform, input: 0, transform: {translation: [-1.464, -0.069, -0.83]}}
+        - {type: transform, input: 0, transform: {translation: [1.464, -0.069, -0.83]}}
+        - {type: join, inputs: [1, 2, 3, 4]}
+      output: 5
+  - op: geo_node_graph
+    id: tram_steps
+    label: "Brass steps"
+    parent: tram
+    transform: {translation: [0, 0, 0]}
+    material: {name: brass, base_color: [0.85, 0.475, 0.118, 1], roughness: 0.29, metallic: 0.69}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.032, 0.721, 0.047]}}
+        - {type: transform, input: 0, transform: {translation: [-1.464, -0.067, 0.873]}}
+        - {type: primitive, primitive: {type: box, size: [0.691, 0.051, 0.23]}}
+        - {type: transform, input: 2, transform: {translation: [-1.464, -0.443, 0.86]}}
+        - {type: transform, input: 0, transform: {translation: [1.464, -0.067, 0.873]}}
+        - {type: transform, input: 2, transform: {translation: [1.464, -0.443, 0.86]}}
+        - {type: transform, input: 0, transform: {translation: [-1.464, -0.067, -0.873]}}
+        - {type: transform, input: 2, transform: {translation: [-1.464, -0.443, -0.86]}}
+        - {type: transform, input: 0, transform: {translation: [1.464, -0.067, -0.873]}}
+        - {type: transform, input: 2, transform: {translation: [1.464, -0.443, -0.86]}}
+        - {type: join, inputs: [1, 3, 4, 5, 6, 7, 8, 9]}
+      output: 10
+  - op: geo_node_graph
+    id: tram_rings
+    label: "Lamp surrounds"
+    parent: tram
+    transform: {translation: [0, 0, 0]}
+    material: {name: brass, base_color: [0.85, 0.475, 0.118, 1], roughness: 0.29, metallic: 0.69}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: cylinder, radius: 0.145, height: 0.132, segments: 28}}
+        - {type: transform, input: 0, transform: {translation: [2.844, 0.051, -0.503], rotation_deg: [0, 90, 0]}}
+        - {type: transform, input: 0, transform: {translation: [2.844, 0.051, 0.503], rotation_deg: [0, 90, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-2.844, 0.051, -0.503], rotation_deg: [0, 90, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-2.844, 0.051, 0.503], rotation_deg: [0, 90, 0]}}
+        - {type: join, inputs: [1, 2, 3, 4]}
+      output: 5
+  - op: geo_node_graph
+    id: tram_headlights
+    label: "Headlights"
+    parent: tram
+    transform: {translation: [0, 0, 0]}
+    material: {name: bulb, base_color: [1, 0.86, 0.33, 1], roughness: 0.16, metallic: 0.1, emissive: [23, 8, 1.74]}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: cylinder, radius: 0.111, height: 0.081, segments: 24}}
+        - {type: transform, input: 0, transform: {translation: [2.934, 0.051, -0.503], rotation_deg: [0, 90, 0]}}
+        - {type: transform, input: 0, transform: {translation: [2.934, 0.051, 0.503], rotation_deg: [0, 90, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-2.934, 0.051, -0.503], rotation_deg: [0, 90, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-2.934, 0.051, 0.503], rotation_deg: [0, 90, 0]}}
+        - {type: join, inputs: [1, 2, 3, 4]}
+      output: 5
+  - op: create_part
+    id: tram_number
+    label: "Tram route"
+    parent: tram
+    primitive: {type: box, size: [0.557, 0.35, 0.045]}
+    transform: {translation: [0, 0.025, 0.857]}
+    material: {name: sapphire, base_color: [0.019, 0.04, 0.093, 1], roughness: 0.42, metallic: 0.23}
+    contact_role: surface_attached
+  - {op: apply_modifier, id: tram_number, modifier: {type: bevel, width: 0.016}}
+  - op: apply_decal
+    decal:
+      target: tram_number
+      face: pos_z
+      center: [0.5, 0.5]
+      size: [0.789, 0.746]
+      color: [1, 0.881, 0.35, 1]
+      pattern: stencil
+      stencil:
+        - '.###......#.'
+        - '#...#....##.'
+        - '....#...#.#.'
+        - '...#...#..#.'
+        - '..#....#####'
+        - '.#........#.'
+        - '#####.....#.'
+  - op: geo_node_graph
+    id: tram_whistle
+    label: "Whistle and tail vent"
+    parent: tram
+    transform: {translation: [0, 0, 0]}
+    material: {name: brass, base_color: [0.85, 0.475, 0.118, 1], roughness: 0.29, metallic: 0.69}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: cylinder, radius: 0.096, height: 0.177, segments: 16}}
+        - {type: transform, input: 0, transform: {translation: [1.553, 1.723, 0]}}
+        - {type: primitive, primitive: {type: cylinder, radius: 0.167, height: 0.067, segments: 16}}
+        - {type: transform, input: 2, transform: {translation: [1.553, 1.828, 0]}}
+        - {type: primitive, primitive: {type: cylinder, radius: 0.077, height: 0.218, segments: 16}}
+        - {type: transform, input: 4, transform: {translation: [1.93, 1.745, 0]}}
+        - {type: primitive, primitive: {type: cylinder, radius: 0.114, height: 0.052, segments: 16}}
+        - {type: transform, input: 6, transform: {translation: [1.93, 1.87, 0]}}
+        - {type: join, inputs: [1, 3, 5, 7]}
+      output: 8
+  - {op: add_light, light: {name: tram_beam, kind: spot, color: [1, 0.55, 0.227], intensity: 53, position: [6.779, 1.012, 4.22], direction: [1, -0.26, 0.037], range: 6.3, radius: 0.16, inner_cone_deg: 14, outer_cone_deg: 34}}
+  - {op: add_light, light: {name: tram_light, kind: point, color: [1, 0.557, 0.287], intensity: 19, position: [3.8, 1.07, 6.269], range: 6.2, radius: 0.46}}
+
+  # 07 / Winter firs, copper lamps and the festive festoon
+  - op: geo_node_graph
+    id: trunks
+    label: "Spruce trunks"
+    transform: {translation: [0, 0, 0]}
+    material: {name: chestnut, base_color: [0.383, 0.032, 0.009, 1], roughness: 0.4, metallic: 0}
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: cylinder, radius: 0.1, height: 0.94, segments: 12}}
+        - {type: transform, input: 0, transform: {translation: [-8.04, 0.67, 1.183]}}
+        - {type: transform, input: 0, transform: {translation: [-2.507, 0.67, 1.424]}}
+        - {type: transform, input: 0, transform: {translation: [0.769, 0.67, 0.886]}}
+        - {type: transform, input: 0, transform: {translation: [6.347, 0.67, 1.213]}}
+        - {type: transform, input: 0, transform: {translation: [10.84, 0.67, 0.9]}}
+        - {type: join, inputs: [1, 2, 3, 4, 5]}
+      output: 6
+  - op: geo_node_graph
+    id: skirts
+    label: "Fir boughs"
+    transform: {translation: [0, 0, 0]}
+    material: {name: spruce, base_color: [0.013, 0.124, 0.093, 1], roughness: 0.87, metallic: 0}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: lathe, profile: [[0.93264, 0], [0.89533, 0.061], [0.13057, 1.65307]], segments: 12}}
+        - {type: transform, input: 0, transform: {translation: [-8.04, 0.70112, 1.183]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.80272, 0], [0.77061, 0.061], [0.11238, 1.52153]], segments: 12}}
+        - {type: transform, input: 2, transform: {translation: [-8.04, 1.6384, 1.183]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.6728, 0], [0.64589, 0.061], [0.09419, 1.38998]], segments: 12}}
+        - {type: transform, input: 4, transform: {translation: [-8.04, 2.57568, 1.183]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.54288, 0], [0.52116, 0.061], [0.076, 1.25844]], segments: 12}}
+        - {type: transform, input: 6, transform: {translation: [-8.04, 3.51296, 1.183]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.82953, 0], [0.79635, 0.061], [0.11613, 1.47031]], segments: 12}}
+        - {type: transform, input: 8, transform: {translation: [-2.507, 0.64572, 1.424]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.71397, 0], [0.68541, 0.061], [0.09996, 1.35331]], segments: 12}}
+        - {type: transform, input: 10, transform: {translation: [-2.507, 1.47937, 1.424]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.59842, 0], [0.57448, 0.061], [0.08378, 1.2363]], segments: 12}}
+        - {type: transform, input: 12, transform: {translation: [-2.507, 2.31302, 1.424]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.48286, 0], [0.46354, 0.061], [0.0676, 1.1193]], segments: 12}}
+        - {type: transform, input: 14, transform: {translation: [-2.507, 3.14668, 1.424]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.48481, 0], [0.46542, 0.061], [0.06787, 0.85931]], segments: 12}}
+        - {type: transform, input: 16, transform: {translation: [0.769, 0.4605, 0.886]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.41728, 0], [0.40058, 0.061], [0.05842, 0.79093]], segments: 12}}
+        - {type: transform, input: 18, transform: {translation: [0.769, 0.94772, 0.886]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.34974, 0], [0.33575, 0.061], [0.04896, 0.72255]], segments: 12}}
+        - {type: transform, input: 20, transform: {translation: [0.769, 1.43494, 0.886]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.2822, 0], [0.27092, 0.061], [0.03951, 0.65417]], segments: 12}}
+        - {type: transform, input: 22, transform: {translation: [0.769, 1.92217, 0.886]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.75013, 0], [0.72013, 0.061], [0.10502, 1.32958]], segments: 12}}
+        - {type: transform, input: 24, transform: {translation: [6.347, 0.60306, 1.213]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.64564, 0], [0.61981, 0.061], [0.09039, 1.22378]], segments: 12}}
+        - {type: transform, input: 26, transform: {translation: [6.347, 1.35692, 1.213]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.54114, 0], [0.51949, 0.061], [0.07576, 1.11798]], segments: 12}}
+        - {type: transform, input: 28, transform: {translation: [6.347, 2.11078, 1.213]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.43664, 0], [0.41918, 0.061], [0.06113, 1.01217]], segments: 12}}
+        - {type: transform, input: 30, transform: {translation: [6.347, 2.86465, 1.213]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.86973, 0], [0.83494, 0.061], [0.12176, 1.54156]], segments: 12}}
+        - {type: transform, input: 32, transform: {translation: [10.84, 0.66732, 0.9]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.74857, 0], [0.71863, 0.061], [0.1048, 1.41889]], segments: 12}}
+        - {type: transform, input: 34, transform: {translation: [10.84, 1.54137, 0.9]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.62742, 0], [0.60232, 0.061], [0.08784, 1.29622]], segments: 12}}
+        - {type: transform, input: 36, transform: {translation: [10.84, 2.41542, 0.9]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.50626, 0], [0.48601, 0.061], [0.07088, 1.17355]], segments: 12}}
+        - {type: transform, input: 38, transform: {translation: [10.84, 3.28948, 0.9]}}
+        - {type: join, inputs: [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 39]}
+      output: 40
+  - op: geo_node_graph
+    id: needles
+    label: "Snow on the trees"
+    transform: {translation: [0, 0, 0]}
+    material: {name: snow, base_color: [0.97, 0.98, 1, 1], roughness: 0.91, metallic: 0}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: lathe, profile: [[0.90839, 0], [0.86269, 0.067], [0.59502, 0.7242], [0.009, 1.64432]], segments: 12}}
+        - {type: transform, input: 0, transform: {translation: [-8.04, 0.92328, 1.183]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.78185, 0], [0.74252, 0.067], [0.51214, 0.66657], [0.009, 1.51348]], segments: 12}}
+        - {type: transform, input: 2, transform: {translation: [-8.04, 1.84288, 1.183]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.65531, 0], [0.62234, 0.067], [0.42925, 0.60894], [0.009, 1.38263]], segments: 12}}
+        - {type: transform, input: 4, transform: {translation: [-8.04, 2.76248, 1.183]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.52877, 0], [0.50216, 0.067], [0.34636, 0.55132], [0.009, 1.25178]], segments: 12}}
+        - {type: transform, input: 6, transform: {translation: [-8.04, 3.68208, 1.183]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.80796, 0], [0.76731, 0.067], [0.52924, 0.64413], [0.009, 1.46253]], segments: 12}}
+        - {type: transform, input: 8, transform: {translation: [-2.507, 0.84331, 1.424]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.69541, 0], [0.66042, 0.067], [0.45551, 0.59288], [0.009, 1.34614]], segments: 12}}
+        - {type: transform, input: 10, transform: {translation: [-2.507, 1.66124, 1.424]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.58286, 0], [0.55353, 0.067], [0.38179, 0.54162], [0.009, 1.22976]], segments: 12}}
+        - {type: transform, input: 12, transform: {translation: [-2.507, 2.47917, 1.424]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.4703, 0], [0.44664, 0.067], [0.30806, 0.49036], [0.009, 1.11338]], segments: 12}}
+        - {type: transform, input: 14, transform: {translation: [-2.507, 3.2971, 1.424]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.47221, 0], [0.44845, 0.067], [0.30931, 0.37646], [0.009, 0.85476]], segments: 12}}
+        - {type: transform, input: 16, transform: {translation: [0.769, 0.57598, 0.886]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.40643, 0], [0.38598, 0.067], [0.26622, 0.3465], [0.009, 0.78675]], segments: 12}}
+        - {type: transform, input: 18, transform: {translation: [0.769, 1.05401, 0.886]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.34065, 0], [0.32351, 0.067], [0.22313, 0.31655], [0.009, 0.71873]], segments: 12}}
+        - {type: transform, input: 20, transform: {translation: [0.769, 1.53205, 0.886]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.27487, 0], [0.26104, 0.067], [0.18005, 0.28659], [0.009, 0.65071]], segments: 12}}
+        - {type: transform, input: 22, transform: {translation: [0.769, 2.01008, 0.886]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.73063, 0], [0.69387, 0.067], [0.47858, 0.58248], [0.009, 1.32255]], segments: 12}}
+        - {type: transform, input: 24, transform: {translation: [6.347, 0.78174, 1.213]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.62885, 0], [0.59721, 0.067], [0.41192, 0.53613], [0.009, 1.2173]], segments: 12}}
+        - {type: transform, input: 26, transform: {translation: [6.347, 1.52139, 1.213]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.52707, 0], [0.50055, 0.067], [0.34525, 0.48978], [0.009, 1.11206]], segments: 12}}
+        - {type: transform, input: 28, transform: {translation: [6.347, 2.26103, 1.213]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.42529, 0], [0.4039, 0.067], [0.27858, 0.44343], [0.009, 1.00682]], segments: 12}}
+        - {type: transform, input: 30, transform: {translation: [6.347, 3.00068, 1.213]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.84711, 0], [0.8045, 0.067], [0.55489, 0.67535], [0.009, 1.5334]], segments: 12}}
+        - {type: transform, input: 32, transform: {translation: [10.84, 0.87449, 0.9]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.72911, 0], [0.69243, 0.067], [0.47759, 0.62161], [0.009, 1.41138]], segments: 12}}
+        - {type: transform, input: 34, transform: {translation: [10.84, 1.73206, 0.9]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.6111, 0], [0.58036, 0.067], [0.40029, 0.56787], [0.009, 1.28936]], segments: 12}}
+        - {type: transform, input: 36, transform: {translation: [10.84, 2.58962, 0.9]}}
+        - {type: primitive, primitive: {type: lathe, profile: [[0.4931, 0], [0.46829, 0.067], [0.32299, 0.51413], [0.009, 1.16734]], segments: 12}}
+        - {type: transform, input: 38, transform: {translation: [10.84, 3.44719, 0.9]}}
+        - {type: join, inputs: [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 39]}
+      output: 40
+  - op: geo_node_graph
+    id: ornaments
+    label: "Fir ornaments"
+    transform: {translation: [0, 0, 0]}
+    material: {name: star, base_color: [1, 0.85, 0.49, 1], roughness: 0.2, metallic: 0.03, emissive: [13.2, 6.1, 1.45]}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: icosphere, radius: 0.047, subdivisions: 1}}
+        - {type: transform, input: 0, transform: {translation: [-3.32211, 0.68272, 1.50105]}}
+        - {type: transform, input: 0, transform: {translation: [-3.20796, 0.68272, 1.84708]}}
+        - {type: transform, input: 0, transform: {translation: [-2.95497, 0.68272, 2.10932]}}
+        - {type: transform, input: 0, transform: {translation: [-2.61326, 0.68272, 2.23582]}}
+        - {type: transform, input: 0, transform: {translation: [-2.2505, 0.68272, 2.20153]}}
+        - {type: transform, input: 0, transform: {translation: [-1.93855, 0.68272, 2.01324]}}
+        - {type: transform, input: 0, transform: {translation: [-1.73918, 0.68272, 1.70824]}}
+        - {type: transform, input: 0, transform: {translation: [-1.69189, 0.68272, 1.34695]}}
+        - {type: transform, input: 0, transform: {translation: [-3.20856, 1.51637, 1.49032]}}
+        - {type: transform, input: 0, transform: {translation: [-3.08141, 1.51637, 1.83221]}}
+        - {type: transform, input: 0, transform: {translation: [-2.80035, 1.51637, 2.06473]}}
+        - {type: transform, input: 0, transform: {translation: [-2.44068, 1.51637, 2.12556]}}
+        - {type: transform, input: 0, transform: {translation: [-2.09879, 1.51637, 1.99841]}}
+        - {type: transform, input: 0, transform: {translation: [-1.86627, 1.51637, 1.71735]}}
+        - {type: transform, input: 0, transform: {translation: [-1.80544, 1.51637, 1.35768]}}
+        - {type: transform, input: 0, transform: {translation: [-3.09501, 2.35002, 1.47958]}}
+        - {type: transform, input: 0, transform: {translation: [-2.95004, 2.35002, 1.81459]}}
+        - {type: transform, input: 0, transform: {translation: [-2.63584, 2.35002, 2.00041]}}
+        - {type: transform, input: 0, transform: {translation: [-2.27243, 2.35002, 1.96606]}}
+        - {type: transform, input: 0, transform: {translation: [-1.99862, 2.35002, 1.72466]}}
+        - {type: transform, input: 0, transform: {translation: [-1.91899, 2.35002, 1.36842]}}
+        - {type: transform, input: 0, transform: {translation: [-2.98147, 3.18368, 1.46885]}}
+        - {type: transform, input: 0, transform: {translation: [-2.81078, 3.18368, 1.79121]}}
+        - {type: transform, input: 0, transform: {translation: [-2.46215, 3.18368, 1.89847]}}
+        - {type: transform, input: 0, transform: {translation: [-2.13979, 3.18368, 1.72778]}}
+        - {type: transform, input: 0, transform: {translation: [-2.03253, 3.18368, 1.37915]}}
+        - {type: transform, input: 0, transform: {translation: [5.60991, 0.64006, 1.28268]}}
+        - {type: transform, input: 0, transform: {translation: [5.71313, 0.64006, 1.59559]}}
+        - {type: transform, input: 0, transform: {translation: [5.9419, 0.64006, 1.83273]}}
+        - {type: transform, input: 0, transform: {translation: [6.25091, 0.64006, 1.94712]}}
+        - {type: transform, input: 0, transform: {translation: [6.57895, 0.64006, 1.91611]}}
+        - {type: transform, input: 0, transform: {translation: [6.86105, 0.64006, 1.74584]}}
+        - {type: transform, input: 0, transform: {translation: [7.04133, 0.64006, 1.47004]}}
+        - {type: transform, input: 0, transform: {translation: [7.08409, 0.64006, 1.14332]}}
+        - {type: transform, input: 0, transform: {translation: [5.71259, 1.39392, 1.27297]}}
+        - {type: transform, input: 0, transform: {translation: [5.82757, 1.39392, 1.58214]}}
+        - {type: transform, input: 0, transform: {translation: [6.08173, 1.39392, 1.7924]}}
+        - {type: transform, input: 0, transform: {translation: [6.40697, 1.39392, 1.84741]}}
+        - {type: transform, input: 0, transform: {translation: [6.71614, 1.39392, 1.73243]}}
+        - {type: transform, input: 0, transform: {translation: [6.9264, 1.39392, 1.47827]}}
+        - {type: transform, input: 0, transform: {translation: [6.98141, 1.39392, 1.15303]}}
+        - {type: transform, input: 0, transform: {translation: [5.81527, 2.14778, 1.26326]}}
+        - {type: transform, input: 0, transform: {translation: [5.94636, 2.14778, 1.56621]}}
+        - {type: transform, input: 0, transform: {translation: [6.23049, 2.14778, 1.73424]}}
+        - {type: transform, input: 0, transform: {translation: [6.55912, 2.14778, 1.70318]}}
+        - {type: transform, input: 0, transform: {translation: [6.80673, 2.14778, 1.48488]}}
+        - {type: transform, input: 0, transform: {translation: [6.87873, 2.14778, 1.16274]}}
+        - {type: transform, input: 0, transform: {translation: [5.91795, 2.90165, 1.25356]}}
+        - {type: transform, input: 0, transform: {translation: [6.07229, 2.90165, 1.54507]}}
+        - {type: transform, input: 0, transform: {translation: [6.38756, 2.90165, 1.64205]}}
+        - {type: transform, input: 0, transform: {translation: [6.67907, 2.90165, 1.48771]}}
+        - {type: transform, input: 0, transform: {translation: [6.77605, 2.90165, 1.17244]}}
+        - {type: join, inputs: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52]}
+      output: 53
+  - op: geo_node_graph
+    id: stars
+    label: "Tree stars"
+    transform: {translation: [0, 0, 0]}
+    material: {name: star, base_color: [1, 0.85, 0.49, 1], roughness: 0.2, metallic: 0.03, emissive: [13.2, 6.1, 1.45]}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.068, 0.38, 0.069]}}
+        - {type: transform, input: 0, transform: {translation: [-2.507, 4.377, 1.424]}}
+        - {type: primitive, primitive: {type: box, size: [0.386, 0.071, 0.068]}}
+        - {type: transform, input: 2, transform: {translation: [-2.507, 4.377, 1.424]}}
+        - {type: primitive, primitive: {type: box, size: [0.251, 0.05, 0.053]}}
+        - {type: transform, input: 4, transform: {translation: [-2.507, 4.377, 1.424], rotation_deg: [0, 0, 45]}}
+        - {type: primitive, primitive: {type: box, size: [0.25, 0.05, 0.053]}}
+        - {type: transform, input: 6, transform: {translation: [-2.507, 4.377, 1.424], rotation_deg: [0, 0, -45]}}
+        - {type: transform, input: 0, transform: {translation: [6.347, 3.982, 1.213]}}
+        - {type: transform, input: 2, transform: {translation: [6.347, 3.982, 1.213]}}
+        - {type: transform, input: 4, transform: {translation: [6.347, 3.982, 1.213], rotation_deg: [0, 0, 45]}}
+        - {type: transform, input: 6, transform: {translation: [6.347, 3.982, 1.213], rotation_deg: [0, 0, -45]}}
+        - {type: join, inputs: [1, 3, 5, 7, 8, 9, 10, 11]}
+      output: 12
+  - {op: add_light, light: {name: lantern_1, kind: point, color: [1, 0.36, 0.082], intensity: 38, position: [-6.479, 3.223, 2.645], range: 6, radius: 0.22}}
+  - {op: add_light, light: {name: lantern_2, kind: point, color: [1, 0.36, 0.082], intensity: 38, position: [-1.619, 3.223, 2.565], range: 6, radius: 0.22}}
+  - {op: add_light, light: {name: lantern_3, kind: point, color: [1, 0.36, 0.082], intensity: 38, position: [10.192, 3.223, 2.579], range: 6, radius: 0.22}}
+  - op: geo_node_graph
+    id: lamps
+    label: "Enamel lampposts"
+    transform: {translation: [0, 0, 0]}
+    material: {name: iron, base_color: [0.03, 0.044, 0.064, 1], roughness: 0.31, metallic: 0.72}
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: lathe, profile: [[0.21, 0], [0.21, 0.083], [0.16, 0.148], [0.149, 0.456], [0.079, 0.557], [0.056, 2.591], [0.193, 2.755], [0.251, 2.822], [0.251, 2.863]], segments: 16}}
+        - {type: transform, input: 0, transform: {translation: [-6.479, 0.2, 2.275]}}
+        - {type: transform, input: 0, transform: {translation: [-1.619, 0.2, 2.195]}}
+        - {type: transform, input: 0, transform: {translation: [10.192, 0.2, 2.209]}}
+        - {type: join, inputs: [1, 2, 3]}
+      output: 4
+  - op: geo_node_graph
+    id: lanterns
+    label: "Amber lanterns"
+    transform: {translation: [0, 0, 0]}
+    material: {name: bulb, base_color: [1, 0.86, 0.33, 1], roughness: 0.16, metallic: 0.1, emissive: [23, 8, 1.74]}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: lathe, profile: [[0.166, 0], [0.242, 0.444]], segments: 8}}
+        - {type: transform, input: 0, transform: {translation: [-6.479, 3.053, 2.275]}}
+        - {type: transform, input: 0, transform: {translation: [-1.619, 3.053, 2.195]}}
+        - {type: transform, input: 0, transform: {translation: [10.192, 3.053, 2.209]}}
+        - {type: join, inputs: [1, 2, 3]}
+      output: 4
+  - op: geo_node_graph
+    id: crowns
+    label: "Pagoda roofs"
+    transform: {translation: [0, 0, 0]}
+    material: {name: iron, base_color: [0.03, 0.044, 0.064, 1], roughness: 0.31, metallic: 0.72}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: lathe, profile: [[0.313, 0], [0.313, 0.072], [0.047, 0.296], [0.041, 0.401]], segments: 8}}
+        - {type: transform, input: 0, transform: {translation: [-6.479, 3.468, 2.275]}}
+        - {type: transform, input: 0, transform: {translation: [-1.619, 3.468, 2.195]}}
+        - {type: transform, input: 0, transform: {translation: [10.192, 3.468, 2.209]}}
+        - {type: join, inputs: [1, 2, 3]}
+      output: 4
+  - op: geo_node_graph
+    id: lantern_snow
+    label: "Lantern snow"
+    transform: {translation: [0, 0, 0]}
+    material: {name: snow, base_color: [0.97, 0.98, 1, 1], roughness: 0.91, metallic: 0}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: lathe, profile: [[0.289, 0], [0.063, 0.204], [0.048, 0.227]], segments: 8}}
+        - {type: transform, input: 0, transform: {translation: [-6.479, 3.591, 2.275]}}
+        - {type: transform, input: 0, transform: {translation: [-1.619, 3.591, 2.195]}}
+        - {type: transform, input: 0, transform: {translation: [10.192, 3.591, 2.209]}}
+        - {type: join, inputs: [1, 2, 3]}
+      output: 4
+  - op: geo_node_graph
+    id: lantern_trim
+    label: "Copper lantern frames"
+    transform: {translation: [0, 0, 0]}
+    material: {name: brass, base_color: [0.85, 0.475, 0.118, 1], roughness: 0.29, metallic: 0.69}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.033, 0.521, 0.043]}}
+        - {type: transform, input: 0, transform: {translation: [-6.3298, 3.277, 2.4242], rotation_deg: [9, 45, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-6.3298, 3.277, 2.1258], rotation_deg: [9, 135, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-6.6282, 3.277, 2.1258], rotation_deg: [9, 225, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-6.6282, 3.277, 2.4242], rotation_deg: [9, 315, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-1.4698, 3.277, 2.3442], rotation_deg: [9, 45, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-1.4698, 3.277, 2.0458], rotation_deg: [9, 135, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-1.7682, 3.277, 2.0458], rotation_deg: [9, 225, 0]}}
+        - {type: transform, input: 0, transform: {translation: [-1.7682, 3.277, 2.3442], rotation_deg: [9, 315, 0]}}
+        - {type: transform, input: 0, transform: {translation: [10.3412, 3.277, 2.3582], rotation_deg: [9, 45, 0]}}
+        - {type: transform, input: 0, transform: {translation: [10.3412, 3.277, 2.0598], rotation_deg: [9, 135, 0]}}
+        - {type: transform, input: 0, transform: {translation: [10.0428, 3.277, 2.0598], rotation_deg: [9, 225, 0]}}
+        - {type: transform, input: 0, transform: {translation: [10.0428, 3.277, 2.3582], rotation_deg: [9, 315, 0]}}
+        - {type: join, inputs: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]}
+      output: 13
+  - op: geo_node_graph
+    id: wire
+    label: "Festoon cable"
+    transform: {translation: [0, 0, 0]}
+    material: {name: iron, base_color: [0.03, 0.044, 0.064, 1], roughness: 0.31, metallic: 0.72}
+    graph:
+      nodes:
+        - {type: spline_sweep, profile: [[-0.012, -0.012], [0.012, -0.012], [0.012, 0.012], [-0.012, 0.012]], path: [[-12.11, 6.691, 1.149], [-10.42283, 6.15572, 1.089], [-8.73567, 5.81489, 1.04508], [-7.0485, 5.6685, 1.029], [-5.36133, 5.71656, 1.04508], [-3.67417, 5.95906, 1.089], [-1.987, 6.396, 1.149]], subdivisions: 4}
+        - {type: spline_sweep, profile: [[-0.012, -0.012], [0.012, -0.012], [0.012, 0.012], [-0.012, 0.012]], path: [[0.443, 6.541, 1.231], [2.23417, 5.88672, 1.171], [4.02533, 5.42689, 1.12708], [5.8165, 5.1615, 1.111], [7.60767, 5.09056, 1.12708], [9.39883, 5.21406, 1.171], [11.19, 5.532, 1.231]], subdivisions: 4}
+        - {type: join, inputs: [0, 1]}
+      output: 2
+  - op: geo_node_graph
+    id: drops
+    label: "Light fittings"
+    transform: {translation: [0, 0, 0]}
+    material: {name: brass, base_color: [0.85, 0.475, 0.118, 1], roughness: 0.29, metallic: 0.69}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: cylinder, radius: 0.014, height: 0.21, segments: 6}}
+        - {type: transform, input: 0, transform: {translation: [-11.8991, 6.50846, 1.14115]}}
+        - {type: primitive, primitive: {type: cylinder, radius: 0.014, height: 0.113, segments: 6}}
+        - {type: transform, input: 2, transform: {translation: [-11.47731, 6.41098, 1.12559]}}
+        - {type: transform, input: 2, transform: {translation: [-11.05552, 6.27716, 1.11043]}}
+        - {type: transform, input: 0, transform: {translation: [-10.63373, 6.107, 1.09593]}}
+        - {type: transform, input: 2, transform: {translation: [-10.21194, 6.04598, 1.08233]}}
+        - {type: transform, input: 2, transform: {translation: [-9.79015, 5.94862, 1.06988]}}
+        - {type: transform, input: 0, transform: {translation: [-9.36835, 5.81491, 1.05878]}}
+        - {type: transform, input: 2, transform: {translation: [-8.94656, 5.79036, 1.04922]}}
+        - {type: transform, input: 2, transform: {translation: [-8.52477, 5.72946, 1.04138]}}
+        - {type: transform, input: 0, transform: {translation: [-8.10298, 5.63221, 1.03537]}}
+        - {type: transform, input: 2, transform: {translation: [-7.68119, 5.64411, 1.03131]}}
+        - {type: transform, input: 2, transform: {translation: [-7.2594, 5.61966, 1.02926]}}
+        - {type: transform, input: 0, transform: {translation: [-6.8376, 5.55887, 1.02926]}}
+        - {type: transform, input: 2, transform: {translation: [-6.41581, 5.60723, 1.03131]}}
+        - {type: transform, input: 2, transform: {translation: [-5.99402, 5.61925, 1.03537]}}
+        - {type: transform, input: 0, transform: {translation: [-5.57223, 5.59491, 1.04138]}}
+        - {type: transform, input: 2, transform: {translation: [-5.15044, 5.67973, 1.04922]}}
+        - {type: transform, input: 2, transform: {translation: [-4.72865, 5.72821, 1.05878]}}
+        - {type: transform, input: 0, transform: {translation: [-4.30685, 5.74033, 1.06988]}}
+        - {type: transform, input: 2, transform: {translation: [-3.88506, 5.86161, 1.08233]}}
+        - {type: transform, input: 2, transform: {translation: [-3.46327, 5.94654, 1.09593]}}
+        - {type: transform, input: 0, transform: {translation: [-3.04148, 5.99512, 1.11043]}}
+        - {type: transform, input: 2, transform: {translation: [-2.61969, 6.15286, 1.12559]}}
+        - {type: transform, input: 2, transform: {translation: [-2.1979, 6.27425, 1.14115]}}
+        - {type: transform, input: 0, transform: {translation: [0.6669, 6.34358, 1.22315]}}
+        - {type: transform, input: 2, transform: {translation: [1.11469, 6.21636, 1.20759]}}
+        - {type: transform, input: 2, transform: {translation: [1.56248, 6.05279, 1.19243]}}
+        - {type: transform, input: 0, transform: {translation: [2.01027, 5.85287, 1.17793]}}
+        - {type: transform, input: 2, transform: {translation: [2.45806, 5.76211, 1.16433]}}
+        - {type: transform, input: 2, transform: {translation: [2.90585, 5.635, 1.15188]}}
+        - {type: transform, input: 0, transform: {translation: [3.35365, 5.47154, 1.14078]}}
+        - {type: transform, input: 2, transform: {translation: [3.80144, 5.41723, 1.13122]}}
+        - {type: transform, input: 2, transform: {translation: [4.24923, 5.32658, 1.12338]}}
+        - {type: transform, input: 0, transform: {translation: [4.69702, 5.19958, 1.11737]}}
+        - {type: transform, input: 2, transform: {translation: [5.14481, 5.18173, 1.11331]}}
+        - {type: transform, input: 2, transform: {translation: [5.5926, 5.12754, 1.11126]}}
+        - {type: transform, input: 0, transform: {translation: [6.0404, 5.037, 1.11126]}}
+        - {type: transform, input: 2, transform: {translation: [6.48819, 5.05561, 1.11331]}}
+        - {type: transform, input: 2, transform: {translation: [6.93598, 5.03787, 1.11737]}}
+        - {type: transform, input: 0, transform: {translation: [7.38377, 4.98379, 1.12338]}}
+        - {type: transform, input: 2, transform: {translation: [7.83156, 5.03886, 1.13122]}}
+        - {type: transform, input: 2, transform: {translation: [8.27935, 5.05758, 1.14078]}}
+        - {type: transform, input: 0, transform: {translation: [8.72715, 5.03996, 1.15188]}}
+        - {type: transform, input: 2, transform: {translation: [9.17494, 5.13148, 1.16433]}}
+        - {type: transform, input: 2, transform: {translation: [9.62273, 5.18666, 1.17793]}}
+        - {type: transform, input: 0, transform: {translation: [10.07052, 5.2055, 1.19243]}}
+        - {type: transform, input: 2, transform: {translation: [10.51831, 5.33348, 1.20759]}}
+        - {type: transform, input: 2, transform: {translation: [10.9661, 5.42512, 1.22315]}}
+        - {type: join, inputs: [1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49]}
+      output: 50
+  - op: geo_node_graph
+    id: golden_festoon
+    label: "Festival lights"
+    transform: {translation: [0, 0, 0]}
+    material: {name: bulb, base_color: [1, 0.86, 0.33, 1], roughness: 0.16, metallic: 0.1, emissive: [23, 8, 1.74]}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: icosphere, radius: 0.059, subdivisions: 1}}
+        - {type: transform, input: 0, transform: {translation: [-11.8991, 6.36646, 1.14115]}}
+        - {type: transform, input: 0, transform: {translation: [-11.47731, 6.31748, 1.12559]}}
+        - {type: transform, input: 0, transform: {translation: [-10.63373, 5.965, 1.09593]}}
+        - {type: transform, input: 0, transform: {translation: [-10.21194, 5.95248, 1.08233]}}
+        - {type: transform, input: 0, transform: {translation: [-9.79015, 5.85512, 1.06988]}}
+        - {type: transform, input: 0, transform: {translation: [-8.94656, 5.69686, 1.04922]}}
+        - {type: transform, input: 0, transform: {translation: [-8.52477, 5.63596, 1.04138]}}
+        - {type: transform, input: 0, transform: {translation: [-8.10298, 5.49021, 1.03537]}}
+        - {type: transform, input: 0, transform: {translation: [-7.2594, 5.52616, 1.02926]}}
+        - {type: transform, input: 0, transform: {translation: [-6.8376, 5.41687, 1.02926]}}
+        - {type: transform, input: 0, transform: {translation: [-6.41581, 5.51373, 1.03131]}}
+        - {type: transform, input: 0, transform: {translation: [-5.57223, 5.45291, 1.04138]}}
+        - {type: transform, input: 0, transform: {translation: [-5.15044, 5.58623, 1.04922]}}
+        - {type: transform, input: 0, transform: {translation: [-4.72865, 5.63471, 1.05878]}}
+        - {type: transform, input: 0, transform: {translation: [-3.88506, 5.76811, 1.08233]}}
+        - {type: transform, input: 0, transform: {translation: [-3.46327, 5.85304, 1.09593]}}
+        - {type: transform, input: 0, transform: {translation: [-3.04148, 5.85312, 1.11043]}}
+        - {type: transform, input: 0, transform: {translation: [-2.1979, 6.18075, 1.14115]}}
+        - {type: transform, input: 0, transform: {translation: [0.6669, 6.20158, 1.22315]}}
+        - {type: transform, input: 0, transform: {translation: [1.11469, 6.12286, 1.20759]}}
+        - {type: transform, input: 0, transform: {translation: [2.01027, 5.71087, 1.17793]}}
+        - {type: transform, input: 0, transform: {translation: [2.45806, 5.66861, 1.16433]}}
+        - {type: transform, input: 0, transform: {translation: [2.90585, 5.5415, 1.15188]}}
+        - {type: transform, input: 0, transform: {translation: [3.80144, 5.32373, 1.13122]}}
+        - {type: transform, input: 0, transform: {translation: [4.24923, 5.23308, 1.12338]}}
+        - {type: transform, input: 0, transform: {translation: [4.69702, 5.05758, 1.11737]}}
+        - {type: transform, input: 0, transform: {translation: [5.5926, 5.03404, 1.11126]}}
+        - {type: transform, input: 0, transform: {translation: [6.0404, 4.895, 1.11126]}}
+        - {type: transform, input: 0, transform: {translation: [6.48819, 4.96211, 1.11331]}}
+        - {type: transform, input: 0, transform: {translation: [7.38377, 4.84179, 1.12338]}}
+        - {type: transform, input: 0, transform: {translation: [7.83156, 4.94536, 1.13122]}}
+        - {type: transform, input: 0, transform: {translation: [8.27935, 4.96408, 1.14078]}}
+        - {type: transform, input: 0, transform: {translation: [9.17494, 5.03798, 1.16433]}}
+        - {type: transform, input: 0, transform: {translation: [9.62273, 5.09316, 1.17793]}}
+        - {type: transform, input: 0, transform: {translation: [10.07052, 5.0635, 1.19243]}}
+        - {type: transform, input: 0, transform: {translation: [10.9661, 5.33162, 1.22315]}}
+        - {type: join, inputs: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]}
+      output: 37
+  - op: geo_node_graph
+    id: cyan_festoon
+    label: "Ice lights"
+    transform: {translation: [0, 0, 0]}
+    material: {name: teal, base_color: [0.1, 0.76, 0.86, 1], roughness: 0.2, metallic: 0.05, emissive: [0.12, 3.31, 3.26]}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: icosphere, radius: 0.059, subdivisions: 1}}
+        - {type: transform, input: 0, transform: {translation: [-11.05552, 6.18366, 1.11043]}}
+        - {type: transform, input: 0, transform: {translation: [-9.36835, 5.67291, 1.05878]}}
+        - {type: transform, input: 0, transform: {translation: [-7.68119, 5.55061, 1.03131]}}
+        - {type: transform, input: 0, transform: {translation: [-5.99402, 5.52575, 1.03537]}}
+        - {type: transform, input: 0, transform: {translation: [-4.30685, 5.59833, 1.06988]}}
+        - {type: transform, input: 0, transform: {translation: [-2.61969, 6.05936, 1.12559]}}
+        - {type: transform, input: 0, transform: {translation: [1.56248, 5.95929, 1.19243]}}
+        - {type: transform, input: 0, transform: {translation: [3.35365, 5.32954, 1.14078]}}
+        - {type: transform, input: 0, transform: {translation: [5.14481, 5.08823, 1.11331]}}
+        - {type: transform, input: 0, transform: {translation: [6.93598, 4.94437, 1.11737]}}
+        - {type: transform, input: 0, transform: {translation: [8.72715, 4.89796, 1.15188]}}
+        - {type: transform, input: 0, transform: {translation: [10.51831, 5.23998, 1.20759]}}
+        - {type: join, inputs: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]}
+      output: 13
+
+  # 08 / Gravity, not a baked pose: parcel centres settle onto the platform
+  - op: create_part
+    id: parcel
+    label: "Wrapped parcel"
+    primitive: {type: box, size: [0.431, 0.402, 0.395]}
+    transform: {translation: [-3.215, 1.293, 2.011]}
+    material: {name: lacquer, base_color: [0.965, 0.017, 0.005, 1], roughness: 0.31, metallic: 0.105}
+  - op: create_part
+    id: box
+    label: "Small present"
+    primitive: {type: box, size: [0.343, 0.28, 0.354]}
+    transform: {translation: [-2.679, 0.839, 2.237]}
+    material: {name: caramel, base_color: [0.8, 0.274, 0.029, 1], roughness: 0.4, metallic: 0.22}
+  - {op: physics_sim, parts: [parcel, box], steps: 64, config: {contact: {floor_z_m: 0.2, restitution: 0}}}
+  - op: geo_node_graph
+    id: parcel_ribbon
+    label: "Silk ribbon"
+    parent: parcel
+    transform: {translation: [0, 0, 0]}
+    material: {name: cream, base_color: [0.985, 0.738, 0.396, 1], roughness: 0.35, metallic: 0.11}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.445, 0.047, 0.407]}}
+        - {type: transform, input: 0, transform: {translation: [0, 0, 0]}}
+        - {type: primitive, primitive: {type: box, size: [0.053, 0.414, 0.407]}}
+        - {type: transform, input: 2, transform: {translation: [0, 0, 0]}}
+        - {type: join, inputs: [1, 3]}
+      output: 4
+  - op: geo_node_graph
+    id: box_ribbon
+    label: "Silk ribbon"
+    parent: box
+    transform: {translation: [0, 0, 0]}
+    material: {name: cream, base_color: [0.985, 0.738, 0.396, 1], roughness: 0.35, metallic: 0.11}
+    contact_role: surface_attached
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [0.357, 0.047, 0.366]}}
+        - {type: transform, input: 0, transform: {translation: [0, 0, 0]}}
+        - {type: primitive, primitive: {type: box, size: [0.053, 0.292, 0.366]}}
+        - {type: transform, input: 2, transform: {translation: [0, 0, 0]}}
+        - {type: join, inputs: [1, 3]}
+      output: 4
+
+  # 09 / Distant moon and two independently seeded snow curtains
+  - op: create_part
+    id: moon
+    label: "Honey moon"
+    primitive: {type: icosphere, radius: 1.59, subdivisions: 3}
+    transform: {translation: [-17.02, 13.7, -20.2]}
+    material: {name: moon, base_color: [0.93, 0.73, 0.49, 1], roughness: 0.5, metallic: 0.07, emissive: [6.32, 3.33, 1.47]}
+  - op: geo_node_graph
+    id: far_snow
+    label: "Powder drift"
+    transform: {translation: [1.2, 6.117, 2.871], rotation_deg: [90, 0, 0]}
+    material: {name: dust, base_color: [0.9, 0.95, 1, 1], roughness: 0.4, metallic: 0, emissive: [0.82, 1.1, 1.42]}
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [22, 0.033, 12]}}
+        - {type: primitive, primitive: {type: icosphere, radius: 0.0146, subdivisions: 0}}
+        - {type: scatter, surface: 0, instance: 1, count: 294, min_distance: 0.213, slope_deg: [0, 1], seed: 735}
+      output: 2
+  - op: geo_node_graph
+    id: snowfall
+    label: "Falling snow"
+    transform: {translation: [1.2, 6.117, 6.56], rotation_deg: [90, 0, 0]}
+    material: {name: flakes, base_color: [0.98, 0.99, 1, 1], roughness: 0.4, metallic: 0, emissive: [1.68, 1.89, 2.34]}
+    graph:
+      nodes:
+        - {type: primitive, primitive: {type: box, size: [22, 0.033, 12]}}
+        - {type: primitive, primitive: {type: icosphere, radius: 0.019, subdivisions: 0}}
+        - {type: scatter, surface: 0, instance: 1, count: 148, min_distance: 0.213, slope_deg: [0, 1], seed: 806}
+      output: 2
+
+  # 10 / Procedural snow crystals and warm running-bond masonry in world metres
+  - op: assign_shader_graph
+    binding:
+      material: snow
+      graph:
+        nodes:
+          - {type: noise, scale: 7.3, octaves: 4, seed: 35}
+          - {type: color_ramp, factor: {node: 0}, stops: [{at: 0.15, linear_rgb: [0.58, 0.643, 0.824]}, {at: 0.71, linear_rgb: [0.97, 0.99, 1]}]}
+          - {type: principled_bsdf, base_color: {node: 1}, roughness: {constant: 0.886}, metallic: {constant: 0}, subsurface: {weight: {constant: 0.091}, radius_m: [0.014, 0.022, 0.026]}, transmission: {weight: {constant: 0}, ior: 1.31}}
+        surface: 2
+        world: {hdri_key: studio7, lighting_strength: 0.31, camera_backdrop: {constant: [0.011, 0.015, 0.04]}}
+  - op: assign_shader_graph
+    binding:
+      material: masonry
+      graph:
+        nodes:
+          - {type: brick, size_m: [0.376, 0.174], mortar_m: 0.016, seed: 411}
+          - {type: color_ramp, factor: {node: 0}, stops: [{at: 0, linear_rgb: [0.414, 0.258, 0.164]}, {at: 0.47, linear_rgb: [0.22, 0.031, 0.013]}, {at: 0.72, linear_rgb: [0.259, 0.046, 0.022]}, {at: 1, linear_rgb: [0.738, 0.183, 0.05]}]}
+          - {type: principled_bsdf, base_color: {node: 1}, roughness: {constant: 0.781}, metallic: {constant: 0}, subsurface: {weight: {constant: 0}, radius_m: [0.014, 0.022, 0.026]}, transmission: {weight: {constant: 0}, ior: 1.31}}
+        surface: 2
+        world: {hdri_key: studio7, lighting_strength: 0.168, camera_backdrop: {constant: [0.011, 0.015, 0.04]}}

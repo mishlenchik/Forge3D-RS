@@ -437,6 +437,17 @@ pub(crate) fn draw(
     name: Option<&str>,
     viewport: bool,
 ) -> Result<Frame> {
+    draw_sampled(model, width, height, studio, name, viewport, None)
+}
+pub(crate) fn draw_sampled(
+    model: &Model,
+    width: usize,
+    height: usize,
+    studio: &mut Studio,
+    name: Option<&str>,
+    viewport: bool,
+    samples: Option<u32>,
+) -> Result<Frame> {
     let scene = model.scene;
     scene.validate_declarative()?;
     let lens = match name {
@@ -456,7 +467,18 @@ pub(crate) fn draw(
         height
     };
     let y0 = (height - fh) / 2;
-    let ss = if fw * fh <= 530_000 { 2 } else { 1 };
+    let ss = match samples {
+        Some(4) if fw * fh > 3_000_000 => {
+            return Err(ForgeError(
+                "four-sample beauty limited to 3 MP output".into(),
+            ))
+        }
+        Some(4) => 2,
+        Some(1) => 1,
+        Some(_) => return Err(ForgeError("beauty samples must be 1 or 4".into())),
+        None if fw * fh <= 530_000 => 2,
+        None => 1,
+    };
     let (w, h) = (fw * ss, fh * ss);
     let cam = camera(model, lens, Vec2::new(w as f32, h as f32));
     let env = scene.environment.clone().unwrap_or_default();

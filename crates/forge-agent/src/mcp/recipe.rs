@@ -52,12 +52,13 @@ pub(super) fn environment() -> Value {
             "sky_color":vector(3,nonnegative()),"sky_top":vector(3,nonnegative()),
             "hdri_preset":name(),"hdri_path":name(),
             "exposure":scalar_limits(-32.,32.),"fog_density":nonnegative(),
+            "fog_height_falloff":nonnegative(),"fog_base_height":number(),
             "fog_color":vector(3,nonnegative()),"world_light_path":{"type":"boolean"}
         }),
         &[],
     );
     e["not"] = json!({"required":["hdri_preset","hdri_path"]});
-    e["description"] = text("Linear RGB bottom and optional top; exposure in stops, fog density in inverse metres. Use only one HDRI source.");
+    e["description"] = text("Linear RGB bottom and optional top; exposure in stops. Fog density and exponential height falloff in inverse metres, base height in world Y metres. Use only one HDRI source.");
     e
 }
 pub(super) fn light() -> Value {
@@ -140,6 +141,21 @@ fn shader_nodes() -> Value {
             ],
             &["scale", "jitter", "seed"],
         ),
+        tagged(
+            "brick",
+            &[
+                (
+                    "size_m",
+                    vector(2, json!({"type":"number","exclusiveMinimum":0})),
+                ),
+                (
+                    "mortar_m",
+                    json!({"type":"number","minimum":0,"description":"Joint width in metres, less than half the shorter side."}),
+                ),
+                ("seed", integer_range(0, u32::MAX)),
+            ],
+            &["size_m", "mortar_m"],
+        ),
         tagged("curvature_pointiness", &[("gain", scale)], &["gain"]),
         tagged(
             "color_ramp",
@@ -207,36 +223,39 @@ pub(super) fn binding() -> Value {
     b
 }
 
+pub(super) const OPS: &[&str] = &[
+    "create_part",
+    "geo_node_graph",
+    "physics_sim",
+    "transform_part",
+    "apply_modifier",
+    "add_modifier",
+    "remove_modifier",
+    "move_modifier",
+    "offset_face_uv",
+    "set_socket",
+    "attach_part",
+    "boolean_op",
+    "set_material",
+    "set_environment",
+    "add_light",
+    "set_camera",
+    "apply_decal",
+    "assign_shader_graph",
+    "sculpt_stroke",
+    "sculpt_stamp",
+    "remesh_isotropic",
+    "manage_sculpt_layer",
+    "manage_mask_region",
+    "pose_joint",
+    "checkpoint",
+    "rollback",
+];
+
 /// Includes every executable Command, not just the initial MCP profile.
 /// Tool wrappers, path-taking exporters, and profile changes are not recipes.
 pub fn recipe_schema() -> Value {
     use McpToolsetProfile::{Core, RigAnim, Sculpt};
-    const OPS: &[&str] = &[
-        "create_part",
-        "transform_part",
-        "apply_modifier",
-        "add_modifier",
-        "remove_modifier",
-        "move_modifier",
-        "offset_face_uv",
-        "set_socket",
-        "attach_part",
-        "boolean_op",
-        "set_material",
-        "set_environment",
-        "add_light",
-        "set_camera",
-        "apply_decal",
-        "assign_shader_graph",
-        "sculpt_stroke",
-        "sculpt_stamp",
-        "remesh_isotropic",
-        "manage_sculpt_layer",
-        "manage_mask_region",
-        "pose_joint",
-        "checkpoint",
-        "rollback",
-    ];
     let mut defs = serde_json::Map::new();
     for profile in [Core, Sculpt, RigAnim] {
         let Value::Array(items) = schemas(profile) else {
@@ -286,15 +305,19 @@ pub fn recipe_schema() -> Value {
     doc
 }
 
+pub(super) fn handshake() -> Vec<Value> {
+    vec![
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":VERSION,"capabilities":{},"clientInfo":{"name":"forge3d-example","version":env!("CARGO_PKG_VERSION")}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+    ]
+}
+
 /// Emit newline-ready MCP calls from the same literal as the YAML example.
 /// No external scripting language, copied shader graphs or placeholder IDs.
 pub fn example_requests() -> Result<Vec<Value>> {
     let example: Value = serde_yaml::from_str(YAML_EXAMPLE).map_err(|e| err(e.to_string()))?;
-    let mut requests = vec![
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":VERSION,"capabilities":{},"clientInfo":{"name":"forge3d-example","version":env!("CARGO_PKG_VERSION")}}}),
-        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
-    ];
+    let mut requests = handshake();
+    requests.push(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
     let mut call = |op: &str, args: Value| {
         let id = requests.len();
         requests.push(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":op,"arguments":args}}));
@@ -339,7 +362,7 @@ mod tests {
     #[test]
     fn schema_matches_command_discovery_and_reference_recipe() {
         let schema = recipe_schema();
-        assert_eq!(schema["$defs"].as_object().unwrap().len(), 24);
+        assert_eq!(schema["$defs"].as_object().unwrap().len(), 26);
         let example: Value = serde_yaml::from_str(YAML_EXAMPLE).unwrap();
         let mut s = Session::new("Dusk");
         for item in example["commands"].as_array().unwrap() {
@@ -373,6 +396,20 @@ mod tests {
         call(&mut s, "add_light", json!({"light":{"name":"moon"}})).unwrap();
         let initial = s.revision();
         for (op, args) in [
+            (
+                "render_preview",
+                json!({"path":"bad.png","beauty":true,"label_page":1}),
+            ),
+            ("render_preview", json!({"path":"bad.png","samples":4})),
+            (
+                "render_preview",
+                json!({"path":"bad.png","beauty":true,"samples":2}),
+            ),
+            ("render_preview", json!({"path":"bad.png","label_page":0})),
+            (
+                "render_preview",
+                json!({"path":"bad.png","label_page":1,"overlays":{}}),
+            ),
             (
                 "set_environment",
                 json!({"environment":{"hdri_path":"../bad.hdr"}}),

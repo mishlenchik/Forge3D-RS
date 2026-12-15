@@ -89,7 +89,8 @@ pub fn render_diagnostic_sheet(scene: &Scene, path: &Path, options: &RenderOptio
 
 /// Same as [render_diagnostic_sheet], but returns the device that finished shading.
 pub fn render_with_backend(scene: &Scene, path: &Path, options: &RenderOptions) -> Result<Backend> {
-    sheet_backend(scene, path, options, Some(&SculptOverlays::default()))
+    sheet_backend(scene, path, options, Some(&SculptOverlays::default()), 1)
+        .map(|(backend, _)| backend)
 }
 
 /// Project symmetry and measured section curves provided in world metres.
@@ -120,7 +121,7 @@ pub fn render_sheet_with_mode(
     mode: RenderOverlayMode,
 ) -> Result<()> {
     let guides = (mode == RenderOverlayMode::DiagnosticViewport).then_some(overlays);
-    sheet_backend(scene, path, options, guides).map(|_| ())
+    sheet_backend(scene, path, options, guides, 1).map(|_| ())
 }
 
 fn sheet_backend(
@@ -128,7 +129,8 @@ fn sheet_backend(
     path: &Path,
     options: &RenderOptions,
     overlays: Option<&SculptOverlays>,
-) -> Result<Backend> {
+    label_page: usize,
+) -> Result<(Backend, usize)> {
     validate_size(options)?;
     if overlays.is_some_and(|overlays| {
         !overlays.symmetry_offset.is_finite()
@@ -146,15 +148,16 @@ fn sheet_backend(
     }
     let model = mesh::Model::new(scene)?;
     let mut studio = studio::Studio::new();
-    let rgb = drawing::sheet(
+    let (rgb, pages) = drawing::sheet(
         &model,
         options.width as usize,
         options.height as usize,
         &mut studio,
         overlays,
+        label_page,
     )?;
     save_png(path, options, &rgb)?;
-    Ok(studio.backend())
+    Ok((studio.backend(), pages))
 }
 
 /// Full-bleed studio image. Fit the geometry in its current pose, without
@@ -468,26 +471,51 @@ pub fn render_beauty(
     options: &RenderOptions,
     camera: Option<&str>,
 ) -> Result<Backend> {
+    render_beauty_sampled(scene, path, options, camera, None).map(|(backend, _)| backend)
+}
+
+/// A single setting controls deterministic 2×2 grid supersampling for both
+/// CPU and wgpu. Limit the full-resolution intermediate to twelve megapixels.
+pub fn render_beauty_sampled(
+    scene: &Scene,
+    path: &Path,
+    options: &RenderOptions,
+    camera: Option<&str>,
+    samples: Option<u32>,
+) -> Result<(Backend, u32)> {
+    validate_single(options)?;
+    let pixels = options.width * options.height;
+    let samples = samples.unwrap_or(if pixels <= 530_000 { 4 } else { 1 });
+    if !matches!(samples, 1 | 4) {
+        return Err(ForgeError("beauty samples must be 1 or 4".into()));
+    }
+    if samples == 4 && pixels > 3_000_000 {
+        return Err(ForgeError(
+            "four-sample beauty limited to 3 MP output".into(),
+        ));
+    }
     let mut studio = studio::Studio::new();
-    let rgb = beauty_pixels(scene, options, camera, &mut studio)?;
+    let rgb = beauty_pixels(scene, options, camera, &mut studio, Some(samples))?;
     save_png(path, options, &rgb)?;
-    Ok(studio.backend())
+    Ok((studio.backend(), samples))
 }
 fn beauty_pixels(
     scene: &Scene,
     options: &RenderOptions,
     camera: Option<&str>,
     studio: &mut studio::Studio,
+    samples: Option<u32>,
 ) -> Result<Vec<u8>> {
     validate_single(options)?;
     let model = mesh::Model::new(scene)?;
-    Ok(raster::scene::draw(
+    Ok(raster::scene::draw_sampled(
         &model,
         options.width as usize,
         options.height as usize,
         studio,
         camera,
         false,
+        samples,
     )?
     .rgb)
 }
@@ -506,7 +534,7 @@ pub fn render_native_beauty_on(
             return Err(ForgeError("expected GPU vendor and model".into()));
         }
         let mut studio = studio::Studio::hardware(Some((vendor, device_name)))?;
-        let rgb = beauty_pixels(scene, options, camera, &mut studio)?;
+        let rgb = beauty_pixels(scene, options, camera, &mut studio, None)?;
         let info = studio.verified_hardware()?;
         save_png(path, options, &rgb)?;
         Ok(info)
@@ -524,15 +552,37 @@ pub fn render_diagnostic_camera(
     options: &RenderOptions,
     camera: Option<&str>,
 ) -> Result<Backend> {
-    let Some(name) = camera else {
-        return render_with_backend(scene, path, options);
-    };
-    let mut selected = scene.clone();
-    let idx = scene
-        .cameras
-        .iter()
-        .position(|c| c.name == name)
-        .ok_or_else(|| ForgeError(format!("unknown camera {name:?}")))?;
-    selected.cameras.swap(0, idx);
-    render_with_backend(&selected, path, options)
+    render_diagnostic_page(scene, path, options, camera, 1).map(|(backend, _)| backend)
+}
+
+/// One-based label page for 01 Studio. Returns the backend and number of
+/// available pages. Invalid page numbers do not create or replace an image.
+pub fn render_diagnostic_page(
+    scene: &Scene,
+    path: &Path,
+    options: &RenderOptions,
+    camera: Option<&str>,
+    page: usize,
+) -> Result<(Backend, usize)> {
+    if page == 0 {
+        return Err(ForgeError("label pages start at 1".into()));
+    }
+    let mut selected = std::borrow::Cow::Borrowed(scene);
+    if let Some(name) = camera {
+        let idx = scene
+            .cameras
+            .iter()
+            .position(|c| c.name == name)
+            .ok_or_else(|| ForgeError(format!("unknown camera {name:?}")))?;
+        if idx != 0 {
+            selected.to_mut().cameras.swap(0, idx);
+        }
+    }
+    sheet_backend(
+        &selected,
+        path,
+        options,
+        Some(&SculptOverlays::default()),
+        page,
+    )
 }

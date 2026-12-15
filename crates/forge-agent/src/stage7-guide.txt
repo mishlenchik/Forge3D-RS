@@ -15,6 +15,8 @@ description: Use Forge3D-RS for 3D modeling, retopology, sculpting, layered 3D p
 
 ## Author a scene without reading Rust
 
+For small contexts, start with `forge3d schema --list`. Select one command with `forge3d schema --op physics_sim`. Add `--format yaml-example` for a runnable scene or `--format mcp-example` for calls in a **fresh** session. These focused examples create no files. MCP `prompts/get` with `{"name":"forge3d_recipe"}` returns the same catalog. Add `"arguments":{"op":"physics_sim"}` to see prerequisites and an example call without running it.
+
 Generate a complete YAML recipe, its Draft 2020-12 schema, and the same example as executable MCP JSON lines. Run from a fresh directory with `forge3d` on PATH. The CLI examples below use a POSIX shell and a separate empty MCP output directory.
 
 ```sh
@@ -44,7 +46,13 @@ The last command creates `dusk-beauty.png`, `dusk-diagnostic.png` and `dusk.glb`
 - `assign_shader_graph.binding`: choose `part` or `material`, then `graph`. Sockets are `{constant: 0.8}`, `{constant: [1, 1, 1]}` or `{node: 0}` referring to earlier producers. `surface` points to the final BSDF. Part bindings override material bindings.
 - `apply_decal.decal`: give `target` and `face` (e.g. `pos_z`), normalized bottom-left `center` and `size`, then one `pattern` (rings, snowflakes, stripes, stencil) or local `image` (still PNG). For a stencil, supply equal-width `stencil` rows of `#` and `.`. Paths are relative to the recipe or MCP root. Use `face: uv` only on UV-mapped meshes.
 
-The repository example is `examples/winter_city_v08.yaml`. Use camera `street` and the same validate/render/export sequence. Internal studies live under `forge3d bench --help`.
+- `geo_node_graph`: supply an `id` and `graph: {nodes: [...], output: 0}`. Use 1–256 nodes and reference earlier indices. Node types: `primitive`, `transform`, `modifier`, `boolean`, `join`, `spline_sweep`, `loft`, `recursive`, `city`, `terrain` and `scatter`. Scatter emits instances only; join the source back in to retain it. Set a seed for repeatable layouts.
+- `physics_sim`: give `parts` (1 kg each) **or** `bodies` (`rigid`, `cloth`, `soft_body`), plus `steps`. Use 1–64 bodies and 1–4096 steps; work budgets also apply. Use closed convex shapes for moving rigid bodies. An optional `collider` names a static mesh. State vectors and `floor_z_m` follow simulation Z-up. Translation and rotation curve bindings use engine world Y-up, in metres and radians respectively. Bound rigid parts become kinematic. Cloth drives require pins. The pose is baked into the scene, not saved as a timeline. See `examples/hanging_sleeve.yaml`.
+- For snow, feed `noise` to a color ramp. For running-bond masonry use `{type: brick, size_m: [0.376, 0.174], mortar_m: 0.016, seed: 411}`. The scalar is zero at a joint and 0.72–1 inside a brick. Projection uses the dominant world normal. Mortar must be less than half the shorter side. Height fog uses `fog_density` at world Y=`fog_base_height`, decaying upward with `fog_height_falloff` per metre.
+- `propose_next_action` accepts `focus` values `visual`, `lighting`, `framing`, `composition` and `wall_thickness` in addition to geometry, paint and animation. Pass `camera`, `part`, `aspect_ratio` and `min_wall_m` as needed. These estimates use scene data, not image recognition. To preview bounded repairs, pass `auto_fix: true` with `commands` to `plan_scene_edit`. Review the suggested changes and remaining warnings before sending **only** `planHash`. Always inspect an actual render before delivery.
+- For cleaner edges, use `render_preview` with `beauty: true, samples: 4` (at most 3 MP output) or `--beauty --samples 4`. Choose `samples: 1` for fast iteration. With diagnostics, use one-based `label_page` and read `label_pages`. Overlay requests use the default diagnostic view.
+
+The full reference is `examples/winter_city_showcase.yaml`. Validate it, render `street` in beauty and diagnostic modes, export `city.glb`, then check `forge3d preview --snapshot city.glb mural.png --camera postcard --mode albedo`. That last command reads the exported embedded maps through the Studio rasterizer without opening a window. It is not a replacement for the lit beauty frame. For the original street use `examples/winter_city_v08.yaml`. Internal studies live under `forge3d bench --help`.
 
 ## Working systems map
 
@@ -53,7 +61,7 @@ The repository example is `examples/winter_city_v08.yaml`. Use camera `street` a
 | Geometry | Pure-Rust B-Mesh-style polygon editing uses half-edges. Keep Bevel, Solidify, Mirror, Array, Catmull-Clark and weighted normals in the non-destructive modifier stack. Connect parts with sockets. |
 | Sculpt and retopology | BVH raycasts, local Dyntopo, masks and sculpt layers. Rust `sketch_to_mesh` creates watertight ribbons and tubes. Auto-Retopology places joint loops; Barramundi Fish yielded 1,942/2,316 quads (83.85%), not a universal ratio. |
 | Surface | GPU 3D paint, stencils, Smudge, Multiply, Overlay, SoftLight and directional bristles. Inspect padded 2K albedo, roughness, metallic, tangent normal, AO and curvature maps. |
-| Shaders | Bind a typed `ShaderNodeGraph` using `assign_shader_graph` in dependency order: Noise, Voronoi or CurvaturePointiness → ColorRamp → PrincipledBSDF. Validate before compiling to WGSL. SSS is approximate; glass refracts the environment. `WorldLightPath` separates HDRI lighting from the camera backdrop. |
+| Shaders | Bind a typed `ShaderNodeGraph` using `assign_shader_graph` in dependency order: Noise, Brick, Voronoi or CurvaturePointiness → ColorRamp → PrincipledBSDF. Validate before compiling to WGSL. SSS is approximate; glass refracts the environment. `WorldLightPath` separates HDRI lighting from the camera backdrop. |
 | Motion | Auto-rig, IK/FK, F-curves and spring cloth/strap simulation. Convert engine `(x,y,z)` to authored Z-up `(x,-z,y)`. Test 0 mm floor locks only during planted intervals; check the proxy collider independently. Rust exports AV1 in MP4 or WebM. |
 | Viewport | Headless Vulkan uses CPU coverage and GPU shading; interactive Studio is separate. Windows MCP-to-apply p50 was 0.179 ms for 128 part edits, excluding drawing and presentation. |
 

@@ -29,6 +29,11 @@ pub(crate) struct StudioState {
     source_revision: Option<u64>,
 }
 
+impl StudioState {
+    pub(crate) fn protects_surfaces(&self) -> bool {
+        self.imported.is_some() || self.paint.is_some() || self.authored.is_some()
+    }
+}
 struct PaintState {
     rest: Arc<TexturedPbrGlb>,
     imported: EditablePaint,
@@ -689,6 +694,9 @@ pub(crate) fn run(name: &str, args: Value, session: &mut Session, root: &Path) -
 struct Propose {
     focus: Option<String>,
     part: Option<String>,
+    camera: Option<String>,
+    aspect_ratio: Option<f32>,
+    min_wall_m: Option<f32>,
 }
 fn proposal(name: &str, args: Value, rationale: &str) -> Result<Value> {
     let typed = NextActionProposal {
@@ -724,7 +732,27 @@ pub(crate) fn propose(args: Value, session: &Session) -> Result<Value> {
     if name.is_some_and(|id| scene.part(id).is_none()) {
         return Err(err("unknown part"));
     }
+    let review = |focus| {
+        crate::critique::inspect(
+            session,
+            crate::critique::Options {
+                focus,
+                part: name,
+                camera: p.camera.as_deref(),
+                aspect_ratio: p.aspect_ratio,
+                min_wall_m: p.min_wall_m,
+                protect_surfaces: session.active_rig.is_some()
+                    || session.studio.protects_surfaces(),
+            },
+        )
+    };
     match p.focus.as_deref() {
+        Some(focus @ ("lighting"|"framing"|"composition"|"visual"|"wall_thickness"))=>{
+            if let Some((tool,args,reason)) = review(Some(focus))?.next() {
+                return proposal(tool,args,&reason)
+            }
+            return proposal("inspect_scene",json!({}),"No safe automatic correction for this focus. Inspect the authored scene and a render before further editing.");
+        }
         Some("paint") => {
             let visible = scene
                 .parts
@@ -801,7 +829,7 @@ pub(crate) fn propose(args: Value, session: &Session) -> Result<Value> {
             );
         }
         None | Some("geometry") => {}
-        _ => return Err(err("focus must be geometry, paint, or animation")),
+        _ => return Err(err("focus must be geometry, paint, animation, visual, lighting, framing, composition or wall_thickness")),
     }
     let minima = transaction::ground_minima(scene)?;
     if let Some((id, m)) = minima

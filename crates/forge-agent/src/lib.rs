@@ -1,6 +1,7 @@
 //! Deterministic, transactional scene editing and MCP stdio control.
 mod author_sculpt;
 pub mod autopilot;
+mod critique;
 mod live;
 pub mod mcp;
 mod placement;
@@ -15,7 +16,9 @@ mod qa;
 pub mod rig;
 mod uv;
 pub mod workflow;
+mod world;
 pub use qa::QaDiagnostics;
+pub use world::Simulation;
 
 use forge_core::{
     Aabb, ForgeError, KinematicJoint, Material, Mesh, Part, Result, Scene, SculptBrushConfig,
@@ -100,6 +103,25 @@ pub enum Command {
         #[serde(default)]
         placement: Option<Placement>,
     },
+    GeoNodeGraph {
+        id: String,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        parent: Option<String>,
+        #[serde(default)]
+        contact_role: forge_core::ContactRole,
+        #[serde(default)]
+        surface_attached: bool,
+        graph: forge_geom::GeoNodeGraph,
+        #[serde(default)]
+        transform: Transform,
+        #[serde(default)]
+        material: Option<MaterialInput>,
+        #[serde(default)]
+        placement: Option<Placement>,
+    },
+    PhysicsSim(Simulation),
     TransformPart {
         id: String,
         #[serde(default)]
@@ -444,6 +466,14 @@ impl Session {
         }
     }
     pub fn execute(&mut self, command: Command) -> Result<()> {
+        self.execute_with_report(command).map(|_| ())
+    }
+    /// Return the report produced by this command only; failed edits cannot
+    /// leave a stale simulation report behind on the session.
+    pub fn execute_with_report(
+        &mut self,
+        command: Command,
+    ) -> Result<Option<forge_geom::SimulationReport>> {
         if self.live.is_some() {
             return Err(err("live sessions require scoped deltas"));
         }
@@ -493,12 +523,13 @@ impl Session {
         if let Some(bounds) = effect.stroke_bounds {
             self.last_stroke = Some((Arc::clone(&old), bounds));
         }
+        let simulation = effect.simulation.take();
         self.history
             .push_back(build_delta(self.revision, &old, &self.scene, effect));
         if self.history.len() > 96 {
             self.history.pop_front();
         }
-        Ok(())
+        Ok(simulation)
     }
 }
 
@@ -622,43 +653,48 @@ fn apply(
             }
         }
         Command::CreatePart {
-            contact_role,
-            surface_attached,
             id,
             label,
             parent,
+            contact_role,
+            surface_attached,
             primitive,
             transform,
             material,
             placement,
-        } => {
-            valid_id(&id)?;
-            if scene.part(&id).is_some() {
-                return Err(err(format!("part {id:?} already exists")));
-            }
-            if let Some(p) = &parent {
-                scene.world_matrix(p)?;
-            }
-            let transform = checked_transform(transform)?;
-            let material = match material {
-                Some(m) => m.resolve()?,
-                None => Material::default(),
-            };
-            let mesh = forge_geom::primitive(&primitive)?;
-            scene.parts.push(Part {
-                contact_role,
-                surface_attached,
-                label: label.unwrap_or_else(|| id.clone()),
-                id: id.clone(),
-                parent,
-                transform,
-                mesh,
-                material,
-            });
-            if let Some(placement) = placement {
-                placement::apply(scene, &id, placement)?;
-            }
+        } => world::PartInput {
+            id,
+            label,
+            parent,
+            contact_role,
+            surface_attached,
+            transform,
+            material,
+            placement,
         }
+        .create(scene, || forge_geom::primitive(&primitive))?,
+        Command::GeoNodeGraph {
+            id,
+            label,
+            parent,
+            contact_role,
+            surface_attached,
+            graph,
+            transform,
+            material,
+            placement,
+        } => world::PartInput {
+            id,
+            label,
+            parent,
+            contact_role,
+            surface_attached,
+            transform,
+            material,
+            placement,
+        }
+        .create(scene, || graph.evaluate())?,
+        Command::PhysicsSim(request) => request.apply(scene, authoring, effect)?,
         Command::TransformPart {
             id,
             transform,

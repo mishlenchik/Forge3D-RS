@@ -28,6 +28,10 @@ struct PlanArgs {
     plan_hash: Option<String>,
     #[serde(default)]
     floor_y_m: Option<f32>,
+    auto_fix: Option<bool>,
+    aspect_ratio: Option<f32>,
+    min_wall_m: Option<f32>,
+    camera: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -171,15 +175,48 @@ pub(crate) fn execute(args: Value, session: &mut Session) -> Result<Value> {
     }
     let request: PlanArgs =
         serde_json::from_value(args).map_err(|e| err(format!("invalid plan_scene_edit: {e}")))?;
+    if request.plan_hash.is_some()
+        && (request.auto_fix.is_some()
+            || request.aspect_ratio.is_some()
+            || request.min_wall_m.is_some()
+            || request.camera.is_some())
+    {
+        return Err(err("a commit must contain only the original planHash"));
+    }
     match (request.commands, request.plan_hash, request.floor_y_m) {
-        (Some(commands), None, floor) => {
+        (Some(mut commands), None, floor) => {
             let floor = floor.unwrap_or(0.);
             if !floor.is_finite() || floor.abs() > 1e5 {
                 return Err(err("floor_y_m must be finite and within 100000 m"));
             }
             // A successful preview is the only way to obtain a pending commit token.
             session.pending_edit = None;
-            let proposed = candidate(session, &commands)?;
+            let mut proposed = candidate(session, &commands)?;
+            let auto_fix = request.auto_fix.unwrap_or(false);
+            let options = crate::critique::Options {
+                focus: auto_fix.then_some("visual"),
+                aspect_ratio: request.aspect_ratio,
+                min_wall_m: request.min_wall_m,
+                camera: request.camera.as_deref(),
+                part: None,
+                protect_surfaces: session.active_rig.is_some()
+                    || session.studio.protects_surfaces(),
+            };
+            let original = crate::critique::inspect(&proposed, options)?;
+            let adjustments = if auto_fix {
+                original.adjustments()
+            } else {
+                Vec::new()
+            };
+            // Re-evaluate the complete plan. The exact appended commands are
+            // presented before publication and included in the commit hash.
+            if !adjustments.is_empty() {
+                if commands.len() + adjustments.len() > MAX_COMMANDS {
+                    return Err(err("automatic corrections exceed the 24-command plan limit; submit a smaller batch"));
+                }
+                commands.extend(adjustments.iter().cloned());
+                proposed = candidate(session, &commands)?;
+            }
             if let Some(guard) = session.recovery.as_mut() {
                 guard.validate_candidate(&proposed.scene, &commands)?;
             }
@@ -190,6 +227,11 @@ pub(crate) fn execute(args: Value, session: &mut Session) -> Result<Value> {
                     serde_json::to_string(&qa).map_err(|e| err(e.to_string()))?
                 )));
             }
+            let critique = if adjustments.is_empty() {
+                original
+            } else {
+                crate::critique::inspect(&proposed, options)?
+            };
             session.plan_sequence = session
                 .plan_sequence
                 .checked_add(1)
@@ -205,6 +247,7 @@ pub(crate) fn execute(args: Value, session: &mut Session) -> Result<Value> {
             });
             Ok(
                 json!({"phase":"planned","planHash":hash,"base_revision":revision,
+                "critique":critique,"planned_adjustments":adjustments,
                 "command_count":count,"qa":qa,"published":false,
                 "floor":{"axis":"world_y","height_m":floor,"tolerance_m":FLOOR_TOLERANCE_M}}),
             )

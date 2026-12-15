@@ -257,8 +257,16 @@ fn authoring_help_schema_and_executable_example() {
             .as_array()
             .unwrap()
             .len(),
-        24
+        26
     );
+    for op in ["geo_node_graph", "physics_sim"] {
+        assert!(schema["properties"]["commands"]["items"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["$ref"] == format!("#/$defs/{op}")));
+        assert_eq!(schema["$defs"][op]["properties"]["op"]["const"], op);
+    }
     fs::write(
         dir.0.join("dusk.yaml"),
         run(&dir, &["schema", "--format", "yaml-example"]).stdout,
@@ -273,6 +281,14 @@ fn authoring_help_schema_and_executable_example() {
         vec!["--camera", "missing"],
         vec!["--beauty", "--diagnostic"],
         vec!["--camera"],
+        vec!["--label-page", "0"],
+        vec!["--label-page", "2", "--beauty"],
+        vec!["--label-page", "1", "--label-page", "1"],
+        vec!["--label-page", "no"],
+        vec!["--samples", "4"],
+        vec!["--beauty", "--samples", "2"],
+        vec!["--beauty", "--samples", "4", "--samples", "4"],
+        vec!["--beauty", "--samples", "4", "--require-rtx4060"],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_forge3d"))
             .current_dir(&dir.0)
@@ -283,6 +299,45 @@ fn authoring_help_schema_and_executable_example() {
         assert!(!out.status.success());
         assert!(!dir.0.join("bad.png").exists());
     }
+}
+
+#[test]
+fn diagnostic_label_pagination_preserves_existing_outputs_on_invalid_pages() {
+    let dir = Temp::new();
+    fs::write(dir.0.join("scene.yaml"), forge_agent::mcp::YAML_EXAMPLE).unwrap();
+    let render = |options: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_forge3d"))
+            .env("FORGE_RENDER_BACKEND", "cpu")
+            .current_dir(&dir.0)
+            .args(["render", "scene.yaml", "result.png", "640", "480"])
+            .args(options)
+            .output()
+            .unwrap()
+    };
+    let first = render(&["--diagnostic", "--label-page", "1"]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let report: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(report["label_page"], 1);
+    assert!(report["label_pages"].as_u64().unwrap() >= 1);
+    let before = fs::read(dir.0.join("result.png")).unwrap();
+    assert!(!render(&["--diagnostic", "--label-page", "999"])
+        .status
+        .success());
+    assert_eq!(fs::read(dir.0.join("result.png")).unwrap(), before);
+    let beauty = render(&["--beauty", "--samples", "4"]);
+    assert!(
+        beauty.status.success(),
+        "{}",
+        String::from_utf8_lossy(&beauty.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&beauty.stdout).unwrap()["samples"],
+        4
+    );
 }
 
 #[test]

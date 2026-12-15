@@ -11,7 +11,10 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+mod catalog;
 mod recipe;
+mod world;
+pub use catalog::{command_catalog, command_requests, command_schema, command_yaml};
 pub use recipe::{example_requests, recipe_schema, YAML_EXAMPLE};
 
 const MAX_LINE: usize = 4 * 1024 * 1024;
@@ -489,6 +492,8 @@ pub const CORE_TOOLS: &[&str] = &[
     "get_changes_since",
     "inspect_spatial",
     "create_part",
+    "geo_node_graph",
+    "physics_sim",
     "transform_part",
     "apply_modifier",
     "add_modifier",
@@ -558,6 +563,7 @@ pub(crate) fn visible_tool(profile: McpToolsetProfile, name: &str) -> bool {
         RigAnim => matches!(
             name,
             "pose_joint"
+                | "physics_sim"
                 | "rig_auto_bind"
                 | "pose_set"
                 | "pose_clearance_audit"
@@ -633,6 +639,8 @@ fn schemas(profile: McpToolsetProfile) -> Value {
         )
     );
     let placement = placement_schema();
+    add!("geo_node_graph","Evaluate a bounded procedural geometry graph into a new part. Reference earlier nodes by index; output selects the resulting mesh.",world::geometry());
+    add!("physics_sim","Simulate and bake a scene pose. Supply either parts (1 kg rigid) or bodies (rigid, cloth or soft_body), steps and optional static mesh collider or animation drives. Simulation vectors use authored Z-up, scene geometry uses Y-up.",world::simulation());
     add!(
         "create_part",
         "Create a real primitive, optionally parent it and place it relative to an existing part.",
@@ -720,9 +728,9 @@ fn schemas(profile: McpToolsetProfile) -> Value {
     );
     add!(
         "render_preview",
-        "Render a four-panel PNG or a clean beauty frame; overlays require the diagnostic view.",
+        "Four-panel PNG with one-based label_page, or beauty=true with optional samples 1 or 4 (4x up to 3 MP). Overlays use the default diagnostic view.",
         schema(
-            json!({"path":string(),"beauty":{"type":"boolean"},"camera":string(),"width":integer(),"height":integer(),"overlays":overlays_schema(),"use_last_section":{"type":"boolean"},"posed_rig":{"type":"boolean"}}),
+            json!({"path":string(),"beauty":{"type":"boolean"},"camera":string(),"width":integer(),"height":integer(),"label_page":integer_range(1,u32::MAX),"samples":{"type":"integer","enum":[1,4]},"overlays":overlays_schema(),"use_last_section":{"type":"boolean"},"posed_rig":{"type":"boolean"}}),
             &["path"]
         )
     );
@@ -790,10 +798,18 @@ fn schemas(profile: McpToolsetProfile) -> Value {
     }
     add!("load_toolset","Change which Forge3D tool schemas tools/list advertises. The schema order is stable for each profile.",
         schema(json!({"profile":enum_of(&["core","sculpt","paint","rig_anim","render_qa"])}),&["profile"]));
-    add!("plan_scene_edit","Preview an in-memory batch of typed scene commands. Commit only by returning its exact planHash from the same revision. Geometry QA vetoes floor penetration, overlap/self-contact and non-manifold/boundary edges.",
-        schema(json!({"commands":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"object","properties":{"op":string()},"required":["op"],"additionalProperties":true}},"floor_y_m":number(),"planHash":string()}),&[]));
-    add!("propose_next_action","Inspect live geometry, UV readiness and animation timing; return one exact tool call, without applying it.",
-        schema(json!({"focus":enum_of(&["geometry","paint","animation"]),"part":string()}),&[]));
+    add!("plan_scene_edit","Preview a command batch with bounded visual critique. auto_fix optionally appends visible repairs before strict geometric QA; nothing publishes until the exact planHash is returned alone. Camera aspect defaults to 4:3 and sampled wall threshold to 0.001 m.",{
+        let mut input=schema(json!({"commands":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"object","properties":{"op":string()},"required":["op"],"additionalProperties":true}},
+            "floor_y_m":number(),"planHash":string(),"auto_fix":{"type":"boolean"},"camera":string(),
+            "aspect_ratio":scalar_limits(0.1,10.),"min_wall_m":scalar_limits(1e-6,1.)}),&[]);
+        input["oneOf"]=json!([{"required":["commands"]},{"required":["planHash"]}]);
+        input["if"]=json!({"required":["planHash"]});
+        input["then"]=json!({"maxProperties":1});
+        input
+    });
+    add!("propose_next_action","Inspect geometry, authored lighting, projected camera bounds, sampled walls, UVs or animation timing. Return one exact tool call without applying it.",
+        schema(json!({"focus":enum_of(&["geometry","paint","animation","visual","lighting","framing","composition","wall_thickness"]),
+            "part":string(),"camera":string(),"aspect_ratio":scalar_limits(0.1,10.),"min_wall_m":scalar_limits(1e-6,1.)}),&[]));
     crate::studio::append_schemas(profile, &mut items);
     Value::Array(items)
 }
@@ -1109,21 +1125,50 @@ fn run_tool(name: &str, args: Value, session: &mut Session, root: &Path) -> Resu
                 .map(|_| arg_string(&args, "camera"))
                 .transpose()?;
             let has_overlay = args.get("overlays").is_some() || args["use_last_section"] == true;
-            if has_overlay && (beauty || camera.is_some()) {
+            let page = args
+                .get("label_page")
+                .map(|v| {
+                    v.as_u64()
+                        .filter(|n| (1..=u64::from(u32::MAX)).contains(n))
+                        .map(|n| n as usize)
+                        .ok_or_else(|| err("label_page must be a positive integer"))
+                })
+                .transpose()?;
+            let samples = args
+                .get("samples")
+                .map(|v| {
+                    v.as_u64()
+                        .filter(|n| matches!(n, 1 | 4))
+                        .map(|n| n as u32)
+                        .ok_or_else(|| err("samples must be 1 or 4"))
+                })
+                .transpose()?;
+            if has_overlay && (beauty || camera.is_some() || page.is_some()) {
                 return Err(err("overlays require the default diagnostic view"));
             }
+            if beauty && page.is_some() {
+                return Err(err("label_page requires a diagnostic sheet"));
+            }
+            if !beauty && samples.is_some() {
+                return Err(err("samples requires beauty=true"));
+            }
+            let mut report = json!({"path":path,"beauty":beauty,"camera":camera,"width":cfg.width,"height":cfg.height,"section_overlays":overlays.cross_sections.len()});
             if beauty {
-                forge_render::render_beauty(target, &dest, &cfg, camera)?;
+                let (_, used) =
+                    forge_render::render_beauty_sampled(target, &dest, &cfg, camera, samples)?;
+                report["samples"] = used.into();
             } else if has_overlay {
                 forge_render::render_diagnostic_sheet_with_overlays(
                     target, &dest, &cfg, &overlays,
                 )?;
             } else {
-                forge_render::render_diagnostic_camera(target, &dest, &cfg, camera)?;
+                let page = page.unwrap_or(1);
+                let (_, pages) =
+                    forge_render::render_diagnostic_page(target, &dest, &cfg, camera, page)?;
+                report["label_page"] = page.into();
+                report["label_pages"] = pages.into();
             }
-            Ok(
-                json!({"path":path,"beauty":beauty,"camera":camera,"width":cfg.width,"height":cfg.height,"section_overlays":overlays.cross_sections.len()}),
-            )
+            Ok(report)
         }
         "export_model" => {
             let path = arg_string(&args, "path")?;
@@ -1212,6 +1257,8 @@ fn run_tool(name: &str, args: Value, session: &mut Session, root: &Path) -> Resu
             )
         }
         "create_part"
+        | "geo_node_graph"
+        | "physics_sim"
         | "set_environment"
         | "add_light"
         | "set_camera"
@@ -1244,8 +1291,11 @@ fn run_tool(name: &str, args: Value, session: &mut Session, root: &Path) -> Resu
             resolve_assets(&mut payload, root)?;
             let command: Command = serde_json::from_value(payload)
                 .map_err(|e| err(format!("invalid {name} arguments: {e}")))?;
-            session.execute(command)?;
-            Ok(json!({"operation":name}))
+            if let Some(simulation) = session.execute_with_report(command)? {
+                Ok(json!({"operation":name,"simulation":simulation}))
+            } else {
+                Ok(json!({"operation":name}))
+            }
         }
         _ => Err(err(format!("unknown tool {name:?}"))),
     }
@@ -1428,8 +1478,16 @@ fn dispatch(raw: Value, session: &mut Session, root: Option<&Path>) -> Result<Op
         "prompts/list" => success(
             id,
             json!({"prompts":[{"name":crate::workflow::NAME,"description":"The canonical Forge3D sculpting and hard-surface workflow"},
-                {"name":crate::workflow::ARTISTIC_NAME,"description":"Inspect imported facts, layer surface paint and block then spline animation"}]}),
+                {"name":crate::workflow::ARTISTIC_NAME,"description":"Inspect imported facts, layer surface paint and block then spline animation"},
+                {"name":catalog::PROMPT,"description":"List recipe operations or read a standalone example with its prerequisites and MCP call.",
+                    "arguments":[{"name":"op","description":"Optional recipe command such as geo_node_graph. Omit for the compact catalog.","required":false}]}]}),
         ),
+        "prompts/get" if params.get("name").and_then(Value::as_str) == Some(catalog::PROMPT) => {
+            match catalog::prompt(params.get("arguments")) {
+                Ok(body) => success(id, body),
+                Err(e) => failure(id, -32602, &e.to_string()),
+            }
+        }
         "prompts/get" => {
             if let Some(body) = crate::workflow::prompt(params.get("name").and_then(Value::as_str))
             {

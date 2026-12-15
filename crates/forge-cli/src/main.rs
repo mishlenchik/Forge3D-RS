@@ -23,10 +23,10 @@ const HELP: &str = "Forge3D-RS · declarative 3D authoring (YAML / JSON / MCP)
 USAGE
   forge3d validate <scene>
   forge3d export <scene> <output.glb|gltf|obj|stl>
-  forge3d render <scene> <output.png> [width height] [--beauty|--diagnostic] [--camera <name>]
+  forge3d render <scene> <output.png> [width height] [--beauty [--samples 1|4]|--diagnostic [--label-page N]] [--camera <name>]
   forge3d mcp [output-directory] [scene-name]
   forge3d preview <scene>  |  preview --live|--live-headless <asset.glb>
-  forge3d schema [--format json|yaml-example|mcp-example]
+  forge3d schema [--list | [--op NAME] [--format json|yaml-example|mcp-example]]
   forge3d doctor [--gpu] [--filesystem]
   forge3d skill
   forge3d eval autopilot [--seed <u64>] [--trace <new.jsonl>]
@@ -286,23 +286,7 @@ fn run() -> Result<()> {
             );
         }
         "render" => render(&args[1..])?,
-        "schema" => match &args[1..] {
-            [flag, fmt] if flag == "--format" && fmt == "mcp-example" => {
-                for message in forge_agent::mcp::example_requests()? {
-                    println!("{message}");
-                }
-            }
-            [] => print_schema()?,
-            [flag, fmt] if flag == "--format" && fmt == "json" => print_schema()?,
-            [flag, fmt] if flag == "--format" && fmt == "yaml-example" => {
-                print!("{}", forge_agent::mcp::YAML_EXAMPLE)
-            }
-            _ => {
-                return Err(ForgeError(
-                    "usage: forge3d schema [--format json|yaml-example|mcp-example]".into(),
-                ))
-            }
-        },
+        "schema" => print_schema(&args[1..])?,
         "export" if args.len() == 3 => {
             let mut doc = read_document(Path::new(arg(1)?))?;
             let dest = Path::new(arg(2)?);
@@ -369,12 +353,54 @@ fn preview(_path: &Path) -> Result<()> {
     ))
 }
 
-fn print_schema() -> Result<()> {
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&forge_agent::mcp::recipe_schema())
-            .map_err(|e| ForgeError(e.to_string()))?
-    );
+fn print_schema(args: &[String]) -> Result<()> {
+    use forge_agent::mcp;
+    const USAGE: &str =
+        "usage: forge3d schema [--list | [--op NAME] [--format json|yaml-example|mcp-example]]";
+    match args {
+        [flag] if matches!(flag.as_str(), "-h" | "--help") => {
+            println!("{USAGE}\n--list: compact JSON command catalog and MCP profiles.\n--op NAME: schema of one command. Its YAML and MCP examples include prerequisites and write no files.\nWithout --op: complete recipe schema or Dusk scene (the full MCP example also renders and exports).");
+            return Ok(());
+        }
+        [flag] if flag == "--list" => {
+            println!("{}", mcp::command_catalog());
+            return Ok(());
+        }
+        _ => {}
+    }
+    let (mut op, mut format) = (None, None);
+    let mut flags = args.iter().map(String::as_str);
+    while let Some(flag) = flags.next() {
+        let value = flags
+            .next()
+            .filter(|v| !v.starts_with('-') && !v.is_empty())
+            .ok_or_else(|| ForgeError(USAGE.into()))?;
+        match flag {
+            "--op" if op.is_none() => op = Some(value),
+            "--format" if format.is_none() => format = Some(value),
+            _ => return Err(ForgeError(USAGE.into())),
+        }
+    }
+    match (format.unwrap_or("json"), op) {
+        ("json", None) => println!(
+            "{}",
+            serde_json::to_string_pretty(&mcp::recipe_schema())
+                .map_err(|e| ForgeError(e.to_string()))?
+        ),
+        ("json", Some(op)) => println!("{}", mcp::command_schema(op)?),
+        ("yaml-example", None) => print!("{}", mcp::YAML_EXAMPLE),
+        ("yaml-example", Some(op)) => print!("{}", mcp::command_yaml(op)?),
+        ("mcp-example", op) => {
+            let requests = match op {
+                Some(op) => mcp::command_requests(op)?,
+                None => mcp::example_requests()?,
+            };
+            for message in requests {
+                println!("{message}");
+            }
+        }
+        _ => return Err(ForgeError(USAGE.into())),
+    }
     Ok(())
 }
 
@@ -382,12 +408,32 @@ fn render(args: &[String]) -> Result<()> {
     let mut options = RenderOptions::default();
     let mut mode = None;
     let mut camera = None;
+    let mut label_page = None;
+    let mut samples = None;
     let mut native = false;
     let mut paths = vec![];
     let mut inputs = args.iter().map(String::as_str);
     while let Some(token) = inputs.next() {
         match token {
             "--beauty" | "--diagnostic" if mode.is_none() => mode = Some(token),
+            "--samples" if samples.is_none() => {
+                samples = Some(match inputs.next() {
+                    Some("1") => 1,
+                    Some("4") => 4,
+                    _ => return Err(ForgeError("--samples needs 1 or 4".into())),
+                })
+            }
+            "--label-page" if label_page.is_none() => {
+                label_page = Some(
+                    inputs
+                        .next()
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| {
+                            ForgeError("--label-page needs a positive page number".into())
+                        })?,
+                );
+            }
             "--camera" if camera.is_none() => {
                 camera = Some(
                     inputs
@@ -413,7 +459,7 @@ fn render(args: &[String]) -> Result<()> {
             .parse()
             .map_err(|_| ForgeError("invalid height".into()))?;
     } else if paths.len() != 2 {
-        return Err(ForgeError("usage: forge3d render <scene> <output.png> [width height] [--beauty|--diagnostic] [--camera <name>]".into()));
+        return Err(ForgeError("usage: forge3d render <scene> <output.png> [width height] [--beauty [--samples 1|4]|--diagnostic [--label-page N]] [--camera <name>]".into()));
     }
     forge_agent::validate_dimensions(options.width, options.height)?;
     let input = Path::new(paths[0]);
@@ -430,6 +476,16 @@ fn render(args: &[String]) -> Result<()> {
         }
     }
     let beauty = mode == Some("--beauty");
+    if samples.is_some() && (!beauty || native) {
+        return Err(ForgeError(
+            "--samples requires --beauty without --require-rtx4060".into(),
+        ));
+    }
+    if beauty && label_page.is_some() {
+        return Err(ForgeError(
+            "--label-page only applies to diagnostic sheets".into(),
+        ));
+    }
     let mut report = serde_json::json!({
         "input":input, "output":output, "camera":camera, "width":options.width, "height":options.height,
         "mode":if beauty {"beauty"} else {"diagnostic"}, "headless":true
@@ -455,9 +511,17 @@ fn render(args: &[String]) -> Result<()> {
         report["output_sha256"] = sha::sha256(std::fs::File::open(output)?)?.into();
     } else {
         let backend = if beauty {
-            forge_render::render_beauty(&scene, output, &options, camera)?
+            let (backend, count) =
+                forge_render::render_beauty_sampled(&scene, output, &options, camera, samples)?;
+            report["samples"] = count.into();
+            backend
         } else {
-            forge_render::render_diagnostic_camera(&scene, output, &options, camera)?
+            let page = label_page.unwrap_or(1);
+            let (backend, pages) =
+                forge_render::render_diagnostic_page(&scene, output, &options, camera, page)?;
+            report["label_page"] = page.into();
+            report["label_pages"] = pages.into();
+            backend
         };
         report["backend"] = format!("{backend:?}").into();
     }

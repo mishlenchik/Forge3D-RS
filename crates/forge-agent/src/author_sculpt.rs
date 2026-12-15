@@ -51,6 +51,7 @@ pub(crate) struct EditEffect {
     pub stroke_bounds: Option<Aabb>,
     pub displaced: Option<usize>,
     pub hints: Vec<String>,
+    pub simulation: Option<forge_geom::SimulationReport>,
 }
 fn edit_state<'a>(
     authoring: &'a mut Authoring,
