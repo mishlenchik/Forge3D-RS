@@ -71,14 +71,9 @@ impl At {
             }
             _ => return error,
         };
-        let value = match candidate {
-            KernelSuggestion::Integer(n) => n.to_string(),
-            KernelSuggestion::Pair(pair) => format!("{pair:?}"),
-        };
-        error.hint = format!(
-            "try {field} = {value} to fit through this node; recheck later nodes and geometry"
-        )
-        .into_boxed_str();
+        error.hint =
+            format!("try {field} = {candidate} to fit this node; recheck later nodes and geometry")
+                .into_boxed_str();
         error.suggest(format!("/nodes/{}/{field}", self.0), candidate)
     }
 }

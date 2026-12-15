@@ -2,9 +2,7 @@
 //! indices on failure, formatting human-readable diagnostics off the hot path.
 use super::{estimate::Plan, Rigid, SimulationReport, SurfaceContacts};
 use crate::{KernelDiagnostic, MeshCollider};
-use forge_core::{
-    AnimationCurveBinding, ForgeError, KernelSuggestion, PhysicsSimConfig, Result, SceneBody,
-};
+use forge_core::{ForgeError, KernelSuggestion, PhysicsSimConfig, Result, SceneBody};
 
 #[derive(Clone, Copy)]
 pub(super) enum Stage {
@@ -13,7 +11,7 @@ pub(super) enum Stage {
     Sweep,
     Support,
     Deform(usize),
-    SurfaceContact,
+    SurfaceContact(usize, usize),
     Pair(usize, usize),
     Boundary(usize),
     Velocity(usize),
@@ -48,7 +46,7 @@ fn exhausted(work_limit: u64, overrun: usize, finished: u32, message: String) ->
 impl Failure {
     pub(super) fn diagnostic(
         self,
-        plan: &Plan,
+        plan: &Plan<'_>,
         bodies: &[SceneBody],
         k: u32,
         substeps: u32,
@@ -97,11 +95,21 @@ impl Failure {
                 body(slot),
                 "increase substeps and check pinned vertices and shell volume",
             ),
-            Stage::SurfaceContact => (
-                "simulation.surface_contact",
-                "/bodies".to_owned(),
-                "separate pinned surfaces or adjust their animation and thickness",
-            ),
+            Stage::SurfaceContact(left, right) => {
+                let a = spec(left);
+                let b = spec(right);
+                let message = if a == b {
+                    format!("{message} (body {a})")
+                } else {
+                    format!("{message} (bodies {a} and {b})")
+                };
+                return KernelDiagnostic::new(
+                    "simulation.surface_contact",
+                    format!("/bodies/{b}/pinned_vertices"),
+                    message,
+                    "separate pinned surfaces or adjust their animation and thickness",
+                );
+            }
             Stage::Pair(first, second) => {
                 let a = spec(first);
                 let b = spec(second);
@@ -139,14 +147,13 @@ pub(super) struct Step<'a> {
     pub dt: f64,
     pub time: f32,
     pub config: &'a PhysicsSimConfig,
-    pub bindings: &'a [AnimationCurveBinding],
     pub proxy: Option<&'a MeshCollider>,
 }
 
 impl Step<'_> {
     pub(super) fn advance(
         &self,
-        plan: &mut Plan,
+        plan: &mut Plan<'_>,
         surfaces: &mut SurfaceContacts,
         report: &mut SimulationReport,
     ) -> Solve<()> {
@@ -154,30 +161,36 @@ impl Step<'_> {
             rigid,
             elastic,
             budget,
+            curves,
             ..
         } = plan;
         let Self {
             dt,
             time,
             config,
-            bindings,
             proxy,
         } = *self;
         let gravity = config.gravity_m_s2.as_dvec3();
         for body in &mut *rigid {
-            body.predict(dt, gravity, body.driver.sample(time, bindings)?);
+            body.predict(dt, gravity, body.driver.sample(time, curves)?);
         }
         for body in &mut *elastic {
-            body.predict(dt, config, body.driver.sample(time, bindings)?);
+            body.predict(dt, config, body.driver.sample(time, curves)?);
         }
         Stage::SurfaceScan.check(surfaces.detect(elastic, budget))?;
         Rigid::sweep_pairs(rigid, dt, config, proxy, budget, report)?;
         Stage::Support.check(Rigid::settle_columns(rigid, config, proxy, budget, report))?;
-        for _ in 0..config.iterations {
+        for pass in 0..config.iterations {
             for body in &mut *elastic {
                 Stage::Deform(body.slot).check(body.project(dt, config))?;
             }
-            Stage::SurfaceContact.check(surfaces.project(elastic, budget, report))?;
+            surfaces.project(elastic, budget, report, true)?;
+            if pass + 1 == config.iterations {
+                // Finish with a one-sided feasibility sweep. Relaxing a
+                // redundant contact must not retract another contact on
+                // the very last pass. No springs or BVH queries are rerun.
+                surfaces.project(elastic, budget, report, false)?;
+            }
             for i in 0..rigid.len() {
                 let (previous, b) = rigid.split_at_mut(i);
                 for a in previous {

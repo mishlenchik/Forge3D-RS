@@ -1,15 +1,20 @@
 //! Two-sided cloth and shell contacts. A refitted BVH spans each triangle's
 //! previous and predicted pose. Keep a crossing witness in barycentric
 //! coordinates, projecting it in every solver pass so both sides carry load.
-//! This handles vertex/face crossings, not general edge/edge CCD.
+//! Nonparallel crossing edges share the same BVH, contact cap and budget.
+mod crossing;
+mod edge;
 use super::{Elastic, Tri};
 use crate::simulation::bvh::{Bounded, Bounds, Tree};
 use crate::{
     check,
-    simulation::{Budget, SimulationReport},
+    simulation::{Budget, SimulationReport, Solve, Stage},
 };
 use forge_core::Result;
 use glam::DVec3;
+use std::collections::HashSet;
+
+const CONTACT_LIMIT: usize = 262_144;
 
 impl Bounds {
     fn swept(body: &Elastic, i: usize) -> Self {
@@ -26,6 +31,7 @@ impl Bounds {
 struct Facet {
     body: usize,
     ids: Tri,
+    owners: u8,
     bounds: Bounds,
 }
 
@@ -116,12 +122,14 @@ struct Contact {
     face: usize,
     side: f64,
     weights: DVec3,
+    lambda: f64,
 }
 
 pub(in crate::simulation) struct SurfaceContacts {
     faces: Vec<Facet>,
     tree: Option<Tree>,
     contacts: Vec<Contact>,
+    edge_contacts: Vec<edge::Contact>,
 }
 
 impl SurfaceContacts {
@@ -135,9 +143,11 @@ impl SurfaceContacts {
                 faces.len() + b.triangles.len() <= crate::simulation::estimate::SURFACE_TRIANGLES,
                 "deformable face budget exceeded",
             )?;
+            let mut seen = HashSet::with_capacity(b.triangles.len() * 2);
             faces.extend(b.triangles.iter().map(|&ids| Facet {
                 body,
                 ids,
+                owners: edge::claim(ids, &mut seen),
                 bounds: Facet::envelope(b, ids),
             }));
         }
@@ -146,6 +156,7 @@ impl SurfaceContacts {
             faces,
             tree,
             contacts: vec![],
+            edge_contacts: vec![],
         })
     }
 
@@ -184,7 +195,7 @@ impl SurfaceContacts {
                         witness(a.previous[vertex], p, previous, next, a.radius + b.radius)
                     {
                         check(
-                            self.contacts.len() < 262_144,
+                            self.contacts.len() < CONTACT_LIMIT,
                             "deformable contact budget exceeded",
                         )?;
                         self.contacts.push(Contact {
@@ -193,22 +204,28 @@ impl SurfaceContacts {
                             face,
                             side,
                             weights,
+                            lambda: 0.,
                         });
                     }
                 }
             }
         }
-        Ok(())
+        self.edge_contacts.clear();
+        let available = CONTACT_LIMIT - self.contacts.len();
+        tree.pairs(&self.faces, budget, |a, b, budget| {
+            edge::collect(a, b, bodies, &mut self.edge_contacts, available, budget)
+        })
     }
 
     pub(in crate::simulation) fn project(
-        &self,
+        &mut self,
         bodies: &mut [Elastic],
         budget: &mut Budget,
         report: &mut SimulationReport,
-    ) -> Result<()> {
-        budget.charge(self.contacts.len())?;
-        for contact in &self.contacts {
+        relax: bool,
+    ) -> Solve<()> {
+        Stage::SurfaceScan.check(budget.charge(self.contacts.len() + self.edge_contacts.len()))?;
+        for contact in &mut self.contacts {
             let f = &self.faces[contact.face];
             let a = &bodies[contact.body];
             let b = &bodies[f.body];
@@ -218,22 +235,32 @@ impl SurfaceContacts {
             };
             let n = normal * contact.side;
             let p = a.points[contact.vertex];
-            let w = contact.weights;
+            let w = barycentric(p, tri).unwrap_or(contact.weights);
             let q = w.x * tri[0] + w.y * tri[1] + w.z * tri[2];
             let depth = a.radius + b.radius - (p - q).dot(n);
-            if depth <= 1e-10 {
+            if depth <= 1e-10 && (!relax || contact.lambda == 0.) {
                 continue;
             }
             let free = a.weights[contact.vertex];
             let support = DVec3::from_array(f.ids.map(|i| b.weights[i]));
             let denom = free + (w * w).dot(support);
-            check(denom > 0., "conflicting pinned deformable surfaces")?;
-            let correction = n * (depth / denom);
+            if denom == 0. && depth <= 1e-10 {
+                contact.lambda = 0.;
+                continue;
+            }
+            Stage::SurfaceContact(a.slot, b.slot)
+                .check(check(denom > 0., "conflicting pinned deformable surfaces"))?;
+            let increment = (depth / denom).max(-contact.lambda);
+            contact.lambda += increment;
+            let correction = n * increment;
             bodies[contact.body].points[contact.vertex] += free * correction;
             for (id, factor) in f.ids.into_iter().zip((support * w).to_array()) {
                 bodies[f.body].points[id] -= factor * correction;
             }
             report.body_contacts += 1;
+        }
+        for edge in &mut self.edge_contacts {
+            edge.project(bodies, report, relax)?;
         }
         Ok(())
     }

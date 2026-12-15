@@ -1,12 +1,13 @@
-//! Release workload for procedural generation, cloth, and shared-joint IK.
+//! Release workload for procedural generation, cloth, animation, and shared-joint IK.
 //! Run with cargo run --release -p forge-geom --example kernel_bench
 use forge_core::{
-    Bone, BonePose, IkChain, Mesh, Part, PhysicsSimConfig, Quat, Scene, SceneBody, SceneBodyKind,
-    Skeleton, Transform, Vec3,
+    AnimationCurve, AnimationCurveBinding, AnimationCurveChannel, Axis3, Bone, BonePose,
+    CurveInterpolation, CurveKey, IkChain, Mesh, Part, PhysicsSimConfig, Quat, Scene, SceneBody,
+    SceneBodyKind, Skeleton, Transform, Vec3,
 };
 use forge_geom::{
-    preflight_scene_motion, simulate_scene_bodies, solve_ik_chains, GeoNode, GeoNodeGraph,
-    Primitive,
+    evaluate_fcurve, preflight_scene_motion, primitive, simulate_scene_bodies,
+    simulate_scene_motion, solve_ik_chains, GeoNode, GeoNodeGraph, Primitive,
 };
 use std::{hint::black_box, time::Instant};
 
@@ -85,6 +86,57 @@ fn cloth(n: u32) -> (Scene, SceneBody) {
         ..SceneBody::rigid("cloth")
     };
     (scene, spec)
+}
+
+fn playback() -> forge_core::Result<()> {
+    let mut scene = Scene {
+        parts: vec![Part {
+            id: "target".into(),
+            mesh: primitive(&Primitive::Box { size: Vec3::ONE })?,
+            transform: Transform {
+                translation: Vec3::Y * 2.,
+                ..Default::default()
+            },
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let bodies = [SceneBody::rigid("target")];
+    let keys = (0..4096)
+        .map(|i| CurveKey {
+            time_s: i as f32 / 60.,
+            value: (i as f32 * 0.003).sin() * 0.1,
+            interpolation: CurveInterpolation::Bezier,
+            in_handle: None,
+            out_handle: None,
+        })
+        .collect();
+    let bindings = [AnimationCurveBinding {
+        target: "target".into(),
+        channel: AnimationCurveChannel::Translation { axis: Axis3::X },
+        curve: AnimationCurve {
+            keys,
+            modifiers: vec![],
+        },
+    }];
+    let cfg = PhysicsSimConfig::default();
+    let forecast = preflight_scene_motion(&scene, &bodies, 1600, &cfg, None, &bindings)?;
+    let start = Instant::now();
+    let report =
+        simulate_scene_motion(&mut scene, &bodies, 1600, &cfg, None, black_box(&bindings))?;
+    let time = start.elapsed();
+    let center = report.bodies[0].center_m.x;
+    let curve = &bindings[0].curve;
+    let expected = evaluate_fcurve(curve, report.steps as f32 * cfg.timestep_s)?;
+    assert!((center - expected).abs() < 1e-6);
+    assert_eq!(report.substeps, forecast.substeps);
+    println!(
+        "playback keys={} substeps={} min_work={} end_x_m={center:.8} total={time:?}",
+        curve.keys.len(),
+        report.substeps,
+        forecast.minimum_work_units
+    );
+    Ok(())
 }
 
 fn rig() -> (Skeleton, [IkChain; 2]) {
@@ -177,6 +229,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         report.max_strain,
         time / report.steps
     );
+    playback()?;
     let (s, mut goals) = rig();
     let mut max_error = 0f32;
     let start = Instant::now();

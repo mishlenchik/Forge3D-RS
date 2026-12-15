@@ -11,6 +11,18 @@ use std::{collections::BTreeMap, fmt};
 pub enum KernelSuggestion {
     Integer(u64),
     Pair([u64; 2]),
+    /// Restore an optional value to its default (JSON null).
+    Reset,
+}
+
+impl fmt::Display for KernelSuggestion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Integer(n) => write!(f, "{n}"),
+            Self::Pair(p) => write!(f, "{p:?}"),
+            Self::Reset => f.write_str("null"),
+        }
+    }
 }
 
 /// The path is a JSON Pointer relative to the supplied graph or simulation
