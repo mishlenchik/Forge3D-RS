@@ -187,13 +187,16 @@ fn config() -> Value {
 }
 
 fn binding() -> Value {
+    // Serde accepts both omission and an explicit null. A solver repair
+    // can reset a handle by pointer without replacing either keyframe.
+    let handle = || one_of(vec![vecn(2), json!({"type":"null"})]);
     let key = schema(
         object([
             ("time_s", number()),
             ("value", number()),
             ("interpolation", enum_of(&["stepped", "bezier"])),
-            ("in_handle", vecn(2)),
-            ("out_handle", vecn(2)),
+            ("in_handle", handle()),
+            ("out_handle", handle()),
         ]),
         &["time_s", "value"],
     );
@@ -231,7 +234,7 @@ fn binding() -> Value {
         object([("target", string()), ("channel", channel), ("curve", curve)]),
         &["target", "channel", "curve"],
     );
-    binding["description"]=text("Drive a rigid body kinematically, or the pins of a deformable body. Channels use engine-world Y-up translation in metres or XYZ rotations in radians. Keys must be time ordered, handles are absolute [seconds,value].");
+    binding["description"]=text("Drive a rigid body or deformable pins. Channels: world Y-up translation in metres or XYZ rotations in radians. Use increasing key times. Bezier handles are absolute [seconds,value] pairs; keep their times ordered within the segment. Omit or use null to reset a handle.");
     binding
 }
 

@@ -55,6 +55,16 @@ Run `forge3d validate --diagnostics scene.yaml` to execute and validate the enti
 
 When present, `suggested_values` maps pointers to proposed replacements. Check the change against the intended design, edit a copy, then validate or preflight again. Neither an error nor its suggested values apply an edit.
 
+### Repair a curve without replacing keyframes
+
+A `physics_sim` binding uses absolute `[seconds,value]` pairs for its Bézier handles. Keep times ordered between the segment's two key times. The following pair goes backwards from 0.95 s to 0.05 s:
+
+```json
+[{"time_s":0,"value":0,"interpolation":"bezier","out_handle":[0.95,0]},{"time_s":1,"value":1,"in_handle":[0.05,1]}]
+```
+
+For `simulation.invalid_curve`, inspect `suggested_values`. A proposed `null` resets just the indicated handle to automatic interpolation. Replace that field's value with JSON `null` or omit the field. Never drop the key itself or rewrite times without checking animation intent. Repeat the preflight, preview and inspect motion before committing. For a complete example, see [Hanging sleeve](../../examples/hanging_sleeve.yaml).
+
 ### Compare alternatives without replacing an approved plan
 
 1. Read `inspect_scene` with `{"view":"summary"}` and save its integer `revision`.

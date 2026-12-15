@@ -1742,7 +1742,7 @@ fn check_schema(s: &Value) -> Result<()> {
             }
         }
         Some("array") => check_schema(&s["items"])?,
-        Some("number" | "integer" | "string" | "boolean") => (),
+        Some("number" | "integer" | "string" | "boolean" | "null") => (),
         _ => return Err(err("unknown schema node")),
     }
     Ok(())
@@ -1752,6 +1752,12 @@ fn check_schema(s: &Value) -> Result<()> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+    #[test]
+    fn schema_probe_accepts_explicit_resets_but_rejects_invalid_variants() {
+        assert!(check_schema(&one_of(vec![vecn(2), json!({"type":"null"})])).is_ok());
+        assert!(check_schema(&one_of(vec![vecn(2), json!({"type":"nullable"})])).is_err());
+        assert!(check_schema(&json!({"type":null})).is_err());
+    }
     #[test]
     fn skeletal_mcp_roundtrip_keeps_active_pose_after_bad_request() {
         assert_eq!(doctor_schema_probe().unwrap(), CORE_TOOLS.len());

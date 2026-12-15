@@ -851,3 +851,85 @@ fn probe_mcp_review_image_matches_committed_scene_without_writing_the_png() {
     assert!(rpc.last_image.is_none());
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
 }
+
+#[test]
+fn crossing_bezier_handles_return_replayable_null_repairs_in_every_call_shape() {
+    let dir = Scratch::new();
+    let part = json!({"op":"create_part","id":"cargo","primitive":{"type":"box","size":[1,1,1]},
+        "transform":{"translation":[0,1,0]}});
+    let motion = json!({"op":"physics_sim","parts":["cargo"],"steps":30,"bindings":[{
+        "target":"cargo","channel":{"type":"translation","axis":"x"},
+        "curve":{"keys":[
+            {"time_s":0,"value":0,"interpolation":"bezier","out_handle":[0.95,0]},
+            {"time_s":1,"value":1,"in_handle":[0.05,1]}
+        ]}
+    }]});
+    let mut recipe = json!({"commands":[part,motion]});
+    fs::write(dir.0.join("crossing.json"), recipe.to_string()).unwrap();
+    let error = dir.fail(&["validate", "--diagnostics", "crossing.json"]);
+    let document: Value = serde_json::from_slice(&error.stdout).unwrap();
+    let check = |diagnostic: &Value, prefix: &str| {
+        let head = format!("{prefix}/bindings/0/curve/keys");
+        assert_eq!(
+            diagnostic["code"], "simulation.invalid_curve",
+            "{diagnostic}"
+        );
+        assert_eq!(diagnostic["path"], format!("{head}/0/out_handle/0"));
+        let patches = diagnostic["suggested_values"].as_object().unwrap();
+        assert_eq!(patches.len(), 2);
+        assert_eq!(
+            patches.get(&format!("{head}/0/out_handle")),
+            Some(&Value::Null)
+        );
+        assert_eq!(
+            patches.get(&format!("{head}/1/in_handle")),
+            Some(&Value::Null)
+        );
+    };
+    check(&document["diagnostic"], "/commands/1");
+    assert_eq!(document["diagnostic"]["command"], 2);
+    let mut rpc = RpcClient::start(&dir);
+    let mut args = part.clone();
+    args.as_object_mut().unwrap().remove("op");
+    assert_eq!(rpc.tool("create_part", args)["ok"], true);
+    let estimate = rpc.plan(json!({"preflight":motion}));
+    check(&estimate["diagnostic"], "/preflight");
+    let preview = rpc.plan(json!({"commands":[motion],"review_only":true}));
+    check(&preview["diagnostic"], "/commands/0");
+    let mut direct = motion.clone();
+    direct.as_object_mut().unwrap().remove("op");
+    check(&rpc.tool("physics_sim", direct)["diagnostic"], "");
+    assert_eq!(
+        rpc.tool("inspect_scene", json!({"view":"summary"}))["result"]["revision"],
+        1
+    );
+    for (pointer, value) in document["diagnostic"]["suggested_values"]
+        .as_object()
+        .unwrap()
+    {
+        *recipe.pointer_mut(pointer).unwrap() = value.clone();
+    }
+    fs::write(dir.0.join("repaired.json"), recipe.to_string()).unwrap();
+    assert_eq!(
+        dir.json(&["validate", "--diagnostics", "repaired.json"])["ok"],
+        true
+    );
+    let repaired = recipe["commands"][1].clone();
+    let ready = rpc.plan(json!({"preflight":repaired}));
+    assert_eq!(ready["result"]["estimate"]["driven_count"], 1, "{ready}");
+    let plan = rpc.plan(json!({"commands":[repaired],"if_revision":1}));
+    assert_eq!(plan["ok"], true, "{plan}");
+    let committed = rpc.plan(json!({"planHash":plan["result"]["planHash"]}));
+    assert_eq!(committed["result"]["revision"], 2, "{committed}");
+    let page = rpc.tool(
+        "inspect_scene",
+        json!({"view":"parts","include_bounds":true}),
+    );
+    let min_x = page["result"]["parts"][0]["world_aabb_m"]["min"][0]
+        .as_f64()
+        .unwrap();
+    assert!(
+        min_x.abs() < 1e-5,
+        "expected +0.5 m at t=0.5, got min x {min_x}"
+    );
+}
