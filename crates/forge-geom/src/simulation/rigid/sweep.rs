@@ -4,6 +4,7 @@
 //! Rotating hulls stay on the discrete angular solver.
 use super::{resolve, Budget, MeshCollider, PhysicsSimConfig, Rigid, SimulationReport, SKIN};
 use crate::check;
+use crate::simulation::step::{Solve, Stage};
 use forge_core::Result;
 use glam::{DQuat, DVec3};
 
@@ -103,25 +104,27 @@ impl Rigid {
         proxy: Option<&MeshCollider>,
         budget: &mut Budget,
         report: &mut SimulationReport,
-    ) -> Result<()> {
+    ) -> Solve<()> {
         let mut time = dt;
         let floor = f64::from(cfg.contact.floor_z_m);
         let mut events = 0;
         while time > 1e-12 && bodies.len() > 1 {
             let mut earliest: Option<Event> = None;
-            budget.charge(bodies.len() * bodies.len())?;
+            Stage::Sweep.check(budget.charge(bodies.len() * bodies.len()))?;
             // Bodies are already in canonical part-ID order, including ties.
             for (j, b) in bodies.iter().enumerate() {
                 for (i, a) in bodies[..j].iter().enumerate() {
-                    let Some((fraction, normal)) = a.time_of_impact(b, time, budget)? else {
+                    let pair = Stage::Pair(a.slot, b.slot);
+                    let Some((fraction, normal)) = pair.check(a.time_of_impact(b, time, budget))?
+                    else {
                         continue;
                     };
                     if earliest.as_ref().is_some_and(|e| e.fraction <= fraction) {
                         continue;
                     }
                     let remaining = time * (1. - fraction);
-                    if a.blocked_before(remaining, floor, proxy, budget)?
-                        || b.blocked_before(remaining, floor, proxy, budget)?
+                    if pair.check(a.blocked_before(remaining, floor, proxy, budget))?
+                        || pair.check(b.blocked_before(remaining, floor, proxy, budget))?
                     {
                         continue;
                     }
@@ -135,17 +138,18 @@ impl Rigid {
             }
             let Some(event) = earliest else { break };
             events += 1;
-            check(
+            Stage::Sweep.check(check(
                 events <= 128,
                 "too many continuous impacts; increase substeps",
-            )?;
+            ))?;
             time *= 1. - event.fraction;
             let (prefix, suffix) = bodies.split_at_mut(event.b);
             let (a, b) = (&mut prefix[event.a], &mut suffix[0]);
-            check(
+            let pair = Stage::Pair(a.slot, b.slot);
+            pair.check(check(
                 a.inverse_mass + b.inverse_mass > 0.,
                 "two prescribed rigid sweeps conflict",
-            )?;
+            ))?;
             let (end_a, end_b) = (a.pose, b.pose);
             for body in [&mut *a, &mut *b] {
                 body.pose.center -= body.velocity * time;
@@ -153,7 +157,7 @@ impl Rigid {
                 // latest impact, not at the start of a now-broken trajectory.
                 body.old = body.pose;
             }
-            let contact = a.manifold(b, event.normal, 0.)?;
+            let contact = pair.check(a.manifold(b, event.normal, 0.))?;
             resolve(Some(a), b, contact, cfg.contact);
             for (body, end) in [(a, end_a), (b, end_b)] {
                 if body.inverse_mass == 0. {
@@ -263,7 +267,7 @@ mod dense_tests {
                 }
             }
             edge_first += usize::from(limiting_edge);
-            let mut budget = Budget(10_000_000);
+            let mut budget = Budget::new(10_000_000);
             let (toi, _) = a.time_of_impact(&b, 1., &mut budget).unwrap().unwrap();
             assert!(
                 (toi - (1. - radius / 3.)).abs() < 1e-10,
