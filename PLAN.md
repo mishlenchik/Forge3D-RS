@@ -54,6 +54,11 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   A per-profile CPU budget of 16 million broad-phase visits covers all
   rings of a single loft. This does not test distant parts of a sweep or
   different rings against each other for global self-intersection.
+  `Primitive::preflight_detailed()` and `Primitive::evaluate_detailed()`
+  use the same checks for one shape; mount their paths under `/primitive`
+  for a standalone creation command. Sample-count hints are optional
+  replacements, not automatic edits. Recheck the rest of a recipe after
+  changing tessellation, especially face or vertex selections.
   Call `GeoNodeGraph::preflight_detailed` to check resource bounds before
   generating meshes. Its diagnostics carry a stable `code`, a JSON Pointer
   relative to the graph, a repair hint, and counts for exceeded budgets.

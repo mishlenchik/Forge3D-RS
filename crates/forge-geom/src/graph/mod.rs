@@ -138,7 +138,7 @@ impl GeoNodeGraph {
         let mut values = Vec::with_capacity(self.nodes.len());
         let mut spent = 0u64;
         for (i, node) in self.nodes.iter().enumerate() {
-            let at = estimate::At(i);
+            let at = estimate::At::Node(i);
             let inputs = node.inputs();
             // Refine uncertain forecasts (e.g. after CSG) with the actual
             // sizes of all inputs before expanding a join or instancer.

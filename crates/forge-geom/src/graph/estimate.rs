@@ -228,7 +228,7 @@ impl GeoNodeGraph {
         for (i, node) in self.nodes.iter().enumerate() {
             if let GeoNode::Join { inputs } = node {
                 if !(1..=MAX_NODES).contains(&inputs.len()) {
-                    return Err(At(i).error(
+                    return Err(At::Node(i).error(
                         "graph.join_inputs",
                         "/inputs",
                         "invalid join input count",
@@ -244,7 +244,7 @@ impl GeoNodeGraph {
                         GeoNode::Scatter { .. } => ["/surface", "/instance"][slot].to_string(),
                         _ => "/input".to_string(),
                     };
-                    return Err(At(i).error(
+                    return Err(At::Node(i).error(
                         "graph.forward_reference",
                         &field,
                         &format!("node {id} must be an earlier producer"),
@@ -271,7 +271,7 @@ impl GeoNodeGraph {
         let mut live = CountBounds::default();
         let mut peak = CountBounds::default();
         for (i, node) in self.nodes.iter().enumerate() {
-            let size = At(i).forecast(node, &sizes, work, None)?;
+            let size = At::Node(i).forecast(node, &sizes, work, None)?;
             let units = size.units();
             work = work.plus(units);
             live = live.plus(units);
@@ -310,9 +310,48 @@ impl GeoNodeGraph {
         })
     }
 }
-pub(super) struct At(pub usize);
+/// Geometry diagnostics use the same validators in a DAG and standalone.
+/// All pointers are rooted at the object the caller actually supplied.
+#[derive(Clone, Copy)]
+pub(super) enum At {
+    Node(usize),
+    Primitive,
+}
 
 impl At {
+    pub(super) fn pointer(self, field: &str) -> String {
+        match self {
+            Self::Node(i) => format!("/nodes/{i}{field}"),
+            Self::Primitive => field.strip_prefix("/primitive").unwrap_or(field).to_owned(),
+        }
+    }
+    fn message(self, detail: &str) -> String {
+        match self {
+            Self::Node(i) => format!("geometry node {i}: {detail}"),
+            Self::Primitive => detail.to_owned(),
+        }
+    }
+    fn code(self, code: &'static str) -> &'static str {
+        match self {
+            Self::Node(_) => code,
+            Self::Primitive => match code {
+                "graph.parameter" => "primitive.invalid",
+                "graph.profile_length" => "primitive.profile_length",
+                "graph.profile_duplicate" => "primitive.profile_duplicate",
+                "graph.profile_intersection" => "primitive.profile_intersection",
+                "graph.profile_vertex" => "primitive.profile_vertex",
+                "graph.profile_budget" => "primitive.profile_budget",
+                "graph.profile_limit" => "primitive.profile_limit",
+                "graph.vertex_limit" => "primitive.vertex_limit",
+                "graph.face_limit" => "primitive.face_limit",
+                "graph.corner_limit" => "primitive.corner_limit",
+                "graph.sweep" => "primitive.sweep",
+                "graph.loft" => "primitive.loft",
+                "graph.lathe" => "primitive.lathe",
+                _ => "primitive.geometry",
+            },
+        }
+    }
     pub(super) fn error(
         &self,
         code: &'static str,
@@ -321,9 +360,9 @@ impl At {
         hint: &str,
     ) -> KernelDiagnostic {
         KernelDiagnostic::new(
-            code,
-            format!("/nodes/{}{field}", self.0),
-            format!("geometry node {}: {message}", self.0),
+            self.code(code),
+            self.pointer(field),
+            self.message(message),
             hint,
         )
     }

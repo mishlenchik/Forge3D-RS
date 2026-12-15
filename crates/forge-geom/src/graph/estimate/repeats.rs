@@ -74,7 +74,7 @@ impl At {
         error.hint =
             format!("try {field} = {candidate} to fit this node; recheck later nodes and geometry")
                 .into_boxed_str();
-        error.suggest(format!("/nodes/{}/{field}", self.0), candidate)
+        error.suggest(self.pointer(&format!("/{field}")), candidate)
     }
 }
 

@@ -674,3 +674,6 @@ fn no_unproven_repeat_edit_when_prior_uncertainty_already_spans_the_work_limit()
 
 #[path = "graph/profiles.rs"]
 mod profiles;
+
+#[path = "graph/primitives.rs"]
+mod primitives;

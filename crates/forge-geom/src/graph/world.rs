@@ -215,16 +215,10 @@ impl Scatter {
             &message,
         );
         if gap(best.slope, self.slope_deg) > 0. {
-            issue = issue.suggest(
-                format!("/nodes/{}/slope_deg", at.0),
-                KernelSuggestion::Pair(slope),
-            );
+            issue = issue.suggest(at.pointer("/slope_deg"), KernelSuggestion::Pair(slope));
         }
         if gap(best.curvature, self.curvature_deg) > 0. {
-            issue = issue.suggest(
-                format!("/nodes/{}/curvature_deg", at.0),
-                KernelSuggestion::Pair(curve),
-            );
+            issue = issue.suggest(at.pointer("/curvature_deg"), KernelSuggestion::Pair(curve));
         }
         issue
     }
@@ -389,7 +383,7 @@ impl Scatter {
                 &hint,
             )
             .suggest(
-                format!("/nodes/{}/count", at.0),
+                at.pointer("/count"),
                 KernelSuggestion::Integer(replayable as u64),
             ))
     }

@@ -1,11 +1,61 @@
 //! Analytic counts for ring bridges, UV spheres, sweeps and lofts.
 use super::{At, Forecast, MeshEstimate, VERTICES};
 use crate::{finite, Primitive};
+use forge_core::KernelSuggestion;
+
+impl Primitive {
+    /// Estimate a standalone primitive before generating vertices. The
+    /// returned bounds cover successful results and use the same render
+    /// vertex, polygon, corner and triangle counts as a graph preflight.
+    /// Diagnostics are JSON Pointers into this primitive, not a virtual graph.
+    pub fn preflight_detailed(&self) -> Forecast<MeshEstimate> {
+        let at = At::Primitive;
+        at.bounded(at.primitive(self)?, "")
+    }
+}
+
 impl At {
     fn profile_check(&self, result: Forecast<()>, field: &str) -> Forecast<()> {
         result.map_err(|mut issue| {
-            issue.message = format!("geometry node {}: {}", self.0, issue.message);
-            issue.under(&format!("/nodes/{}{field}", self.0))
+            issue.message = self.message(&issue.message);
+            issue.code = self.code(issue.code);
+            issue.under(&self.pointer(field))
+        })
+    }
+
+    fn samples(&self, value: u32, min: u32, max: u32, field: &str) -> Forecast<()> {
+        if (min..=max).contains(&value) {
+            return Ok(());
+        }
+        let target = value.clamp(min, max);
+        let mut issue = self
+            .error(
+                "graph.parameter",
+                field,
+                "invalid tessellation count",
+                &format!("use {min}..={max} samples; try {target} and recheck mesh size"),
+            )
+            .suggest(
+                self.pointer(field),
+                KernelSuggestion::Integer(u64::from(target)),
+            );
+        if value > max {
+            issue = issue.budget(u64::from(value), u64::from(max));
+        }
+        Err(issue)
+    }
+
+    /// Recover an adjustable axis while keeping the other input unchanged.
+    /// The UV sphere allocates one more row than its ring parameter.
+    fn adjustable_grid(&self, rows: u64, cols: u64, extra: u64, field: &str) -> Forecast<()> {
+        self.grid(rows + extra, cols, field).map_err(|mut issue| {
+            let limit = (VERTICES / 2 / cols).saturating_sub(extra);
+            let key = field.rsplit('/').next().unwrap_or("samples");
+            issue.hint = format!(
+                "try {key} = {limit} with the other axis unchanged; recheck downstream geometry"
+            )
+            .into_boxed_str();
+            issue.suggest(self.pointer(field), KernelSuggestion::Integer(limit))
         })
     }
 
@@ -31,10 +81,11 @@ impl At {
         prefix: &str,
     ) -> Forecast<MeshEstimate> {
         let path = format!("{prefix}/profiles");
+        self.require(profiles.len() >= 2, &path, "provide at least two rings")?;
         self.require(
-            profiles.len() >= 2 && profiles[0].len() >= 3,
-            &path,
-            "provide at least two rings of three or more points",
+            profiles[0].len() >= 3,
+            &format!("{path}/0"),
+            "supply at least three points per ring",
         )?;
         let rows = profiles.len() as u64;
         let cols = profiles[0].len() as u64;
@@ -84,13 +135,7 @@ impl At {
 
     pub(super) fn primitive(&self, p: &Primitive) -> Forecast<MeshEstimate> {
         use Primitive::*;
-        let radial = |segments: u32| {
-            self.require(
-                (3..=4096).contains(&segments),
-                "/primitive/segments",
-                "use 3..=4096 radial segments",
-            )
-        };
+        let radial = |n| self.samples(n, 3, 4096, "/primitive/segments");
         let radius = |r| {
             self.require(
                 finite(r),
@@ -100,11 +145,14 @@ impl At {
         };
         Ok(match *p {
             Box { size } => {
-                self.require(
-                    size.is_finite() && size.min_element() > 0.,
-                    "/primitive/size",
-                    "use three positive box dimensions",
-                )?;
+                if let Some(i) = size.to_array().into_iter().position(|x| !finite(x)) {
+                    return Err(self.error(
+                        "graph.parameter",
+                        &format!("/primitive/size/{i}"),
+                        "invalid box dimension",
+                        "use a positive finite size in metres on this axis",
+                    ));
+                }
                 MeshEstimate::exact(24, 6, 24)
             }
             Icosphere {
@@ -112,11 +160,7 @@ impl At {
                 subdivisions,
             } => {
                 radius(r)?;
-                self.require(
-                    subdivisions <= 7,
-                    "/primitive/subdivisions",
-                    "use 0..=7 icosphere subdivisions",
-                )?;
+                self.samples(subdivisions, 0, 7, "/primitive/subdivisions")?;
                 let n = 4u64.pow(subdivisions);
                 MeshEstimate::exact(10 * n + 2, 20 * n, 60 * n)
             }
@@ -127,14 +171,10 @@ impl At {
             } => {
                 radius(r)?;
                 radial(segments)?;
-                self.require(
-                    (2..=4096).contains(&rings),
-                    "/primitive/rings",
-                    "use 2..=4096 sphere rings",
-                )?;
+                self.samples(rings, 2, 4096, "/primitive/rings")?;
                 let rows = u64::from(rings) + 1;
                 let cols = u64::from(segments);
-                self.grid(rows, cols, "/primitive/rings")?;
+                self.adjustable_grid(u64::from(rings), cols, 1, "/primitive/rings")?;
                 Self::rings(rows, cols, 2, 0)
             }
             Cylinder {
@@ -174,17 +214,18 @@ impl At {
                 sides,
             } => {
                 radial(segments)?;
+                self.samples(sides, 3, 4096, "/primitive/sides")?;
                 self.require(
-                    (3..=4096).contains(&sides),
-                    "/primitive/sides",
-                    "use 3..=4096 torus sides",
+                    finite(minor_radius),
+                    "/primitive/minor_radius",
+                    "use a positive minor radius smaller than the major radius",
                 )?;
                 self.require(
-                    finite(minor_radius) && finite(major_radius) && major_radius > minor_radius,
+                    finite(major_radius) && major_radius > minor_radius,
                     "/primitive/major_radius",
-                    "use major radius > minor radius > 0",
+                    "use a major radius greater than the minor radius",
                 )?;
-                self.grid(u64::from(segments), u64::from(sides), "/primitive/sides")?;
+                self.adjustable_grid(u64::from(sides), u64::from(segments), 0, "/primitive/sides")?;
                 let n = u64::from(segments) * u64::from(sides);
                 MeshEstimate::exact(n, n, 4 * n).clipped()
             }
@@ -230,12 +271,20 @@ impl At {
                 ref path,
             } => {
                 self.require(
-                    path.len() >= 2
-                        && path.iter().all(|p| p.is_finite())
-                        && path.windows(2).all(|w| w[0] != w[1]),
+                    path.len() >= 2,
                     "/primitive/path",
-                    "provide at least two finite, distinct adjacent points",
+                    "supply at least two path points",
                 )?;
+                for (i, p) in path.iter().enumerate() {
+                    if !p.is_finite() || (i > 0 && *p == path[i - 1]) {
+                        return Err(self.error(
+                            "graph.parameter",
+                            &format!("/primitive/path/{i}"),
+                            "invalid sweep sample",
+                            "use a finite point distinct from its predecessor",
+                        ));
+                    }
+                }
                 self.sweep(profile, path.len() as u64, "/primitive")?
             }
             Loft { ref profiles } => self.loft(profiles, "/primitive")?,

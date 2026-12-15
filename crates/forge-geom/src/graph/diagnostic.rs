@@ -74,35 +74,48 @@ fn intersection_hint(a: &Mesh, b: &Mesh) -> String {
     hint.into()
 }
 
+fn primitive_failure(p: &Primitive) -> (&'static str, &'static str, &'static str) {
+    match p {
+        Primitive::Sweep { .. } => (
+            "graph.sweep",
+            "/primitive/path",
+            "avoid path reversals; use a simple cross-section without repeated points",
+        ),
+        Primitive::Loft { .. } => (
+            "graph.loft",
+            "/primitive/profiles",
+            "align ring winding and point order; separate adjacent rings",
+        ),
+        Primitive::Lathe { .. } | Primitive::LatheOpen { .. } => (
+            "graph.lathe",
+            "/primitive/profile",
+            "remove repeated points and self-intersections from the radius/height profile",
+        ),
+        _ => (
+            "graph.primitive",
+            "/primitive",
+            "avoid tiny or extreme dimensions and reduce tessellation",
+        ),
+    }
+}
+
+impl Primitive {
+    /// Build one validated shape with diagnostics rooted at its JSON object.
+    /// Preflight checks parameters and count limits; generation can still
+    /// reveal a degenerate bend, a collapsed cap or a precision problem.
+    pub fn evaluate_detailed(&self) -> Forecast<Mesh> {
+        self.preflight_detailed()?;
+        crate::shapes::after_profile_check(self).map_err(|cause| {
+            let (code, path, hint) = primitive_failure(self);
+            At::Primitive.error(code, path, &cause.0, hint)
+        })
+    }
+}
+
 impl GeoNode {
     pub(super) fn diagnose(&self, at: &At, cause: ForgeError) -> KernelDiagnostic {
         let (code, path, hint) = match self {
-            Self::Primitive {
-                primitive: Primitive::Sweep { .. },
-            } => (
-                "graph.sweep",
-                "/primitive/path",
-                "avoid path reversals; use a simple cross-section without repeated points",
-            ),
-            Self::Primitive {
-                primitive: Primitive::Loft { .. },
-            } => (
-                "graph.loft",
-                "/primitive/profiles",
-                "align ring winding and point order; separate adjacent rings",
-            ),
-            Self::Primitive {
-                primitive: Primitive::Lathe { .. } | Primitive::LatheOpen { .. },
-            } => (
-                "graph.lathe",
-                "/primitive/profile",
-                "remove repeated points and self-intersections from the radius/height profile",
-            ),
-            Self::Primitive { .. } => (
-                "graph.primitive",
-                "/primitive",
-                "avoid tiny or extreme dimensions and reduce tessellation",
-            ),
+            Self::Primitive { primitive } => primitive_failure(primitive),
             Self::Modifier { .. } => (
                 "graph.modifier",
                 "/modifier",
