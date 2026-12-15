@@ -4,7 +4,11 @@
 use super::*;
 use std::collections::{HashMap, HashSet};
 
+fn normalize(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 struct Row {
+    group: usize,
     anchor: Vec2,
     lines: Vec<String>,
     y: f32,
@@ -16,6 +20,7 @@ impl Row {
 }
 
 struct Layout {
+    labels: HashMap<String, usize>,
     pages: Vec<Vec<Row>>,
     font: f32,
     pitch: f32,
@@ -39,7 +44,7 @@ impl Layout {
         let mut seen = HashMap::<String, usize>::new();
         let mut labels = Vec::<(Vec2, String)>::new();
         for (p, name) in anchors {
-            let clean = name.split_whitespace().collect::<Vec<_>>().join(" ");
+            let clean = normalize(name);
             if clean.is_empty() {
                 continue;
             }
@@ -78,6 +83,7 @@ impl Layout {
             let lines = wrap(canvas, &labels[index].1, font, width);
             for section in lines.chunks(max_lines) {
                 let row = Row {
+                    group: index,
                     anchor,
                     lines: section.to_vec(),
                     y: anchor.y,
@@ -113,11 +119,60 @@ impl Layout {
             }
         }
         Self {
+            labels: seen,
             pages,
             font,
             pitch,
             x,
         }
+    }
+    /// Resolve an exact, visible part through the same normalized label
+    /// groups as drawing. A repeated label may point to another instance:
+    /// report both anchors instead of implying they are interchangeable.
+    fn select(
+        &self,
+        frame: &Frame,
+        model: &Model,
+        origin: Vec2,
+        id: &str,
+    ) -> Result<crate::StudioLabelPage> {
+        let (index,anchor)=frame.anchors.iter().find(|(i,_)|model.parts[*i].id==id)
+            .ok_or_else(||ForgeError("part has no visible Studio label in this camera; inspect visibility or choose another camera".into()))?;
+        let key = normalize(model.parts[*index].label).to_lowercase();
+        let label = self
+            .labels
+            .get(&key)
+            .ok_or_else(|| ForgeError("part has no nonempty label".into()))?;
+        let mut hits = self.pages.iter().enumerate().filter_map(|(n, rows)| {
+            rows.iter()
+                .find(|r| r.group == *label)
+                .map(|row| (n + 1, row))
+        });
+        let (page, row) = hits
+            .next()
+            .ok_or_else(|| ForgeError("missing Studio label row".into()))?;
+        let last_page = hits.next_back().map_or(page, |(n, _)| n);
+        let mut leader = None;
+        let mut matched = 0usize;
+        for (i, p) in &frame.anchors {
+            let surface = &model.parts[*i];
+            if normalize(surface.label).to_lowercase() == key {
+                matched += 1;
+                if *p == row.anchor && leader.is_none() {
+                    leader = Some(surface.id);
+                }
+            }
+        }
+        Ok(crate::StudioLabelPage {
+            page,
+            pages: self.pages.len(),
+            focus: Some(serde_json::json!({
+                "part":id,"last_page":last_page,"visible_instances":matched,
+                "leader_part":leader,"part_anchor_px":(origin+*anchor).to_array(),
+                "leader_anchor_px":(origin+row.anchor).to_array(),
+                "label_left_center_px":(origin+Vec2::new(self.x,row.y)).to_array()
+            })),
+        })
     }
 }
 
@@ -163,8 +218,8 @@ impl Canvas {
         origin: Vec2,
         span: Vec2,
         u: f32,
-        page: usize,
-    ) -> Result<usize> {
+        requested: crate::LabelRequest<'_>,
+    ) -> Result<crate::StudioLabelPage> {
         let layout = Layout::new(
             self,
             frame
@@ -175,6 +230,15 @@ impl Canvas {
             u,
         );
         let pages = layout.pages.len();
+        let selected = match requested {
+            crate::LabelRequest::Page(page) => crate::StudioLabelPage {
+                page,
+                pages,
+                focus: None,
+            },
+            crate::LabelRequest::Part(part) => layout.select(frame, model, origin, part)?,
+        };
+        let page = selected.page;
         let Some(rows) = page.checked_sub(1).and_then(|i| layout.pages.get(i)) else {
             return Err(ForgeError(format!(
                 "label page {page} is outside 1..={pages}"
@@ -208,7 +272,7 @@ impl Canvas {
                 ACCENT,
             );
         }
-        Ok(pages)
+        Ok(selected)
     }
 }
 
@@ -253,6 +317,16 @@ mod tests {
             assert!(bottom <= span.y * 0.907 + 0.01);
         }
         assert_eq!(actual, names[..names.len() - 1].concat());
+        let long = layout.labels[&normalize(&names[30]).to_lowercase()];
+        assert!(
+            layout
+                .pages
+                .iter()
+                .filter(|rows| rows.iter().any(|row| row.group == long))
+                .count()
+                > 1
+        );
+        assert_eq!(layout.labels.len(), 31);
     }
 
     #[test]

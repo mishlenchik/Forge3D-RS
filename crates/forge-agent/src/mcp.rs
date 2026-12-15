@@ -796,7 +796,7 @@ fn tool_list(query: ToolQuery<'_>) -> Vec<Value> {
     );
     add!(
         "render_preview",
-        "PNG, up to 4096 per side / 12 MP. Sheet ≥640×480 with one-based label_page; beauty=true ≥64×64 (samples 1 or 4, 4× up to 3 MP). Overlays require the default diagnostic view.",
+        "PNG, up to 4096 per side / 12 MP. Sheet ≥640×480 with one-based label_page or label_part to find a visible ID; beauty=true ≥64×64 (samples 1 or 4, 4× up to 3 MP). Overlays require the default diagnostic view.",
         preview::preview_schema(),&["path"]
     );
     add!(

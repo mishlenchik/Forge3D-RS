@@ -311,8 +311,8 @@ pub fn sheet(
     height: usize,
     studio: &mut Studio,
     overlays: Option<&forge_core::SculptOverlays>,
-    label_page: usize,
-) -> Result<(Vec<u8>, usize)> {
+    label_page: crate::LabelRequest<'_>,
+) -> Result<(Vec<u8>, crate::StudioLabelPage)> {
     let font = FontRef::try_from_slice(include_bytes!("../assets/LiberationSans-Bold.ttf"))
         .map_err(|e| ForgeError(e.to_string()))?;
     let mut canvas = Canvas {
@@ -358,7 +358,11 @@ pub fn sheet(
     canvas.label(Vec2::new(stats, base.y), &counts, u * 0.98, GREY);
     let w = (width - gap) / 2;
     let h = (height - top - gap) / 2;
-    let mut pages = 1;
+    let mut pages = crate::StudioLabelPage {
+        page: 1,
+        pages: 1,
+        focus: None,
+    };
     for (view, x, y) in [
         (View::Hero, 0, top),
         (View::Front, w + gap, top),
@@ -397,6 +401,11 @@ pub fn sheet(
                 label_page,
             )?;
         }
+    }
+    if matches!(label_page, crate::LabelRequest::Part(_)) && pages.focus.is_none() {
+        return Err(ForgeError(
+            "focused label requires a diagnostic Studio viewport".into(),
+        ));
     }
     Ok((canvas.pixels, pages))
 }

@@ -25,7 +25,7 @@ USAGE
   forge3d validate [--diagnostics] <scene>
   forge3d validate --preflight <command.yaml|json> [--scene <base>]
   forge3d export <scene> <output.glb|gltf|obj|stl>
-  forge3d render <scene> <output.png> [width height] [--beauty [--samples 1|4]|--diagnostic [--label-page N]] [--camera <name>]
+  forge3d render <scene> <output.png> [width height] [--beauty [--samples 1|4]|--diagnostic [--label-page N|--label-part ID]] [--camera <name>]
   forge3d mcp [--profile NAME] [output-directory] [scene-name]
   forge3d preview <scene>  |  preview --live|--live-headless <asset.glb>
   forge3d preview --snapshot <asset.glb> <out.png> [--mode <pass>] [--camera <name>] [--triangle-budget N]
@@ -544,6 +544,7 @@ fn render(args: &[String]) -> Result<()> {
     let mut mode = None;
     let mut camera = None;
     let mut label_page = None;
+    let mut label_part = None;
     let mut samples = None;
     let mut native = false;
     let mut paths = vec![];
@@ -557,6 +558,14 @@ fn render(args: &[String]) -> Result<()> {
                     Some("4") => 4,
                     _ => return Err(ForgeError("--samples needs 1 or 4".into())),
                 })
+            }
+            "--label-part" if label_part.is_none() => {
+                label_part = Some(
+                    inputs
+                        .next()
+                        .filter(|s| !s.starts_with("--") && !s.trim().is_empty())
+                        .ok_or_else(|| ForgeError("--label-part needs a visible part ID".into()))?,
+                );
             }
             "--label-page" if label_page.is_none() => {
                 label_page = Some(
@@ -594,12 +603,17 @@ fn render(args: &[String]) -> Result<()> {
             .parse()
             .map_err(|_| ForgeError("invalid height".into()))?;
     } else if paths.len() != 2 {
-        return Err(ForgeError("usage: forge3d render <scene> <output.png> [width height] [--beauty [--samples 1|4]|--diagnostic [--label-page N]] [--camera <name>]".into()));
+        return Err(ForgeError("usage: forge3d render <scene> <output.png> [width height] [--beauty [--samples 1|4]|--diagnostic [--label-page N|--label-part ID]] [--camera <name>]".into()));
     }
     let beauty = mode == Some("--beauty");
     if samples.is_some() && (!beauty || native) {
         return Err(ForgeError(
             "--samples requires --beauty without --require-rtx4060".into(),
+        ));
+    }
+    if label_part.is_some() && (beauty || label_page.is_some()) {
+        return Err(ForgeError(
+            "--label-part requires a diagnostic sheet without --label-page".into(),
         ));
     }
     if beauty && label_page.is_some() {
@@ -652,6 +666,13 @@ fn render(args: &[String]) -> Result<()> {
             let (backend, count) =
                 forge_render::render_beauty_sampled(&scene, output, &options, camera, samples)?;
             report["samples"] = count.into();
+            backend
+        } else if let Some(id) = label_part {
+            let (backend, selected) =
+                forge_render::render_diagnostic_for_part(&scene, output, &options, camera, id)?;
+            report["label_page"] = selected.page.into();
+            report["label_pages"] = selected.pages.into();
+            report["label_focus"] = selected.focus.into();
             backend
         } else {
             let page = label_page.unwrap_or(1);

@@ -2401,6 +2401,121 @@ fn environment_and_mural_formats_fail_early_and_support_real_radiance_files() {
 }
 
 #[test]
+fn label_part_finds_the_same_sheet_and_never_maps_a_hidden_instance_to_a_sibling() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let cameras = json!({"op":"set_camera","camera":{"name":"front","position":[0,0.5,4],"target":[0,0.5,0],"fov_deg":45}});
+    let mut commands = vec![cameras];
+    for (id, label, x, z) in [
+        ("left", " Copper   Bell ", -0.7, 0.),
+        ("right", "copper bell", 0.7, 0.),
+        ("behind", "Copper Bell", 0., 6.),
+    ] {
+        commands.push(json!({"op":"create_part","id":id,"label":label,"primitive":{"type":"box","size":[0.8,0.8,0.8]},
+            "transform":{"translation":[x,0.5,z]}}));
+    }
+    for mut args in commands.clone() {
+        let op = args.as_object_mut().unwrap().remove("op").unwrap();
+        let accepted = rpc.tool(op.as_str().unwrap(), args);
+        assert_eq!(accepted["ok"], true, "{accepted}");
+    }
+    let before = rpc.tool("inspect_scene", json!({"view":"summary"}));
+    let recipe = json!({"name":"Shared labels","commands":commands});
+    fs::write(
+        dir.0.join("labels.yaml"),
+        serde_json::to_vec(&recipe).unwrap(),
+    )
+    .unwrap();
+    let selected = dir.json(&[
+        "render",
+        "labels.yaml",
+        "selected.png",
+        "640",
+        "480",
+        "--camera",
+        "front",
+        "--label-part",
+        "left",
+    ]);
+    let proof = &selected["label_focus"];
+    assert_eq!(proof["visible_instances"], 2, "{selected}");
+    assert_eq!(proof["part"], "left");
+    assert_eq!(proof["leader_part"], "right");
+    assert_ne!(proof["part_anchor_px"], proof["leader_anchor_px"]);
+    assert_eq!(selected["label_page"], proof["last_page"]);
+    let index = selected["label_page"].as_u64().unwrap().to_string();
+    let manual = dir.json(&[
+        "render",
+        "labels.yaml",
+        "page.png",
+        "640",
+        "480",
+        "--camera",
+        "front",
+        "--label-page",
+        &index,
+    ]);
+    let png = dir.0.join("selected.png");
+    let original = fs::read(&png).unwrap();
+    if selected["backend"] == "Cpu" && manual["backend"] == "Cpu" {
+        assert_eq!(fs::read(dir.0.join("page.png")).unwrap(), original);
+    }
+    let mut args = json!({"path":"from-mcp.png","camera":"front","width":640,"height":480,"label_part":"left"});
+    let actual = rpc.tool("render_preview", args.clone());
+    assert_eq!(actual["result"]["label_focus"], *proof, "{actual}");
+    assert_eq!(actual["result"]["label_page"], selected["label_page"]);
+    args["path"] = "selected.png".into();
+    for patch in [
+        json!({"label_part":"absent"}),
+        json!({"label_part":"behind"}),
+        json!({"label_page":1}),
+        json!({"beauty":true}),
+        json!({"overlays":{}}),
+        json!({"use_last_section":true}),
+    ] {
+        let mut bad = args.clone();
+        bad.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        let failure = rpc.tool("render_preview", bad);
+        assert_eq!(failure["ok"], false, "{failure}");
+        assert_eq!(fs::read(&png).unwrap(), original);
+    }
+    assert_eq!(rpc.tool("inspect_scene", json!({"view":"summary"})), before);
+    dir.fail(&[
+        "render",
+        "labels.yaml",
+        "selected.png",
+        "640",
+        "480",
+        "--label-part",
+        "behind",
+    ]);
+    dir.fail(&[
+        "render",
+        "labels.yaml",
+        "selected.png",
+        "640",
+        "480",
+        "--label-page",
+        "1",
+        "--label-part",
+        "left",
+    ]);
+    dir.fail(&[
+        "render",
+        "labels.yaml",
+        "selected.png",
+        "640",
+        "480",
+        "--beauty",
+        "--label-part",
+        "left",
+    ]);
+    assert_eq!(fs::read(&png).unwrap(), original);
+}
+
+#[test]
 fn beauty_thumbnails_match_mcp_and_diagnostics_refuse_invalid_extents_without_writes() {
     let dir = Scratch::new();
     let mut rpc = RpcClient::start(&dir);

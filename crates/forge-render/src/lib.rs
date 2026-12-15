@@ -96,8 +96,14 @@ pub fn render_diagnostic_sheet(scene: &Scene, path: &Path, options: &RenderOptio
 
 /// Same as [render_diagnostic_sheet], but returns the device that finished shading.
 pub fn render_with_backend(scene: &Scene, path: &Path, options: &RenderOptions) -> Result<Backend> {
-    sheet_backend(scene, path, options, Some(&SculptOverlays::default()), 1)
-        .map(|(backend, _)| backend)
+    sheet_backend(
+        scene,
+        path,
+        options,
+        Some(&SculptOverlays::default()),
+        LabelRequest::Page(1),
+    )
+    .map(|(backend, _)| backend)
 }
 
 /// Project symmetry and measured section curves provided in world metres.
@@ -125,7 +131,8 @@ pub fn render_overlays_with_backend(
     options: &RenderOptions,
     overlays: &SculptOverlays,
 ) -> Result<(Backend, usize)> {
-    sheet_backend(scene, path, options, Some(overlays), 1)
+    sheet_backend(scene, path, options, Some(overlays), LabelRequest::Page(1))
+        .map(|(backend, report)| (backend, report.pages))
 }
 
 /// Clean presentation removes all viewport geometry before drawing any of the
@@ -139,7 +146,23 @@ pub fn render_sheet_with_mode(
     mode: RenderOverlayMode,
 ) -> Result<()> {
     let guides = (mode == RenderOverlayMode::DiagnosticViewport).then_some(overlays);
-    sheet_backend(scene, path, options, guides, 1).map(|_| ())
+    sheet_backend(scene, path, options, guides, LabelRequest::Page(1)).map(|_| ())
+}
+
+#[derive(Clone, Copy)]
+enum LabelRequest<'a> {
+    Page(usize),
+    Part(&'a str),
+}
+
+/// Actual one-based Studio label page. For focus queries `focus` contains
+/// the last page, number of visible instances sharing the label and both
+/// target/representative anchors in whole-image pixels, top-left origin.
+#[derive(Clone, Debug)]
+pub struct StudioLabelPage {
+    pub page: usize,
+    pub pages: usize,
+    pub focus: Option<serde_json::Value>,
 }
 
 fn sheet_backend(
@@ -147,8 +170,8 @@ fn sheet_backend(
     path: &Path,
     options: &RenderOptions,
     overlays: Option<&SculptOverlays>,
-    label_page: usize,
-) -> Result<(Backend, usize)> {
+    label_page: LabelRequest<'_>,
+) -> Result<(Backend, StudioLabelPage)> {
     validate_size(options)?;
     if overlays.is_some_and(|overlays| {
         !overlays.symmetry_offset.is_finite()
@@ -565,6 +588,34 @@ pub fn render_diagnostic_page(
     if page == 0 {
         return Err(ForgeError("label pages start at 1".into()));
     }
+    selected_diagnostic(scene, path, options, camera, LabelRequest::Page(page))
+        .map(|(backend, report)| (backend, report.pages))
+}
+
+/// Jump directly to a visible part's first callout page using its exact ID.
+/// If the part is absent or lacks a visible anchor, no output file is opened.
+pub fn render_diagnostic_for_part(
+    scene: &Scene,
+    path: &Path,
+    options: &RenderOptions,
+    camera: Option<&str>,
+    part: &str,
+) -> Result<(Backend, StudioLabelPage)> {
+    if scene.part(part).is_none() {
+        return Err(ForgeError(
+            "unknown diagnostic part ID; inspect the scene parts first".into(),
+        ));
+    }
+    selected_diagnostic(scene, path, options, camera, LabelRequest::Part(part))
+}
+
+fn selected_diagnostic(
+    scene: &Scene,
+    path: &Path,
+    options: &RenderOptions,
+    camera: Option<&str>,
+    page: LabelRequest<'_>,
+) -> Result<(Backend, StudioLabelPage)> {
     let mut selected = std::borrow::Cow::Borrowed(scene);
     if let Some(name) = camera {
         let idx = scene

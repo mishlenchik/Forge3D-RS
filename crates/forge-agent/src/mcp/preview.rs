@@ -15,17 +15,19 @@ pub(super) fn preview_schema() -> Value {
             "camera":{"type":"string","minLength":1},
             "width":integer_range(min,max),"height":integer_range(min,max),
             "label_page":integer_range(1,u32::MAX),"samples":{"type":"integer","enum":[1,4]},
+            "label_part":{"type":"string","minLength":1,"maxLength":128},
             "overlays":overlays_schema(),"use_last_section":{"type":"boolean"},"posed_rig":{"type":"boolean"}
         }),
         &["path"],
     );
     input["allOf"] = json!([
         {"if":{"required":["beauty"],"properties":{"beauty":{"const":true}}},
-         "then":{"not":{"required":["label_page"]}},
+         "then":{"not":{"anyOf":[{"required":["label_page"]},{"required":["label_part"]}]}},
          "else":{"properties":{"width":{"minimum":sheet_w},"height":{"minimum":sheet_h}},
              "not":{"required":["samples"]}}},
+        {"not":{"required":["label_page","label_part"]}},
         {"if":{"anyOf":[{"required":["overlays"]},{"required":["use_last_section"],"properties":{"use_last_section":{"const":true}}}]},
-         "then":{"properties":{"beauty":{"const":false}},"not":{"anyOf":[{"required":["camera"]},{"required":["label_page"]}]}}}
+         "then":{"properties":{"beauty":{"const":false}},"not":{"anyOf":[{"required":["camera"]},{"required":["label_page"]},{"required":["label_part"]}]}}}
     ]);
     input
 }
@@ -111,6 +113,7 @@ pub(super) fn run(
                         | "camera"
                         | "samples"
                         | "label_page"
+                        | "label_part"
                         | "overlays"
                         | "use_last_section"
                         | "posed_rig"
@@ -201,6 +204,31 @@ pub(super) fn run(
         })
         .transpose()?;
     let page = number_option(&args, "label_page")?;
+    let focus = args
+        .get("label_part")
+        .map(|v| {
+            v.as_str()
+                .filter(|s| {
+                    !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control)
+                })
+                .ok_or_else(|| {
+                    field(
+                        "render.label_part",
+                        "/label_part",
+                        "invalid diagnostic part ID",
+                        "Choose the exact ID of a visible part, up to 128 UTF-8 bytes.",
+                    )
+                })
+        })
+        .transpose()?;
+    if focus.is_some() && (beauty || page.is_some() || has_overlay) {
+        return Err(field(
+            "render.label_part",
+            "/label_part",
+            "label_part requires an ordinary diagnostic sheet",
+            "Omit label_page, beauty, overlays and use_last_section. A camera name is optional.",
+        ));
+    }
     if page == Some(0) || (beauty && page.is_some()) {
         return Err(field(
             "render.page",
@@ -276,6 +304,14 @@ pub(super) fn run(
             "Inspect the scene cameras or omit camera for the default view.",
         ));
     }
+    if focus.is_some_and(|id| target.part(id).is_none()) {
+        return Err(field(
+            "render.label_part",
+            "/label_part",
+            "unknown diagnostic part ID",
+            "Inspect scene parts, then use a visible part ID or omit label_part.",
+        ));
+    }
     let dest = destination(session, root, path)?;
     recorder.recheck_inputs(target)?;
     let mut report = json!({"path":path,"beauty":beauty,"camera":camera,"width":cfg.width,
@@ -284,6 +320,13 @@ pub(super) fn run(
         let (backend, used) =
             forge_render::render_beauty_sampled(target, &dest, &cfg, camera, Some(samples))?;
         report["samples"] = used.into();
+        backend
+    } else if let Some(id) = focus {
+        let (backend, selected) =
+            forge_render::render_diagnostic_for_part(target, &dest, &cfg, camera, id)?;
+        report["label_page"] = selected.page.into();
+        report["label_pages"] = selected.pages.into();
+        report["label_focus"] = selected.focus.into();
         backend
     } else {
         let page = page.unwrap_or(1) as usize;
