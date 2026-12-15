@@ -278,9 +278,13 @@ pub(crate) fn scene_radiance(s: &Packet) -> Vec3 {
     lit * s[5][0] + rgb(s[4])
 }
 
+pub(crate) fn display_radiance(linear: Vec3, exposure: f32) -> u32 {
+    encode(agx(linear * exposure))
+}
+
 pub(crate) fn shade(s: &Packet) -> u32 {
     if s[5][2] == 8. {
-        return encode(agx(scene_radiance(s) * s[5][1]));
+        return display_radiance(scene_radiance(s), s[5][1]);
     }
     if s[5][2] == 3. {
         return encode(skin(s[0], s[1], rgb(s[3])));

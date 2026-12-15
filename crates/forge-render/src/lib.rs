@@ -12,7 +12,8 @@ pub use paint::{checkpoint_paint, paint_stroke_3d, stage6_demo_strokes, PaintRep
 mod raster;
 mod scene_png;
 pub use raster::scene::probe::{
-    probe_beauty, probe_beauty_focused, probe_part_cameras, BeautyProbe, CameraVisibility,
+    probe_beauty, probe_beauty_focused, probe_exposure, probe_part_cameras, BeautyProbe,
+    CameraVisibility,
 };
 pub use scene_png::ScenePngCache;
 pub mod stage7;

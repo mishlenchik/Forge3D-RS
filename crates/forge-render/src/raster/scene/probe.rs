@@ -4,10 +4,13 @@
 use super::*;
 use serde_json::{json, Value};
 mod focus;
+mod tone;
+pub(super) use tone::bracket;
 
 pub(super) struct Evidence<'a> {
     pub(super) result: &'a mut Value,
     pub(super) focus: Option<usize>,
+    pub(super) bracket: bool,
 }
 
 /// RGB8 display pixels are separate from the small JSON measurements so
@@ -36,6 +39,28 @@ pub fn probe_beauty_focused(
     aspect_ratio: f32,
     focus_part: Option<&str>,
 ) -> Result<BeautyProbe> {
+    probe_with_meter(scene, camera, aspect_ratio, focus_part, false)
+}
+
+/// Compare a bounded set of neighboring exposure values in one CPU Beauty
+/// pass. No exposure is applied to the caller's scene or returned image.
+/// Read `measurements.exposure_bracket` for the selected display evidence.
+pub fn probe_exposure(
+    scene: &Scene,
+    camera: Option<&str>,
+    aspect_ratio: f32,
+    focus_part: Option<&str>,
+) -> Result<BeautyProbe> {
+    probe_with_meter(scene, camera, aspect_ratio, focus_part, true)
+}
+
+fn probe_with_meter(
+    scene: &Scene,
+    camera: Option<&str>,
+    aspect_ratio: f32,
+    focus_part: Option<&str>,
+    bracket: bool,
+) -> Result<BeautyProbe> {
     let (width, height) = probe_size(scene, aspect_ratio)?;
     let model = Model::new(scene)?;
     let focus = focus_part.map(|id| focus_index(&model, id)).transpose()?;
@@ -49,6 +74,7 @@ pub fn probe_beauty_focused(
         Some(1),
         Some(Evidence {
             result: &mut measurements,
+            bracket,
             focus,
         }),
     )?;
@@ -175,6 +201,9 @@ pub(super) fn observe(
     result["camera"] = json!(lens.map(|v| &v.name));
     if let Some(i) = index {
         result["focus"] = focus::measure_part(model, i, cam, size, samples, lens).focus;
+        if let Some(tone) = tone::selected(samples, rgb, i) {
+            result["focus_luma8"] = tone.json();
+        }
     }
     result
 }
@@ -199,10 +228,7 @@ fn measure(ids: &[&str], [width, height]: [usize; 2], samples: &[Sample], rgb: &
             max[axis] = max[axis].max(v);
             center[axis] += v;
         }
-        // Fixed-point approximation of Rec. 709 weights on display RGB.
-        // This is luma after tone mapping, not scene-linear luminance.
-        let y = (54 * px[0] as usize + 183 * px[1] as usize + 19 * px[2] as usize + 128) >> 8;
-        hist[y] += 1;
+        hist[tone::luma(px)] += 1;
     }
     let mut visible = ids
         .iter()
@@ -226,9 +252,14 @@ fn measure(ids: &[&str], [width, height]: [usize; 2], samples: &[Sample], rgb: &
     if covered == 0 {
         flags.push("no_visible_geometry");
     } else {
-        let dark: usize = hist[..=5].iter().sum();
-        let light: usize = hist[250..].iter().sum();
-        let [p05, p50, p95] = [5, 50, 95].map(|p| percentile(&hist, covered, p));
+        let tone = tone::Tone::from_histogram(&hist, covered);
+        let tone::Tone {
+            p05,
+            p95,
+            dark,
+            light,
+            ..
+        } = tone;
         let edges = [
             ("left", min[0] == 0),
             ("top", min[1] == 0),
@@ -260,8 +291,7 @@ fn measure(ids: &[&str], [width, height]: [usize; 2], samples: &[Sample], rgb: &
             (center[1] as f64 / covered as f64 + 0.5) / height as f64
         ]);
         result["touches_edges"] = json!(edges);
-        result["foreground_luma8"] = json!({"p05":p05,"p50":p50,"p95":p95,
-            "pixels_at_most_5":dark,"pixels_at_least_250":light});
+        result["foreground_luma8"] = tone.json();
     }
     result["flags"] = json!(flags);
     result

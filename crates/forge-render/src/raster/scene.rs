@@ -524,6 +524,10 @@ fn draw_internal(
     let mut anchors = vec![(Vec2::ZERO, 0usize); model.parts.len()];
     const TILE: usize = 65536;
     let mut batch = Vec::with_capacity(g.len().min(TILE));
+    let mut capture = evidence
+        .as_ref()
+        .is_some_and(|v| v.bracket)
+        .then(|| Vec::with_capacity(g.len()));
     for (tile, chunk) in g.chunks(TILE).enumerate() {
         let offset = tile * TILE;
         let center = |i: usize| Vec2::new((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
@@ -565,6 +569,9 @@ fn draw_internal(
                     .extend(0.)
                     .to_array();
             }
+        }
+        if let Some(linear) = &mut capture {
+            linear.extend(batch.iter().map(studio::scene_radiance));
         }
         let pixels = graphs.studio.shade(&batch);
         if pixels.len() != batch.len() {
@@ -616,6 +623,20 @@ fn draw_internal(
     if let Some(out) = evidence {
         debug_assert!(!viewport && ss == 1);
         *out.result = probe::observe(model, lens, [width, height], &g, &rgb, &cam, out.focus);
+        if let Some(linear) = capture {
+            out.result["exposure_bracket"] = probe::bracket(
+                &g,
+                out.focus,
+                &linear,
+                &colors,
+                lighting.env.exposure,
+                |pixels| {
+                    if let Some(lens) = lens {
+                        focus(pixels, &g, w, h, model, cam, lens);
+                    }
+                },
+            );
+        }
     }
     Ok(Frame {
         rgb,
@@ -675,6 +696,34 @@ mod tests {
     fn still(s: &Scene, name: &str) -> Result<Vec<u8>> {
         let m = Model::new(s)?;
         Ok(draw(&m, 96, 64, &mut Studio::new(), Some(name), false)?.rgb)
+    }
+    #[test]
+    fn exposure_bracket_predicts_exact_focused_luma_after_lens_blur() -> Result<()> {
+        let mut s = plaque();
+        s.cameras[0].aperture = Some(0.075);
+        s.cameras[0].focal_distance = Some(2.);
+        for ev in [-7., 8.] {
+            s.environment.as_mut().unwrap().exposure = ev;
+            let reference = crate::probe_beauty_focused(&s, Some("front"), 2., Some("panel"))?;
+            let probe = crate::probe_exposure(&s, Some("front"), 2., Some("panel"))?;
+            assert_eq!(probe.rgb, reference.rgb);
+            let selection = &probe.measurements["exposure_bracket"];
+            assert_eq!(selection["state"], "review", "{selection}");
+            assert_eq!(
+                selection["baseline"]["luma8"],
+                reference.measurements["focus_luma8"]
+            );
+            let next = selection["selected"]["exposure"].as_f64().unwrap() as f32;
+            assert!(next.abs() < ev.abs() && (next - ev).abs() <= 4.);
+            s.environment.as_mut().unwrap().exposure = next;
+            let approved = crate::probe_beauty_focused(&s, Some("front"), 2., Some("panel"))?;
+            assert_eq!(
+                approved.measurements["focus_luma8"],
+                selection["selected"]["luma8"]
+            );
+            assert!(approved.measurements.get("exposure_bracket").is_none());
+        }
+        Ok(())
     }
     #[test]
     fn focus_distinguishes_occlusion_crop_direction_and_exact_ties_without_altering_rgb(
