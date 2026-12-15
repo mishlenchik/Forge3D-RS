@@ -55,6 +55,18 @@ Run `forge3d validate --diagnostics scene.yaml` to execute and validate the enti
 
 When present, `suggested_values` maps pointers to proposed replacements. Check the change against the intended design, edit a copy, then validate or preflight again. Neither an error nor its suggested values apply an edit.
 
+### Compare alternatives without replacing an approved plan
+
+1. Read `inspect_scene` with `{"view":"summary"}` and save its integer `revision`.
+2. In `plan_scene_edit`, set `if_revision` to that value and `review_only` to `true`. For example, in a new session:
+
+```json
+{"commands":[{"op":"create_part","id":"block","primitive":{"type":"box","size":[1,1,1]},"transform":{"translation":[0,0.5,0]}}],"if_revision":0,"review_only":true}
+```
+
+3. Compare `result.candidate` (bounds and counts), `qa`, `critique` and `planned_adjustments`. This evaluates the real commands, unlike a cost estimate. It cannot publish a scene, issue a token or invalidate another plan. On a QA refusal, inspect `diagnostic.qa`: counts cover all detected failures, with up to four examples per category. On `transaction.stale_revision`, inspect again and reassess the proposed edit instead of incrementing the revision yourself.
+4. Send the chosen commands with the same `if_revision` and no `review_only` flag to request a new plan. An ordinary preview replaces the pending plan. Review its exact result, then send only `{"planHash":"…"}`. A token is single-use, and no other field is accepted on commit.
+
 ## Lights, effects and output
 
 - Use `set_environment` for sky, relative HDRI and height fog. Fog density is specified at `fog_base_height` and falls exponentially with `fog_height_falloff` per metre above it. `add_light` supports point, directional and spot lights. `set_camera` uses a named perspective camera.

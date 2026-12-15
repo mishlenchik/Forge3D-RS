@@ -19,6 +19,9 @@ pub struct EditDiagnostic {
     pub command: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub op: Option<String>,
+    /// Bounded samples and complete counts for transactional QA failures.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qa: Option<Box<Value>>,
 }
 
 impl EditDiagnostic {
@@ -43,7 +46,11 @@ impl fmt::Display for EditDiagnostic {
         if self.detail.code == "edit.failed" && self.detail.path.is_empty() {
             return f.write_str(&self.detail.message);
         }
-        self.detail.fmt(f)
+        self.detail.fmt(f)?;
+        if let Some(qa) = &self.qa {
+            write!(f, "; QA={qa}")?;
+        }
+        Ok(())
     }
 }
 
@@ -54,6 +61,7 @@ impl From<KernelDiagnostic> for EditDiagnostic {
             detail: Box::new(detail),
             command: None,
             op: None,
+            qa: None,
         }
     }
 }

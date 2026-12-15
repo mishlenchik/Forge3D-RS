@@ -597,3 +597,151 @@ fn failed_driven_sweep_reports_selection_in_request_order_and_rolls_back() {
     assert_eq!(data(8)["result"]["revision"], 3);
     assert_ne!(data(2)["result"]["parts"], data(8)["result"]["parts"]);
 }
+
+/// A streamed client can commit a hash returned by an earlier response.
+struct RpcClient {
+    child: std::process::Child,
+    input: Option<std::process::ChildStdin>,
+    output: std::io::BufReader<std::process::ChildStdout>,
+    id: u64,
+}
+impl RpcClient {
+    fn start(dir: &Scratch) -> Self {
+        let mut child = dir
+            .cli(&["mcp"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = std::io::BufReader::new(child.stdout.take().unwrap());
+        Self {
+            child,
+            input: Some(input),
+            output,
+            id: 0,
+        }
+    }
+    fn tool(&mut self, name: &str, arguments: Value) -> Value {
+        use std::io::BufRead;
+        self.id += 1;
+        let raw = json!({"jsonrpc":"2.0","id":self.id,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+        let writer = self.input.as_mut().unwrap();
+        writeln!(writer, "{raw}").unwrap();
+        writer.flush().unwrap();
+        let mut line = String::new();
+        assert_ne!(self.output.read_line(&mut line).unwrap(), 0);
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["id"], self.id);
+        let result = &reply["result"];
+        let structured = &result["structuredContent"];
+        assert_eq!(
+            result["isError"],
+            !structured["ok"].as_bool().unwrap(),
+            "{reply}"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap(),
+            *structured
+        );
+        structured.clone()
+    }
+    fn plan(&mut self, args: Value) -> Value {
+        self.tool("plan_scene_edit", args)
+    }
+}
+impl Drop for RpcClient {
+    fn drop(&mut self) {
+        self.input.take();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn reviews_compare_candidates_and_keep_pending_hash_even_on_qa_or_revision_failure() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let block = |id: &str, x: i32, y: f64| {
+        json!({"op":"create_part","id":id,
+        "primitive":{"type":"box","size":[1,1,1]},"transform":{"translation":[x,y,0]}})
+    };
+    let approved = json!([block("chosen", 0, 0.5)]);
+    let p = rpc.plan(json!({"commands":approved,"if_revision":0}));
+    assert_eq!(p["ok"], true, "{p}");
+    let token = p["result"]["planHash"].as_str().unwrap();
+    let alt = json!([block("left", -2, 0.5), block("right", 2, 0.5)]);
+    let compare = rpc.plan(json!({"commands":alt,"if_revision":0,"review_only":true}));
+    let review = &compare["result"];
+    assert_eq!(review["phase"], "reviewed", "{compare}");
+    assert_eq!(review["candidate"]["part_count"], 2);
+    assert_eq!(review["candidate"]["triangle_count"], 24);
+    assert_eq!(
+        review["candidate"]["world_aabb_m"]["min"],
+        json!([-2.5, 0.0, -0.5])
+    );
+    assert_eq!(review["read_only"], true);
+    assert_eq!(review["published"], false);
+    assert!(review["critique"].is_object() && review["qa"].is_object());
+    assert!(review.get("planHash").is_none());
+    let floor: Vec<_> = (0..10)
+        .map(|i| block(&format!("foot{i}"), 2 * i, -0.5))
+        .collect();
+    let invalid = rpc.plan(json!({"commands":floor,"if_revision":0,"review_only":true}));
+    let fail = &invalid["diagnostic"];
+    assert_eq!(fail["code"], "transaction.floor", "{invalid}");
+    assert_eq!(fail["path"], "/commands");
+    assert_eq!(fail["qa"]["counts"]["floor_parts"], 10);
+    assert_eq!(fail["qa"]["floor_penetration_m_by_part"]["foot0"], 1.0);
+    assert_eq!(
+        fail["qa"]["floor_penetration_m_by_part"]
+            .as_object()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(fail["qa"]["truncated"], true);
+    let stale = rpc.plan(json!({"if_revision":9,"commands":[{"op":"set_environment",
+        "environment":{"hdri_path":"missing.hdr"}}]}));
+    assert_eq!(stale["diagnostic"]["code"], "transaction.stale_revision");
+    assert_eq!(stale["diagnostic"]["path"], "/if_revision");
+    assert_eq!(stale["revision"], 0);
+    for r in [&stale, &invalid, &compare] {
+        assert!(
+            r.get("state_delta").is_none()
+                && r.get("telemetry").is_none()
+                && r.get("qa_diagnostics").is_none()
+        );
+    }
+    for extra in [
+        json!({"review_only":false}),
+        json!({"commands":null}),
+        json!({"if_revision":0}),
+    ] {
+        let mut mixed = extra;
+        mixed["planHash"] = token.into();
+        assert_eq!(
+            rpc.plan(mixed)["diagnostic"]["code"],
+            "transaction.exclusive"
+        );
+    }
+    assert_eq!(
+        rpc.plan(json!({"commands":approved,"if_revision":null}))["diagnostic"]["code"],
+        "transaction.revision"
+    );
+    assert_eq!(
+        rpc.tool("inspect_scene", json!({"view":"summary"}))["result"]["revision"],
+        0
+    );
+    let committed = rpc.plan(json!({"planHash":token}));
+    assert_eq!(committed["result"]["published"], true, "{committed}");
+    assert_eq!(committed["result"]["revision"], 1);
+    let parts = rpc.tool("inspect_scene", json!({"view":"parts"}));
+    assert_eq!(parts["result"]["part_count"], 1);
+    assert_eq!(parts["result"]["parts"][0]["id"], "chosen");
+    assert_eq!(rpc.plan(json!({"planHash":token}))["ok"], false);
+    assert_eq!(
+        rpc.plan(json!({"commands":alt,"if_revision":0}))["diagnostic"]["code"],
+        "transaction.stale_revision"
+    );
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}

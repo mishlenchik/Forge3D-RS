@@ -799,10 +799,12 @@ fn schemas(profile: McpToolsetProfile) -> Value {
     }
     add!("load_toolset","Change which Forge3D tool schemas tools/list advertises. The schema order is stable for each profile.",
         schema(json!({"profile":enum_of(&["core","sculpt","paint","rig_anim","render_qa"])}),&["profile"]));
-    add!("plan_scene_edit","Pass preflight alone with one tagged geo_node_graph or physics_sim command for cost bounds only (no output meshes, substeps, QA or new planHash). Or preview commands with bounded visual critique; auto_fix can append visible repairs before QA. Commit with the exact planHash alone.",{
+    add!("plan_scene_edit","Pass preflight alone to estimate one graph or simulation. Preview commands against if_revision from inspect_scene. Use review_only:true to compare candidates with QA and critique without issuing or cancelling a planHash. auto_fix shows proposed repairs. Commit with the exact planHash alone.",{
         let mut input=schema(json!({"commands":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"object","properties":{"op":string()},"required":["op"],"additionalProperties":true}},
             "preflight":{"type":"object","properties":{"op":enum_of(&["geo_node_graph","physics_sim"])},"required":["op"],"additionalProperties":true,
                 "description":"Same fields as the named MCP tool plus op. For physics, supply active part ids. Costs are bounds, not a topology guarantee."},
+            "if_revision":{"type":"integer","minimum":0,"description":"Reject a stale commands batch before resolving assets. Use the revision from inspect_scene."},
+            "review_only":{"type":"boolean","default":false,"description":"Evaluate the full candidate without changing the current plan token. Send the chosen commands again without this flag to request a planHash."},
             "floor_y_m":number(),"planHash":string(),"auto_fix":{"type":"boolean"},"camera":string(),
             "aspect_ratio":scalar_limits(0.1,10.),"min_wall_m":scalar_limits(1e-6,1.)}),&[]);
         input["oneOf"]=json!([{"required":["commands"]},{"required":["planHash"]},{"required":["preflight"]}]);
@@ -943,12 +945,9 @@ fn run_tool(
         return inspect::query(args, session);
     }
     if name == "plan_scene_edit" {
-        if let Some(batch) = args.get_mut("commands").and_then(Value::as_array_mut) {
-            for (index, command) in batch.iter_mut().enumerate() {
-                resolve_assets(command, root).map_err(|e| e.at(index, diagnostic::op(command)))?;
-            }
-        }
-        return crate::transaction::execute(args, session);
+        return crate::transaction::execute_resolving(args, session, |command| {
+            resolve_assets(command, root)
+        });
     }
     if recipe::OPS.contains(&name) {
         let object = args.as_object_mut().ok_or_else(|| {
@@ -1556,8 +1555,15 @@ fn dispatch(raw: Value, session: &mut Session, root: Option<&Path>) -> Result<Op
                 {
                     return Ok(Some(preflight_result(id, &args, session)));
                 }
-                let compact_inspection = name == "inspect_scene" && args != json!({});
                 let revision = session.revision();
+                let compact_inspection = name == "inspect_scene" && args != json!({});
+                // Reviews contain QA of the candidate. Do not build unrelated
+                // QA of the current scene or duplicate it in the model context.
+                let compact_review = name == "plan_scene_edit"
+                    && (args["review_only"] == true
+                        || args["if_revision"]
+                            .as_u64()
+                            .is_some_and(|expected| expected != revision));
                 let result = match root {
                     Some(root) => run_tool(name, args, session, root),
                     // The in-memory doctor has no filesystem capability.
@@ -1569,11 +1575,19 @@ fn dispatch(raw: Value, session: &mut Session, root: Option<&Path>) -> Result<Op
                 // Tool discovery has no geometry dependency. On large imported
                 // scenes switching profiles cannot allocate QA BVHs or change
                 // the geometry-derived prompt context.
-                if name == "load_toolset" || session.live.is_some() || compact_inspection {
-                    let structured = match &result {
+                if name == "load_toolset"
+                    || session.live.is_some()
+                    || compact_inspection
+                    || compact_review
+                {
+                    let mut structured = match &result {
                         Ok(v) => json!({"ok":true,"result":v}),
                         Err(e) => json!({"ok":false,"error":e.to_string(),"diagnostic":e}),
                     };
+                    if compact_review && result.is_err() {
+                        structured["read_only"] = true.into();
+                        structured["revision"] = revision.into();
+                    }
                     return Ok(Some(success(
                         id,
                         json!({"content":[{"type":"text","text":structured.to_string()}],

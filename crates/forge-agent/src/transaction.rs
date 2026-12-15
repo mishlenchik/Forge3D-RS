@@ -32,6 +32,9 @@ struct PlanArgs {
     aspect_ratio: Option<f32>,
     min_wall_m: Option<f32>,
     camera: Option<String>,
+    if_revision: Option<u64>,
+    #[serde(default)]
+    review_only: bool,
 }
 
 #[derive(Serialize)]
@@ -45,6 +48,37 @@ struct Check {
 }
 
 impl Check {
+    /// A scene can have many failures. Keep deterministic evidence for
+    /// recovery without echoing the entire contact graph in an MCP error.
+    fn refusal(&self, preview: bool) -> crate::EditDiagnostic {
+        const LIMIT: usize = 4;
+        let (code, hint) = if !self.floor_penetration_m_by_part.is_empty() {
+            ("transaction.floor","Raise the affected parts along world Y by the listed depths in metres or verify floor_y_m.")
+        } else if !self.intersecting_parts.is_empty() {
+            ("transaction.intersection","Separate the listed pairs or revise their dimensions. Inspect the gap before previewing again.")
+        } else if !self.self_contact_pairs_by_part.is_empty() {
+            ("transaction.self_contact","Inspect folds or duplicate surfaces on the listed parts. Revise the geometry before previewing again.")
+        } else {
+            ("transaction.open_mesh","Check boundary and non-manifold edges. An open cloth or shell is not a closed solid.")
+        };
+        let mut issue = if preview {
+            diagnostic::field(code, "/commands", "preview refused; scene unchanged", hint)
+        } else {
+            diagnostic::field(code, "/planHash", "transaction rolled back", hint)
+        };
+        let pairs = self.intersecting_parts.len();
+        let folds = self.self_contact_pairs_by_part.len();
+        let floors = self.floor_penetration_m_by_part.len();
+        issue.qa = Some(Box::new(json!({
+            "intersecting_parts":&self.intersecting_parts[..pairs.min(LIMIT)],
+            "self_contact_pairs_by_part":self.self_contact_pairs_by_part.iter().take(LIMIT).collect::<BTreeMap<_,_>>(),
+            "floor_penetration_m_by_part":self.floor_penetration_m_by_part.iter().take(LIMIT).collect::<BTreeMap<_,_>>(),
+            "non_manifold_or_boundary_edges":self.non_manifold_or_boundary_edges,
+            "counts":{"intersecting_pairs":pairs,"self_contact_parts":folds,"floor_parts":floors},
+            "truncated":pairs>LIMIT||folds>LIMIT||floors>LIMIT
+        })));
+        issue
+    }
     fn passed(&self) -> bool {
         self.intersecting_parts.is_empty()
             && self.self_contact_pairs_by_part.is_empty()
@@ -114,11 +148,6 @@ fn check(scene: &Scene, floor: f32) -> Result<Check> {
 }
 
 fn decode_commands(values: &[Value]) -> DiagnosticResult<Vec<Command>> {
-    if values.is_empty() || values.len() > MAX_COMMANDS {
-        return Err(diagnostic::failed(format!(
-            "supply 1–{MAX_COMMANDS} in-memory edit commands"
-        )));
-    }
     values
         .iter()
         .enumerate()
@@ -171,23 +200,59 @@ fn plan_hash(revision: u64, sequence: u64, floor: f32, commands: &[Value]) -> Re
     Ok(crate::sha256(bytes.as_slice())?)
 }
 
+#[cfg(test)]
 pub(crate) fn execute(args: Value, session: &mut Session) -> DiagnosticResult<Value> {
+    execute_resolving(args, session, |_| Ok(()))
+}
+
+/// Check the request and its expected revision before touching asset paths.
+/// A read-only review runs the full candidate and QA on isolated state.
+pub(crate) fn execute_resolving(
+    args: Value,
+    session: &mut Session,
+    mut resolve: impl FnMut(&mut Value) -> DiagnosticResult<()>,
+) -> DiagnosticResult<Value> {
     if session.live.is_some() {
         return Err(diagnostic::failed(
             "live sessions reject unscoped batches; use apply_live_delta",
         ));
     }
-    let request: PlanArgs =
-        serde_json::from_value(args).map_err(|e| err(format!("invalid plan_scene_edit: {e}")))?;
-    if request.plan_hash.is_some()
-        && (request.auto_fix.is_some()
-            || request.aspect_ratio.is_some()
-            || request.min_wall_m.is_some()
-            || request.camera.is_some())
-    {
-        return Err(diagnostic::failed(
+    if args.get("planHash").is_some() && !args.as_object().is_some_and(|m| m.len() == 1) {
+        return Err(diagnostic::field(
+            "transaction.exclusive",
+            "/planHash",
             "a commit must contain only the original planHash",
+            "Send only planHash to commit. Use a separate commands request to preview or review.",
         ));
+    }
+    if args.get("if_revision").is_some_and(|v| !v.is_u64()) {
+        return Err(diagnostic::field(
+            "transaction.revision",
+            "/if_revision",
+            "expected an unsigned scene revision",
+            "Supply the integer revision returned by inspect_scene.",
+        ));
+    }
+    let request: PlanArgs = serde_json::from_value(args).map_err(|e| {
+        diagnostic::field(
+            "transaction.request",
+            "",
+            format!("invalid plan_scene_edit: {e}"),
+            "Pass commands for a preview, or planHash alone to publish a reviewed plan.",
+        )
+    })?;
+    if let Some(expected) = request.if_revision {
+        if expected != session.revision() {
+            return Err(diagnostic::field(
+                "transaction.stale_revision",
+                "/if_revision",
+                format!(
+                    "expected revision {expected}, current revision {}",
+                    session.revision()
+                ),
+                "Inspect the current scene again and rebase the proposed commands before retrying.",
+            ));
+        }
     }
     match (request.commands, request.plan_hash, request.floor_y_m) {
         (Some(mut commands), None, floor) => {
@@ -197,8 +262,22 @@ pub(crate) fn execute(args: Value, session: &mut Session) -> DiagnosticResult<Va
                     "floor_y_m must be finite and within 100000 m",
                 ));
             }
-            // A successful preview is the only way to obtain a pending commit token.
-            session.pending_edit = None;
+            if commands.is_empty() || commands.len() > MAX_COMMANDS {
+                return Err(diagnostic::field(
+                    "transaction.count",
+                    "/commands",
+                    format!("supply 1–{MAX_COMMANDS} in-memory edit commands"),
+                    "Split the batch into smaller previews. Each commit changes the revision.",
+                ));
+            }
+            for (index, command) in commands.iter_mut().enumerate() {
+                resolve(command).map_err(|e| e.at(index, diagnostic::op(command)))?;
+            }
+            // Ordinary previews replace the pending commit. A comparison
+            // cannot cancel an already reviewed plan, even if it fails QA.
+            if !request.review_only {
+                session.pending_edit = None;
+            }
             let mut proposed = candidate(session, &commands)?;
             let auto_fix = request.auto_fix.unwrap_or(false);
             let options = crate::critique::Options {
@@ -226,39 +305,49 @@ pub(crate) fn execute(args: Value, session: &mut Session) -> DiagnosticResult<Va
                 proposed = candidate(session, &commands)?;
             }
             if let Some(guard) = session.recovery.as_mut() {
-                guard.validate_candidate(&proposed.scene, &commands)?;
+                // The optional benchmark guard records failures. A comparison
+                // must enforce the same policy without recording a rejection.
+                if request.review_only {
+                    crate::autopilot::FixtureGuard::default()
+                        .validate_candidate(&proposed.scene, &commands)?;
+                } else {
+                    guard.validate_candidate(&proposed.scene, &commands)?;
+                }
             }
             let qa = check(&proposed.scene, floor)?;
             if !qa.passed() {
-                return Err(diagnostic::failed(format!(
-                    "preview refused; scene unchanged; QA={}",
-                    serde_json::to_string(&qa).map_err(|e| err(e.to_string()))?
-                )));
+                return Err(qa.refusal(true));
             }
             let critique = if adjustments.is_empty() {
                 original
             } else {
                 crate::critique::inspect(&proposed, options)?
             };
+            let revision = session.revision;
+            let mut report = json!({"base_revision":revision,"critique":critique,
+                "planned_adjustments":adjustments,"command_count":commands.len(),"qa":qa,"published":false,
+                "candidate":{"part_count":proposed.scene.parts.len(),"triangle_count":proposed.scene.triangle_count(),
+                    "world_aabb_m":proposed.scene.bounds()?,"lights":proposed.scene.lights.len(),"cameras":proposed.scene.cameras.len()},
+                "floor":{"axis":"world_y","height_m":floor,"tolerance_m":FLOOR_TOLERANCE_M}});
+            if request.review_only {
+                report["phase"] = "reviewed".into();
+                report["read_only"] = true.into();
+                return Ok(report);
+            }
             session.plan_sequence = session
                 .plan_sequence
                 .checked_add(1)
                 .ok_or_else(|| err("scene plan sequence exhausted"))?;
-            let revision = session.revision;
             let hash = plan_hash(revision, session.plan_sequence, floor, &commands)?;
-            let count = commands.len();
+            report["phase"] = "planned".into();
+            report["planHash"] = hash.clone().into();
             session.pending_edit = Some(PendingEdit {
-                hash: hash.clone(),
+                hash,
                 revision,
                 commands,
                 floor_y_m: floor,
             });
-            Ok(
-                json!({"phase":"planned","planHash":hash,"base_revision":revision,
-                "critique":critique,"planned_adjustments":adjustments,
-                "command_count":count,"qa":qa,"published":false,
-                "floor":{"axis":"world_y","height_m":floor,"tolerance_m":FLOOR_TOLERANCE_M}}),
-            )
+            Ok(report)
         }
         (None, Some(hash), None) => {
             let pending = session
@@ -288,10 +377,7 @@ pub(crate) fn execute(args: Value, session: &mut Session) -> DiagnosticResult<Va
             }
             let qa = check(&proposed.scene, pending.floor_y_m)?;
             if !qa.passed() {
-                return Err(diagnostic::failed(format!(
-                    "transaction rolled back; QA={}",
-                    serde_json::to_string(&qa).map_err(|e| err(e.to_string()))?
-                )));
+                return Err(qa.refusal(false));
             }
             // None of the scratch state becomes visible until re-application and
             // geometry QA have both succeeded. Checkpoint/rig/UV files and state
