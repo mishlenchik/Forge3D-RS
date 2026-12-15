@@ -9,6 +9,18 @@ pub(super) trait WorkMeter {
     fn charge(&mut self, operations: usize) -> Result<(), Self::Error>;
 }
 
+/// Legacy sculpt and single-body callers do not impose a solver budget.
+pub(super) struct Unmetered;
+
+impl WorkMeter for Unmetered {
+    type Error = std::convert::Infallible;
+
+    #[inline]
+    fn charge(&mut self, _: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Bounds {
     pub low: DVec3,

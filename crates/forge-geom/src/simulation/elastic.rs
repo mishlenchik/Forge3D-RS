@@ -378,13 +378,21 @@ impl Elastic {
         &mut self,
         cfg: &PhysicsSimConfig,
         proxy: Option<&MeshCollider>,
+        budget: &mut Budget,
         report: &mut SimulationReport,
     ) -> Result<()> {
         let floor = f64::from(cfg.contact.floor_z_m) + self.radius;
         for (i, p) in self.points.iter_mut().enumerate() {
-            if let Some((delta, n)) = proxy.and_then(|tree| {
-                tree.resolve(self.previous[i].as_vec3(), p.as_vec3(), self.radius as f32)
-            }) {
+            let contact = match proxy {
+                Some(tree) => tree.resolve_metered(
+                    self.previous[i].as_vec3(),
+                    p.as_vec3(),
+                    self.radius as f32,
+                    budget,
+                )?,
+                None => None,
+            };
+            if let Some((delta, n)) = contact {
                 if self.weights[i] == 0. {
                     check(
                         delta.length() < 1e-6,

@@ -457,6 +457,12 @@ pub(super) fn prepare<'a>(
         })?;
         let n = top.mesh.positions.len();
         estimate.welded_vertices += n;
+        if collider.is_some() {
+            // Every solver pass probes the static BVH once or more per
+            // support vertex or particle. The traversal charges this root
+            // dynamically; do not also reserve it in the fixed base.
+            per_pass += n as u64;
+        }
         let driver = drives.get(spec.part.as_str()).copied().unwrap_or_default();
         if spec.kind == SceneBodyKind::Rigid {
             limit(

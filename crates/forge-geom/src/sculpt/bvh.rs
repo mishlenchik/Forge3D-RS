@@ -227,9 +227,24 @@ impl SculptBvh {
         self.nearest(p, None)
     }
     fn nearest(&self, p: Vec3, ray: Option<Vec3>) -> Option<SurfaceHit> {
+        let Ok(hit) = self.nearest_limited(p, ray, f32::INFINITY, &mut crate::bvh::Unmetered);
+        hit
+    }
+
+    /// The optional ray must be normalized. Both the sweep and contact
+    /// radius include their end point. Cull conservatively at the boundary
+    /// but test the actual hit against the *unexpanded* query distance.
+    pub(crate) fn nearest_limited<M: crate::bvh::WorkMeter>(
+        &self,
+        p: Vec3,
+        ray: Option<Vec3>,
+        limit: f32,
+        meter: &mut M,
+    ) -> std::result::Result<Option<SurfaceHit>, M::Error> {
         if !p.is_finite() {
-            return None;
+            return Ok(None);
         }
+        let bound = limit + 8. * f32::EPSILON * (p.abs().max_element() + limit).max(1.);
         let lower = |i: usize| {
             let b = self.triangles.nodes[i].bounds;
             match ray {
@@ -239,9 +254,17 @@ impl SculptBvh {
         };
         let mut best = f32::INFINITY;
         let mut hit = None;
-        let mut stack = vec![(0, lower(0))];
+        // Common case: a support above a distant platform. Avoid even
+        // allocating the query stack when the entire tree is out of reach.
+        let root = lower(0);
+        if !root.is_finite() || root > bound {
+            meter.charge(1)?;
+            return Ok(None);
+        }
+        let mut stack = vec![(0, root)];
         while let Some((node, d)) = stack.pop() {
-            if !d.is_finite() || d > best {
+            meter.charge(1)?;
+            if !d.is_finite() || d > best || d > bound {
                 continue;
             }
             let n = &self.triangles.nodes[node];
@@ -253,6 +276,7 @@ impl SculptBvh {
                     stack.extend([l, r])
                 }
             } else {
+                meter.charge(n.end - n.start)?;
                 for &i in &self.triangles.ids[n.start..n.end] {
                     let tri = self.triangle(i);
                     let [a, b, c] = tri;
@@ -282,7 +306,7 @@ impl SculptBvh {
                 }
             }
         }
-        hit
+        Ok(hit.filter(|h| h.distance <= limit))
     }
 }
 fn intersect(p: Vec3, d: Vec3, [a, b, c]: [Vec3; 3]) -> Option<f32> {
@@ -418,5 +442,33 @@ impl SculptBvh {
             todo.extend(pair);
         }
         best.sqrt()
+    }
+}
+
+#[cfg(test)]
+mod finite_queries {
+    use super::*;
+    use crate::bvh::Unmetered;
+
+    #[test]
+    fn bounded_hits_match_unbounded_distance_filter_and_ties() {
+        let bvh = SculptBvh::new(&Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            faces: vec![vec![0, 1, 2]; 32],
+            ..Default::default()
+        })
+        .unwrap();
+        for z in [0.001, 0.09, 1., 64., 8192.] {
+            let p = Vec3::new(0.24, 0.42, z);
+            for ray in [None, Some(-Vec3::Z)] {
+                let hit = bvh.nearest(p, ray).unwrap();
+                assert_eq!(hit.triangle, 0);
+                let d = hit.distance;
+                for limit in [f32::from_bits(d.to_bits() - 1), d, d * 1.01] {
+                    let got = bvh.nearest_limited(p, ray, limit, &mut Unmetered).unwrap();
+                    assert_eq!(got, (d <= limit).then_some(hit));
+                }
+            }
+        }
     }
 }

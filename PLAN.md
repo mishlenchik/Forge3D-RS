@@ -183,7 +183,10 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   constraints without advancing time, creating the static collision BVH or
   editing the scene. A diagnostic points into the original request, not the
   solver's sorted order. `minimum_work_units` includes mandatory particle
-  probes, triangle-pair tree visits and grid walks.
+  probes, triangle-pair tree visits and grid walks. A static collider adds a
+  root query per welded support or particle per pass. The solver clips lookups
+  to the swept segment or local contact skin, charging all visited nodes and
+  candidate triangles, even for overlapping surfaces with no resulting contact.
   `max_steps_before_contacts` is optimistic: reserve
   headroom for actual contacts, sweep iterations and BVH traversal. A suggested
   step count on a work-limit error is a shorter trial, not a guarantee. No
