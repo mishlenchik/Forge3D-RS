@@ -3,7 +3,7 @@ name: forge3d-rs
 description: Use Forge3D-RS for 3D modeling, retopology, sculpting, layered 3D painting, procedural WGSL shaders, rigging, physics animation, or validated GLB export via Rust, CLI and MCP.
 ---
 
-# Forge3D-RS v0.8.0
+# Forge3D-RS v0.9.0
 
 ## Standard AI agent workflow
 

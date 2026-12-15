@@ -1,4 +1,4 @@
-# Forge3D-RS · v0.8.0
+# Forge3D-RS · v0.9.0
 
 [Русский](README.ru.md) · [Agent skill](.agents/skills/forge3d-rs/SKILL.md) · [CLI](crates/forge-cli/USAGE.md) · [Architecture](PLAN.md)
 
