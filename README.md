@@ -68,6 +68,8 @@ For a short MCP overview, call `inspect_scene` with `{"view":"summary"}`. Follow
 
 To see a proposal before committing it, add `"review_only":true,"frame":"image"` to a `plan_scene_edit` request with `commands`. The reply includes a small CPU beauty PNG as an MCP image, not a file. A text-only client can use `"frame":"metrics"` to measure which parts are visible. Add `"focus_part":"tram"` to find which parts block the tram and how much of its in-frame silhouette is visible. See [visual review](crates/forge-cli/USAGE.md#review-an-image-without-writing-a-file).
 
+Ask `propose_next_action` with `{"focus":"visibility","part":"tram"}` for a better existing camera angle before moving geometry. It returns a revision-guarded inspection, not an edit.
+
 The [hanging sleeve example](examples/hanging_sleeve.yaml) drives two cloth pins with a Bezier curve and drops a soft body. Its intentionally open cloth is not a printable solid: use `render` or `export` rather than expecting the watertightness gate to pass.
 
 ## A GLB through the pipeline

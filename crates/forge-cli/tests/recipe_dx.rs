@@ -868,6 +868,92 @@ fn probe_mcp_review_image_matches_committed_scene_without_writing_the_png() {
 }
 
 #[test]
+fn visibility_action_selects_a_real_camera_and_replays_exactly_without_publishing() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let mut commands = vec![
+        json!({"op":"create_part","id":"plaque","primitive":{"type":"box","size":[1,1,0.2]},"transform":{"translation":[0,0.5,0]}}),
+        json!({"op":"create_part","id":"sign","primitive":{"type":"box","size":[1,1,0.2]},"transform":{"translation":[0,0.5,1]}}),
+        json!({"op":"set_camera","camera":{"name":"front","position":[0,0.5,4],"target":[0,0.5,0]}}),
+    ];
+    for command in &mut commands {
+        let op = command.as_object_mut().unwrap().remove("op").unwrap();
+        let row = rpc.tool(op.as_str().unwrap(), command.clone());
+        assert_eq!(row["ok"], true, "{row}");
+    }
+    let ask = json!({"focus":"visibility","part":"plaque","camera":"front","aspect_ratio":1.6});
+    let only = rpc.tool("propose_next_action", ask.clone());
+    assert_eq!(
+        only["result"]["visibility"]["selected"]["state"], "occluded",
+        "{only}"
+    );
+    assert_eq!(
+        only["result"]["visibility"]["selected"]["first_blocker"]["id"],
+        "sign"
+    );
+    assert_eq!(only["result"]["tool"], "inspect_scene");
+    assert!(rpc.last_image.is_none());
+    for name in ["back", "same"] {
+        let result = rpc.tool(
+            "set_camera",
+            json!({"camera":{"name":name,"position":[0,0.5,-4],"target":[0,0.5,0]}}),
+        );
+        assert_eq!(result["ok"], true);
+    }
+    let plan =
+        rpc.plan(json!({"commands":[{"op":"set_environment","environment":{"exposure":0.15}}]}));
+    let proposal = rpc.tool("propose_next_action", ask.clone());
+    assert_eq!(proposal["ok"], true, "{proposal}");
+    assert!(rpc.last_image.is_none() && proposal.get("telemetry").is_none());
+    assert!(proposal.to_string().len() < 2048);
+    let result = &proposal["result"];
+    let summary = &result["visibility"];
+    assert_eq!(summary["tested_views"], 3);
+    assert_eq!(summary["omitted_views"], 0);
+    assert_eq!(summary["baseline"]["visible_pixels"], 0);
+    assert_eq!(summary["selected"]["camera"], "back");
+    let advised = &result["arguments"];
+    assert_eq!(advised["focus_part"], "plaque");
+    assert_eq!(advised["camera"], "back");
+    assert_eq!(advised["if_revision"], 5);
+    assert_eq!(advised["if_revision"], summary["revision"]);
+    let replay = rpc.tool(result["tool"].as_str().unwrap(), advised.clone());
+    assert_eq!(
+        replay["result"]["frame"]["focus"]["visible_pixels"],
+        summary["selected"]["visible_pixels"]
+    );
+    assert_eq!(replay["result"]["frame"]["focus"]["state"], "visible");
+    assert!(rpc.last_image.take().unwrap().starts_with("iVBORw"));
+    let tie = rpc.tool(
+        "propose_next_action",
+        json!({"focus":"visibility","part":"plaque","camera":"same"}),
+    );
+    assert_eq!(tie["result"]["arguments"]["camera"], "same");
+    for (arg, path) in [
+        (json!({"focus":"visibility"}), "/part"),
+        (
+            json!({"focus":"visibility","part":"plaque","min_wall_m":0.01}),
+            "/min_wall_m",
+        ),
+        (
+            json!({"focus":"visibility","part":"plaque","camera":"side"}),
+            "/camera",
+        ),
+        (json!({"focus":"visibility","part":"plaqu"}), "/part"),
+    ] {
+        let issue = rpc.tool("propose_next_action", arg);
+        assert_eq!(issue["diagnostic"]["path"], path, "{issue}");
+        assert!(!issue.to_string().contains("telemetry"));
+    }
+    let publish = rpc.plan(json!({"planHash":plan["result"]["planHash"]}));
+    assert_eq!(publish["result"]["published"], true, "{publish}");
+    let stale = rpc.tool("inspect_scene", advised.clone());
+    assert_eq!(stale["diagnostic"]["code"], "inspect.stale_revision");
+    assert!(rpc.last_image.is_none());
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
 fn focused_review_names_front_depth_blockers_and_does_not_change_published_state() {
     let dir = Scratch::new();
     let mut rpc = RpcClient::start(&dir);

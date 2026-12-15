@@ -876,9 +876,13 @@ fn tool_list(query: ToolQuery<'_>) -> Vec<Value> {
         input["then"]=json!({"maxProperties":1});
         input
     });
-    add!("propose_next_action","Inspect geometry, authored lighting, projected camera bounds, sampled walls, UVs or animation timing. Return one exact tool call without applying it.",
-        schema(json!({"focus":enum_of(&["geometry","paint","animation","visual","lighting","framing","composition","wall_thickness"]),
-            "part":string(),"camera":string(),"aspect_ratio":scalar_limits(0.1,10.),"min_wall_m":scalar_limits(1e-6,1.)}),&[]));
+    add!("propose_next_action","Inspect geometry, lighting, frames, walls, UVs or animation. With focus:visibility and part, compare authored cameras without shading. Return one exact tool call without applying it.",{
+        let mut input=schema(json!({"focus":enum_of(&["geometry","paint","animation","visual","lighting","framing","composition","wall_thickness","visibility"]),
+            "part":string(),"camera":string(),"aspect_ratio":scalar_limits(0.1,10.),"min_wall_m":scalar_limits(1e-6,1.)}),&[]);
+        input["if"]=json!({"required":["focus"],"properties":{"focus":{"const":"visibility"}}});
+        input["then"]=json!({"required":["part"],"properties":{"part":{"type":"string","minLength":1,"maxLength":128}},"not":{"required":["min_wall_m"]}});
+        input
+    });
     if let ToolQuery::Profile(profile) = query {
         crate::studio::append_schemas(profile, &mut items);
     }
@@ -1015,6 +1019,9 @@ fn run_recording(
             "unscoped edits disabled in live mode; inspect_spatial then apply_live_delta",
             "Inspect the active revision and human locks, then use a scoped live delta.",
         ));
+    }
+    if name == "propose_next_action" && args["focus"] == "visibility" {
+        return crate::studio::compare_visibility(args, session);
     }
     if name == "inspect_scene" && args != json!({}) {
         return inspect::query(args, session, recorder);
@@ -1676,7 +1683,8 @@ fn dispatch(raw: Value, session: &mut Session, root: Option<&Path>) -> Result<Op
                     return Ok(Some(preflight_result(id, &args, session)));
                 }
                 let revision = session.revision();
-                let compact_inspection = name == "inspect_scene" && args != json!({});
+                let compact_inspection = (name == "inspect_scene" && args != json!({}))
+                    || (name == "propose_next_action" && args["focus"] == "visibility");
                 // Reviews contain QA of the candidate. Do not build unrelated
                 // QA of the current scene or duplicate it in the model context.
                 let compact_review = name == "plan_scene_edit"

@@ -720,6 +720,124 @@ fn shape_sample(path: &str, clip: &str, source: &str, first: f32, last: f32) -> 
         .collect::<Vec<_>>();
     json!({"path":path,"clip":clip,"source":source,"times_s":times})
 }
+/// Compare geometry only. The returned action inspects a camera; it does
+/// not move a part, replace a camera, create a pending edit or read an asset.
+pub(crate) fn compare_visibility(args: Value, session: &Session) -> crate::DiagnosticResult<Value> {
+    use crate::diagnostic::field;
+    use forge_render::CameraVisibility;
+    if args.get("min_wall_m").is_some() {
+        return Err(field(
+            "visibility.options",
+            "/min_wall_m",
+            "wall thickness is not a visibility option",
+            "Omit min_wall_m, or use focus: wall_thickness for a separate inspection.",
+        ));
+    }
+    if args
+        .as_object()
+        .is_some_and(|m| m.values().any(Value::is_null))
+    {
+        return Err(field(
+            "visibility.request",
+            "",
+            "null is not a visibility option",
+            "Omit unset fields.",
+        ));
+    }
+    let request: Propose = serde_json::from_value(args).map_err(|_| {
+        field(
+        "visibility.request","","invalid camera comparison",
+        "Set focus: visibility, part: an exact part ID, and optionally camera and aspect_ratio.")
+    })?;
+    let Some(id) = request.part.as_deref() else {
+        return Err(field(
+            "visibility.part",
+            "/part",
+            "visibility requires one part",
+            "Use an exact mesh ID from inspect_scene with view: parts.",
+        ));
+    };
+    let scene = session.scene();
+    let baseline = request.camera.as_deref();
+    crate::mcp::frame::validate_view(scene, baseline, request.aspect_ratio, Some(id)).map_err(
+        |mut e| {
+            if e.detail.path == "/focus_part" {
+                e.detail.path = "/part".into();
+            }
+            e
+        },
+    )?;
+    let aspect = request.aspect_ratio.unwrap_or(4. / 3.);
+    let observations =
+        forge_render::probe_part_cameras(scene, baseline, aspect, id).map_err(|_| {
+            field(
+                "visibility.probe",
+                "",
+                "could not measure the requested camera set",
+                "Check camera geometry and simplify to at most 4096 parts and 350000 triangles.",
+            )
+        })?;
+
+    // Reward visible pixels, then completeness. Framing against the edge
+    // halves this score. Cross-products avoid platform-dependent float ties;
+    // counts are <= 256² so all products fit in u64. Keep the baseline on
+    // ties. If nothing is visible, inspect the largest hidden silhouette.
+    let score = |v: &CameraVisibility| {
+        let n = v.visible_pixels as u64;
+        let d = v.projected_pixels.max(1) as u64;
+        (n * (n + d) * if v.touches_edge { 1 } else { 2 }, d)
+    };
+    let prefer = |a: &CameraVisibility, b: &CameraVisibility| {
+        if a.visible_pixels == 0 && b.visible_pixels == 0 {
+            return a.projected_pixels > b.projected_pixels;
+        }
+        let (an, ad) = score(a);
+        let (bn, bd) = score(b);
+        an * bd > bn * ad
+    };
+    let first = observations.first().ok_or_else(|| {
+        field(
+            "visibility.empty",
+            "",
+            "no view could be measured",
+            "Inspect camera settings and scene bounds.",
+        )
+    })?;
+    let selected = observations.iter().skip(1).fold(first, |best, candidate| {
+        if prefer(candidate, best) {
+            candidate
+        } else {
+            best
+        }
+    });
+    let mut call = json!({"view":"frame","focus_part":id,"include_image":true,
+        "aspect_ratio":aspect,"if_revision":session.revision()});
+    if let Some(name) = &selected.camera {
+        call["camera"] = json!(name);
+    }
+    let reason = if selected.visible_pixels == 0 {
+        "No tested view showed this part at pixel centres. Review the most informative silhouette before editing.".to_string()
+    } else {
+        format!("{} of {} in-frame part pixels are frontmost in this view, versus {} of {} at the baseline. Check its appearance before editing.",
+            selected.visible_pixels,selected.projected_pixels,first.visible_pixels,first.projected_pixels)
+    };
+    let mut result = proposal("inspect_scene", call, &reason)?;
+    let row = |v: &CameraVisibility| {
+        json!({
+            "camera":v.camera,"state":v.focus["state"],"visible_pixels":v.visible_pixels,
+            "projected_pixels":v.projected_pixels,"touches_edge":v.touches_edge,
+            "first_blocker":v.focus["blockers"][0],
+        })
+    };
+    result["visibility"] = json!({
+        "method":"Frontmost geometry only, 256 px long side. Score = visible pixels × (1 + in-frame visible fraction), halved at a frame edge. No lighting or opacity test.",
+        "revision": session.revision(),"read_only":true,
+        "tested_views":observations.len(),"omitted_views":scene.cameras.len().saturating_sub(observations.len()),
+        "baseline":row(first),"selected":row(selected),
+    });
+    Ok(result)
+}
+
 pub(crate) fn propose(args: Value, session: &Session) -> Result<Value> {
     let p: Propose = data(args)?;
     if let Some(guard) = session.recovery.as_ref() {
