@@ -83,6 +83,22 @@ impl Tree {
         self.bounds
     }
 
+    /// Short-circuit a read-only search with caller-defined pruning.
+    /// A false region predicate must exclude every item in the region.
+    pub fn find(
+        &self,
+        region: &impl Fn(Bounds) -> bool,
+        hit: &impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        if !region(self.bounds) {
+            return None;
+        }
+        match &self.region {
+            Region::Branch(nodes) => nodes.iter().find_map(|node| node.find(region, hit)),
+            Region::Leaf(ids) => ids.clone().find(|&i| hit(i)),
+        }
+    }
+
     pub fn query<B: WorkMeter>(
         &self,
         path: Bounds,

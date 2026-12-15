@@ -1,6 +1,7 @@
 use super::*;
 use glam::DVec3;
 pub(crate) mod audit;
+mod ears;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 pub(crate) fn area_vector(m: &Mesh, f: &[u32]) -> DVec3 {
@@ -352,43 +353,52 @@ pub fn unwrap_uv(m: &Mesh, mode: UvMode) -> Result<Mesh> {
 
 /// Convex polygons stay editable. Emit each removed ear in the same
 /// order for both dry runs and materialization, leaving the final face in f.
-pub(super) fn clip_face(
-    mesh: &Mesh,
-    f: &mut Vec<u32>,
-    mut emit: impl FnMut([u32; 3]),
-) -> Result<()> {
+pub(super) fn clip_face(mesh: &Mesh, f: &mut Vec<u32>, emit: impl FnMut([u32; 3])) -> Result<()> {
     if f.len() > 3 {
         let n = area_vector(mesh, f).normalize();
         let p = |i| point(mesh, i).as_dvec3();
         let turn = |a, b, c| (p(b) - p(a)).cross(p(c) - p(a)).dot(n);
         if !(0..f.len()).all(|i| turn(f[i], f[(i + 1) % f.len()], f[(i + 2) % f.len()]) > 0.) {
             check(f.len() <= 4096, "concave polygon exceeds clipping budget")?;
-            while f.len() > 3 {
-                let k = f.len();
-                let mut ear = None;
-                for j in 0..k {
-                    let (a, b, c) = (f[(j + k - 1) % k], f[j], f[(j + 1) % k]);
-                    if turn(a, b, c) <= 0. {
-                        continue;
-                    }
-                    if !f.iter().any(|&d| {
-                        d != a
-                            && d != b
-                            && d != c
-                            && turn(a, b, d) >= 0.
-                            && turn(b, c, d) >= 0.
-                            && turn(c, a, d) >= 0.
-                    }) {
-                        emit([a, b, c]);
-                        ear = Some(j);
-                        break;
-                    }
-                }
-                f.remove(ear.ok_or_else(|| ForgeError("non-simple polygon".into()))?);
+            if f.len() >= 256 {
+                return ears::clip(mesh, f, n, emit);
             }
-            check(turn(f[0], f[1], f[2]) > 0., "degenerate final ear")?;
+            clip_small(f, turn, emit)?;
         }
     }
+    Ok(())
+}
+
+/// Straight scan for small polygons; building an index costs more here.
+fn clip_small(
+    f: &mut Vec<u32>,
+    turn: impl Fn(u32, u32, u32) -> f64,
+    mut emit: impl FnMut([u32; 3]),
+) -> Result<()> {
+    while f.len() > 3 {
+        let k = f.len();
+        let mut ear = None;
+        for j in 0..k {
+            let (a, b, c) = (f[(j + k - 1) % k], f[j], f[(j + 1) % k]);
+            if turn(a, b, c) <= 0. {
+                continue;
+            }
+            if !f.iter().any(|&d| {
+                d != a
+                    && d != b
+                    && d != c
+                    && turn(a, b, d) >= 0.
+                    && turn(b, c, d) >= 0.
+                    && turn(c, a, d) >= 0.
+            }) {
+                emit([a, b, c]);
+                ear = Some(j);
+                break;
+            }
+        }
+        f.remove(ear.ok_or_else(|| ForgeError("non-simple polygon".into()))?);
+    }
+    check(turn(f[0], f[1], f[2]) > 0., "degenerate final ear")?;
     Ok(())
 }
 
