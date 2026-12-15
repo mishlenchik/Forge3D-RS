@@ -2412,6 +2412,73 @@ fn environment_and_mural_formats_fail_early_and_support_real_radiance_files() {
 }
 
 #[test]
+fn guarded_previews_reject_stale_destinations_and_keep_the_pending_transaction() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let part = |id: &str, x: i32| {
+        json!({"op":"create_part","id":id,
+         "primitive":{"type":"box","size":[1,1,1]},"transform":{"translation":[x,0.5,0]}})
+    };
+    let first = rpc.plan(json!({"commands":[part("first",0)],"if_revision":0}));
+    let done = rpc.plan(json!({"planHash":first["result"]["planHash"]}));
+    assert_eq!(done["result"]["revision"], 1, "{done}");
+    let pending = rpc.plan(json!({"commands":[part("second",1)],"if_revision":1}));
+    let token = pending["result"]["planHash"].clone();
+    assert!(token.is_string(), "{pending}");
+    let profile = rpc.tool("load_toolset", json!({"profile":"render_qa"}));
+    assert_eq!(profile["ok"], true, "{profile}");
+    for (tool, mut args) in [
+        (
+            "render_preview",
+            json!({"path":"frame.png","width":96,"height":64,"beauty":true}),
+        ),
+        (
+            "render_closeup",
+            json!({"path":"detail.png","width":640,"height":480,"target":{"type":"part","id":"first"}}),
+        ),
+    ] {
+        let output = dir.0.join(args["path"].as_str().unwrap());
+        fs::write(&output, b"do not replace").unwrap();
+        for expected in [json!(0), json!(2), json!(null), json!("1"), json!(-1)] {
+            args["if_revision"] = expected.clone();
+            let r = rpc.tool(tool, args.clone());
+            let code = if expected.as_u64().is_some() {
+                "render.stale_revision"
+            } else {
+                "render.if_revision"
+            };
+            assert_eq!(r["ok"], false, "{r}");
+            assert_eq!(r["diagnostic"]["path"], "/if_revision", "{r}");
+            assert_eq!(r["diagnostic"]["code"], code, "{r}");
+            assert_eq!(r["revision"], 1);
+            assert_eq!(r["scene_mutated"], false);
+            assert_eq!(r["qa_checked"], false);
+            assert!(r.get("telemetry").is_none());
+            assert_eq!(fs::read(&output).unwrap(), b"do not replace");
+        }
+        args["if_revision"] = 1.into();
+        let r = rpc.tool(tool, args);
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["revision"], 1);
+        assert_eq!(r["scene_mutated"], false);
+        assert_eq!(r["qa_checked"], false);
+        assert!(r.get("qa_diagnostics").is_none() && r.get("telemetry").is_none());
+        assert!(fs::read(output).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+    let p = rpc.tool("load_toolset", json!({"profile":"core"}));
+    assert_eq!(p["ok"], true, "{p}");
+    let committed = rpc.plan(json!({"planHash":token}));
+    assert_eq!(committed["result"]["revision"], 2, "{committed}");
+    let stale = rpc.tool(
+        "render_preview",
+        json!({"path":"invalid.ext","camera":"missing","if_revision":1}),
+    );
+    assert_eq!(stale["diagnostic"]["code"], "render.stale_revision");
+    assert_eq!(stale["revision"], 2);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+}
+
+#[test]
 fn label_part_finds_the_same_sheet_and_never_maps_a_hidden_instance_to_a_sibling() {
     let dir = Scratch::new();
     let mut rpc = RpcClient::start(&dir);

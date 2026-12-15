@@ -5,13 +5,17 @@ use crate::diagnostic::field;
 use forge_core::{SculptOverlays, SculptRenderStyle};
 use forge_render::RenderOptions;
 
+fn revision_schema() -> Value {
+    json!({"type":"integer","minimum":0,"description":"Use the inspect_scene revision. Reject a stale authoring scene before touching PNG files; compact response omits QA."})
+}
+
 pub(super) fn preview_schema() -> Value {
     let min = RenderOptions::BEAUTY_MIN_SIDE;
     let max = RenderOptions::PREVIEW_MAX_SIDE;
     let [sheet_w, sheet_h] = RenderOptions::SHEET_MIN_SIZE;
     let mut input = schema(
         json!({
-            "path":string(),"beauty":{"type":"boolean"},
+            "path":string(),"if_revision":revision_schema(),"beauty":{"type":"boolean"},
             "camera":{"type":"string","minLength":1},
             "width":integer_range(min,max),"height":integer_range(min,max),
             "label_page":integer_range(1,u32::MAX),"samples":{"type":"integer","enum":[1,4]},
@@ -36,7 +40,7 @@ pub(super) fn closeup_schema() -> Value {
     let [w, h] = RenderOptions::SHEET_MIN_SIZE;
     let max = RenderOptions::PREVIEW_MAX_SIDE;
     schema(
-        json!({"path":string(),"target":target_schema(),"style":style_schema(),
+        json!({"path":string(),"if_revision":revision_schema(),"target":target_schema(),"style":style_schema(),
         "compare_before":{"type":"boolean"},"width":integer_range(w,max),"height":integer_range(h,max)}),
         &["path", "target"],
     )
@@ -102,8 +106,27 @@ pub(super) fn run(
             "Pass the selected tool's arguments.",
         )
     })?;
+    // Do not look up a path or a target from the wrong authoring scene.
+    // Session is borrowed throughout the synchronous render. Pose, section
+    // and arbitrary changes to external texture files are not scene edits.
+    if let Some(value) = obj.get("if_revision") {
+        let expected = value.as_u64().ok_or_else(|| {
+            field(
+                "render.if_revision",
+                "/if_revision",
+                "expected an unsigned scene revision",
+                "Use the number from inspect_scene, not a string or null.",
+            )
+        })?;
+        let revision = session.revision();
+        if expected != revision {
+            return Err(field("render.stale_revision","/if_revision",
+                format!("requested revision {expected}, current revision {revision}"),
+                "No output was opened. Reinspect the scene and check the camera or part before retrying."));
+        }
+    }
     for name in obj.keys() {
-        let accepted = matches!(name.as_str(), "path" | "width" | "height")
+        let accepted = matches!(name.as_str(), "path" | "width" | "height" | "if_revision")
             || if closeup {
                 matches!(name.as_str(), "target" | "style" | "compare_before")
             } else {

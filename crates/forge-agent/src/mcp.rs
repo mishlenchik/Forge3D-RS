@@ -1553,6 +1553,8 @@ fn dispatch(raw: Value, session: &mut Session, root: Option<&Path>) -> Result<Op
                     return Ok(Some(preflight_result(id, &args, session)));
                 }
                 let revision = session.revision();
+                let guarded_render = matches!(name, "render_preview" | "render_closeup")
+                    && args.get("if_revision").is_some();
                 let compact_inspection = (name == "inspect_scene" && args != json!({}))
                     || (name == "propose_next_action"
                         && matches!(args["focus"].as_str(), Some("visibility" | "exposure")));
@@ -1582,11 +1584,19 @@ fn dispatch(raw: Value, session: &mut Session, root: Option<&Path>) -> Result<Op
                     || session.live.is_some()
                     || compact_inspection
                     || compact_review
+                    || guarded_render
                 {
                     let mut structured = match &result {
                         Ok(v) => json!({"ok":true,"result":v}),
                         Err(e) => json!({"ok":false,"error":e.to_string(),"diagnostic":e}),
                     };
+                    if guarded_render {
+                        // A successful request writes a PNG. Explicitly distinguish
+                        // this from scene mutation and from a full QA pass.
+                        structured["revision"] = revision.into();
+                        structured["scene_mutated"] = false.into();
+                        structured["qa_checked"] = false.into();
+                    }
                     if compact_review && result.is_err() {
                         structured["read_only"] = true.into();
                         structured["revision"] = revision.into();
