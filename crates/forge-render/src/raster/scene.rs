@@ -3,10 +3,12 @@
 //! the shared normalised model frame. This path never draws browser overlays.
 use super::*;
 use crate::stage7::{GraphProgram, Hdri, SceneGraphs};
+use crate::ScenePngCache;
 use forge_core::{
     DecalImage, ForgeError, LightKind, Part, Result, Scene, SceneCamera, SceneEnvironment,
     SceneLight, SurfaceDecal, Vec4,
 };
+use std::sync::Arc;
 mod atmosphere;
 mod glare;
 pub(crate) mod probe;
@@ -53,16 +55,7 @@ fn camera(model: &Model, lens: Option<&SceneCamera>, size: Vec2) -> Camera {
     }
 }
 
-fn load_png(path: &str) -> Result<DecalImage> {
-    let meta = std::fs::metadata(path)?;
-    if !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
-        return Err(ForgeError(
-            "scene assets must be regular PNGs up to 64 MiB".into(),
-        ));
-    }
-    DecalImage::from_png(&std::fs::read(path)?)
-}
-fn environment(env: &SceneEnvironment) -> Result<Option<Hdri>> {
+fn environment(env: &SceneEnvironment, pngs: &mut ScenePngCache) -> Result<Option<Hdri>> {
     if let Some(path) = &env.hdri_path {
         if std::path::Path::new(path)
             .extension()
@@ -90,7 +83,7 @@ fn environment(env: &SceneEnvironment) -> Result<Option<Hdri>> {
             }
             return Ok(Some(hdr));
         }
-        let im = load_png(path)?;
+        let im = pngs.load(path)?;
         let mut hdr = Hdri::studio();
         for (i, color) in hdr.linear_rgb.iter_mut().enumerate() {
             let x = (i % 128) * im.width as usize / 128;
@@ -110,14 +103,14 @@ fn environment(env: &SceneEnvironment) -> Result<Option<Hdri>> {
 struct Surface<'a> {
     part: &'a Part,
     bounds: Aabb,
-    decals: Vec<(&'a SurfaceDecal, Option<DecalImage>)>,
+    decals: Vec<(&'a SurfaceDecal, Option<Arc<DecalImage>>)>,
     graph: Option<usize>,
 }
 impl Surface<'_> {
     fn pigment(&self, local: Vec3, normal: Vec3, uv: Option<Vec2>, base: Vec3) -> Vec3 {
         self.decals.iter().fold(base, |c, (decal, image)| {
             if let Some(st) = forge_geom::decal_uv(decal, self.bounds, local, normal, uv) {
-                let ink = Vec4::from_array(forge_geom::decal_sample(decal, st, image.as_ref()));
+                let ink = Vec4::from_array(forge_geom::decal_sample(decal, st, image.as_deref()));
                 c.lerp(ink.truncate(), ink.w)
             } else {
                 c
@@ -125,7 +118,7 @@ impl Surface<'_> {
         })
     }
 }
-fn surfaces<'a>(model: &Model<'a>) -> Result<Vec<Surface<'a>>> {
+fn surfaces<'a>(model: &Model<'a>, pngs: &mut ScenePngCache) -> Result<Vec<Surface<'a>>> {
     let scene = model.scene;
     model
         .parts
@@ -151,7 +144,10 @@ fn surfaces<'a>(model: &Model<'a>) -> Result<Vec<Surface<'a>>> {
                             p.id
                         )));
                     }
-                    Ok((d, d.image.as_deref().map(load_png).transpose()?))
+                    Ok((
+                        d,
+                        d.image.as_deref().map(|path| pngs.load(path)).transpose()?,
+                    ))
                 })
                 .collect::<Result<Vec<_>>>()?;
             Ok(Surface {
@@ -471,8 +467,10 @@ fn draw_internal(
     let (w, h) = (fw * ss, fh * ss);
     let cam = camera(model, lens, Vec2::new(w as f32, h as f32));
     let env = scene.environment.clone().unwrap_or_default();
-    let sky = environment(&env)?;
-    let surfaces = surfaces(model)?;
+    let mut pngs = ScenePngCache::default();
+    let sky = environment(&env, &mut pngs)?;
+    let surfaces = surfaces(model, &mut pngs)?;
+    drop(pngs); // Release environment-only source pixels before frame buffers.
     let graphs = scene
         .shader_bindings
         .iter()

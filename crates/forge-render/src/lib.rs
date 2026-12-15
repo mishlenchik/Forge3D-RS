@@ -10,7 +10,9 @@ mod paint;
 pub use drawing::motion::{checkpoint_strip, render_animation_strip, StripReport};
 pub use paint::{checkpoint_paint, paint_stroke_3d, stage6_demo_strokes, PaintReport};
 mod raster;
+mod scene_png;
 pub use raster::scene::probe::{probe_beauty, BeautyProbe};
+pub use scene_png::ScenePngCache;
 pub mod stage7;
 mod studio;
 #[cfg(feature = "gpu")]

@@ -1,15 +1,16 @@
 //! Bake the actual authored surface onto independent, padded triangle charts.
 //! No extra wall polygons; every previewer sees ordinary glTF PBR textures.
-use crate::{error, gltf_format::Binary, read_limited};
+use crate::{error, gltf_format::Binary};
 use forge_core::*;
 use forge_render::stage7::{DevicePolicy, GraphProgram, Hdri};
+use forge_render::ScenePngCache;
 use serde_json::{json, Value};
-use std::path::Path;
 
 #[derive(Default)]
 pub(crate) struct Maps {
     pub images: Vec<Value>,
     pub textures: Vec<Value>,
+    pngs: ScenePngCache,
 }
 
 impl Maps {
@@ -50,11 +51,7 @@ impl Maps {
             if d.face == DecalFace::Uv && part.mesh.uvs.len() != part.mesh.positions.len() {
                 return Err(error("UV decal requires a complete UV channel"));
             }
-            let image = d
-                .image
-                .as_deref()
-                .map(|s| DecalImage::from_png(&read_limited(Path::new(s))?))
-                .transpose()?;
+            let image = d.image.as_deref().map(|s| self.pngs.load(s)).transpose()?;
             decals.push((d, image));
         }
         if graph.is_none() && decals.is_empty() {
@@ -121,7 +118,7 @@ impl Maps {
                     for (decal, image) in &decals {
                         if let Some(coord) = forge_geom::decal_uv(decal, bounds, at, face, uv) {
                             let [r, g, b, alpha] =
-                                forge_geom::decal_sample(decal, coord, image.as_ref());
+                                forge_geom::decal_sample(decal, coord, image.as_deref());
                             rgb = rgb.lerp(Vec3::new(r, g, b), alpha);
                         }
                     }
