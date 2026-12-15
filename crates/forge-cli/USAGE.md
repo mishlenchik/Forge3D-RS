@@ -119,6 +119,7 @@ Always inspect a full-resolution render before delivery.
 - Reuse a PNG path across decals. One render or glTF bake shares its decoded pixels, and the next job reloads it. Still PNGs only, up to 4096×4096 and 64 MiB each. Per job: 128 distinct PNGs, 128 MiB of PNG input and 128 MiB of decoded RGBA. A PNG sky counts toward the render budget.
 - `render --beauty --samples 4` supersamples at twice each dimension (up to 3 MP output); `--samples 1` requests a single sample. For the default diagnostic sheet use `--label-page N` (one-based) and read `label_pages` from the result. In MCP, set `beauty: true` with `samples: 4` or pass `label_page` to `render_preview`.
 - `forge3d preview --snapshot scene.glb albedo.png --camera postcard --mode albedo` checks embedded GLB maps headlessly. It uses the [viewport](../forge-viewer/README.md), not the lit renderer. `forge3d bench --help` lists development-only studies.
+- Add `--triangle-budget 32000` for an opt-in meshlet preview. Read `lod.selected_triangles`, `minimum_triangles`, `within_budget` and `target_met`. A low budget never drops parts to make the number fit. Omit the flag for exact visual QA.
 
 ## Measuring the CLI and MCP separately
 

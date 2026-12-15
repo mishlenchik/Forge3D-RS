@@ -28,7 +28,7 @@ USAGE
   forge3d render <scene> <output.png> [width height] [--beauty [--samples 1|4]|--diagnostic [--label-page N]] [--camera <name>]
   forge3d mcp [output-directory] [scene-name]
   forge3d preview <scene>  |  preview --live|--live-headless <asset.glb>
-  forge3d preview --snapshot <asset.glb> <out.png> [--mode <pass>] [--camera <name>]
+  forge3d preview --snapshot <asset.glb> <out.png> [--mode <pass>] [--camera <name>] [--triangle-budget N]
   forge3d schema [--list | [--op NAME] [--format json|yaml-example|mcp-example]]
   forge3d doctor [--gpu] [--filesystem]
   forge3d skill
@@ -179,7 +179,7 @@ fn run() -> Result<()> {
         #[cfg(feature = "viewer")]
         "preview" if args.get(1).is_some_and(|s| s == "--snapshot") => {
             let (input, output) = (arg(2)?, arg(3)?);
-            let (mut pass, mut camera) = (None, None);
+            let (mut pass, mut camera, mut budget) = (None, None, None);
             let mut fields = args[4..].iter().map(String::as_str);
             while let Some(option) = fields.next() {
                 let value = fields
@@ -189,6 +189,11 @@ fn run() -> Result<()> {
                 match option {
                     "--mode" if pass.is_none() => pass = Some(value),
                     "--camera" if camera.is_none() => camera = Some(value),
+                    "--triangle-budget" if budget.is_none() => {
+                        budget = Some(value.parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(
+                            || ForgeError("--triangle-budget needs a positive integer".into()),
+                        )?);
+                    }
                     _ => {
                         return Err(ForgeError(format!(
                             "unexpected or repeated snapshot option {option:?}"
@@ -197,11 +202,18 @@ fn run() -> Result<()> {
                 }
             }
             let mode = pass.unwrap_or("beauty");
-            forge_viewer::snapshot(Path::new(input), Path::new(output), mode, camera)?;
-            println!(
-                "{}",
-                serde_json::json!({"input":input,"output":output,"mode":mode,"camera":camera,"backend":"Studio","headless":true,"width":1280,"height":800})
-            );
+            let selection = forge_viewer::snapshot_with_budget(
+                Path::new(input),
+                Path::new(output),
+                mode,
+                camera,
+                budget,
+            )?;
+            let mut output = serde_json::json!({"input":input,"output":output,"mode":mode,"camera":camera,"backend":"Studio","headless":true,"width":1280,"height":800});
+            if let Some(report) = selection {
+                output["lod"] = serde_json::json!(report);
+            }
+            println!("{output}");
         }
         #[cfg(feature = "viewer")]
         "preview" if args.len() == 3 => live::entry(arg(1)?, Path::new(arg(2)?))?,

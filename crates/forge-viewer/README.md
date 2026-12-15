@@ -18,6 +18,8 @@ forge3d preview --snapshot north.glb mural.png --mode albedo --camera postcard
 
 The 1280×800 snapshot uses the named GLB camera, otherwise the first lens or a fit view. Modes: `beauty`, `clay`, `wireframe`, `curvature`, `albedo`, `normal`, `depth`, `roughness`, `metallic`, `occlusion`, `emission`. Depth is displayed as white near the eye, mid-grey at the target and black by twice the target distance. Emission uses the display transform. These are inspection images, not HDR passes. Use `forge3d render … --beauty` for scene lights, volumetric fog, bloom and indirect lighting.
 
+For a lighter snapshot use `--triangle-budget 32000`. The cut uses the selected lens and original vertex indices, including seams, normals and atlas UVs. Every part reserves its minimum before the remaining budget is divided across refinable meshes. The JSON `lod` object reports source, minimum and selected triangle counts. If even a complete minimum is too large, `within_budget` is false; the snapshot includes that minimum rather than silently omitting objects. `target_met` indicates full original detail. No simplification is written to the model or used for export or physics. Omit the flag for an exact snapshot.
+
 ## Sculpt inspection
 
 When opening SculptDocument JSON or a Forge-authored GLB/glTF, select a sculpted part to expose its real **Sculpt Layers** weights (0–1) and mute controls. Geometry recalculates immediately; invalid combinations preserve the last valid result. Slider edits are preview-local and do not overwrite the source file. Reloading restores the values authored on disk. The render bar includes **Beauty AgX**, view-relative **Cavity Clay**, and **Curvature** (blue concave bends and warm convex ridges), alongside wireframe.

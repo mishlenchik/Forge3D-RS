@@ -331,8 +331,26 @@ fn glb_viewport_snapshot_is_headless_and_fails_closed() {
     assert_eq!(metadata["headless"], true);
     let before = fs::read(dir.0.join("map.png")).unwrap();
     assert_eq!(&before[..8], b"\x89PNG\r\n\x1a\n");
+    assert!(metadata.get("lod").is_none());
+    let full = render(&["--mode", "normal", "--triangle-budget", "8388608"]);
+    assert!(
+        full.status.success(),
+        "{}",
+        String::from_utf8_lossy(&full.stderr)
+    );
+    let info: Value = serde_json::from_slice(&full.stdout).unwrap();
+    assert_eq!(
+        info["lod"]["source_triangles"],
+        info["lod"]["selected_triangles"]
+    );
+    assert_eq!(info["lod"]["target_met"], true);
+    assert_eq!(fs::read(dir.0.join("map.png")).unwrap(), before);
     for flags in [
         &["--mode", "none"][..],
+        &["--triangle-budget", "0"],
+        &["--triangle-budget", "1.5"],
+        &["--triangle-budget", "8", "--triangle-budget", "16"],
+        &["--triangle-budget"],
         &["--mode", "normal", "--mode", "beauty"],
         &["--camera", "missing"],
         &["--camera"],

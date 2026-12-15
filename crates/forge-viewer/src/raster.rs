@@ -54,6 +54,16 @@ pub(crate) struct Camera {
     pub(crate) focal: f32,
 }
 impl Camera {
+    pub(crate) fn select_lod(
+        self,
+        hierarchy: &mut forge_io::ViewportMeshlets,
+        height: u32,
+        budget: usize,
+    ) -> Result<forge_io::ViewportCut<'_>> {
+        // Exact detail is the target; only a binding budget may coarsen it.
+        let vertical = 2. * (0.5 / self.focal).atan().to_degrees();
+        hierarchy.select(self.axes().0, vertical, height, 0., budget)
+    }
     pub(crate) fn from_lens(lens: &forge_core::SceneCamera) -> Option<Self> {
         lens.validate().ok()?;
         let eye = lens.position - lens.target;
@@ -199,11 +209,34 @@ impl World {
         atlas: Option<Arc<Atlas>>,
         fast: bool,
     ) -> Result<Self> {
-        let bounds = scene.bounds()?.unwrap_or(Aabb {
+        Self::from_cut(
+            scene,
+            tangents,
+            atlas,
+            fast,
+            Self::scene_bounds(scene)?,
+            None,
+        )
+    }
+    pub(crate) fn scene_bounds(scene: &Scene) -> Result<Aabb> {
+        Ok(scene.bounds()?.unwrap_or(Aabb {
             min: Vec3::splat(-0.5),
             max: Vec3::splat(0.5),
-        });
-        let mut triangles = Vec::new();
+        }))
+    }
+
+    // Bind selected triangles directly to original vertices. No reconstructed
+    // mesh, tangent remap or simplified bounding box enters the renderer.
+    pub(crate) fn from_cut(
+        scene: &Scene,
+        tangents: Option<&[Vec<[f32; 4]>]>,
+        atlas: Option<Arc<Atlas>>,
+        fast: bool,
+        bounds: Aabb,
+        cut: Option<&forge_io::ViewportCut<'_>>,
+    ) -> Result<Self> {
+        let mut triangles =
+            Vec::with_capacity(cut.map_or(0, |v| v.report.selected_triangles.min(262_144)));
         for (part, p) in scene.parts.iter().enumerate() {
             let matrix = scene.world_matrix(&p.id)?;
             let determinant = matrix.determinant();
@@ -214,7 +247,12 @@ impl World {
             } else {
                 forge_io::surface_curvature(&p.mesh)
             };
-            for ids in p.mesh.triangles() {
+            let reduced = cut.and_then(|c| c.reduced_indices(part));
+            let source = p
+                .mesh
+                .triangles()
+                .take(if reduced.is_some() { 0 } else { usize::MAX });
+            for ids in reduced.unwrap_or_default().iter().copied().chain(source) {
                 if ids.iter().any(|&i| i as usize >= p.mesh.positions.len()) {
                     continue;
                 }

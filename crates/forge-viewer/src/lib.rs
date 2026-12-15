@@ -63,6 +63,21 @@ pub fn preview(path: &Path) -> Result<()> {
 /// Save the same interactive Studio shading or AOV as a GLB viewport texture,
 /// without requiring a native window. This is not the full scene-light renderer.
 pub fn snapshot(path: &Path, output: &Path, mode: &str, camera: Option<&str>) -> Result<()> {
+    snapshot_with_budget(path, output, mode, camera, None).map(|_| ())
+}
+
+/// Render a transient, camera-prioritized GLB meshlet view. Without a budget
+/// this is the same original geometry and draw order as [snapshot].
+pub fn snapshot_with_budget(
+    path: &Path,
+    output: &Path,
+    mode: &str,
+    camera: Option<&str>,
+    budget: Option<usize>,
+) -> Result<Option<forge_io::ViewportBudget>> {
+    if budget == Some(0) {
+        return Err(error("triangle budget must be positive"));
+    }
     if !output
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("png"))
@@ -84,7 +99,8 @@ pub fn snapshot(path: &Path, output: &Path, mode: &str, camera: Option<&str>) ->
         _=>return Err(error("expected beauty, clay, wireframe, curvature, albedo, normal, depth, roughness, metallic, occlusion or emission")),
     };
     let take = Take::new(forge_io::import_animated_glb(path)?)?;
-    let (world, scene) = take.geometry()?;
+    let (scene, tangents) = take.geometry_source()?;
+    let bounds = World::scene_bounds(&scene)?;
     let lens = match camera {
         Some(name) => scene
             .cameras
@@ -96,15 +112,32 @@ pub fn snapshot(path: &Path, output: &Path, mode: &str, camera: Option<&str>) ->
             .cameras
             .first()
             .and_then(Camera::from_lens)
-            .unwrap_or_else(|| Camera::fit(world.bounds)),
+            .unwrap_or_else(|| Camera::fit(bounds)),
     };
+    let mut hierarchy = budget
+        .map(|_| forge_io::ViewportMeshlets::new(&scene))
+        .transpose()?;
+    let cut = match (hierarchy.as_mut(), budget) {
+        (Some(source), Some(n)) => Some(lens.select_lod(source, 800, n)?),
+        _ => None,
+    };
+    let mut world = World::from_cut(
+        &scene,
+        Some(&tangents),
+        take.atlas.clone(),
+        take.clip.is_some(),
+        bounds,
+        cut.as_ref(),
+    )?;
+    world.bind_materials(&scene, &take.materials);
     let image = raster::draw(&world, lens, mode, None, 1280, 800);
     let rgba = image
         .pixels
         .iter()
         .flat_map(|c| c.to_array())
         .collect::<Vec<_>>();
-    forge_io::write_baked_png(output, 1280, 800, &rgba, true)
+    forge_io::write_baked_png(output, 1280, 800, &rgba, true)?;
+    Ok(cut.map(|selected| selected.report))
 }
 /// Preview an already loaded scene, using an optional legacy DSL parser for live reload.
 pub fn preview_scene(path: &Path, scene: Scene, reload: Option<ReloadScene>) -> Result<()> {
@@ -281,12 +314,15 @@ impl Take {
             .transpose()?;
         Ok(())
     }
-    fn geometry(&self) -> Result<(World, Scene)> {
+    fn geometry_source(&self) -> Result<(Scene, Vec<Vec<[f32; 4]>>)> {
         let pose = self.clip.map(|i| TexturedPbrPose {
             clip: self.asset.clips()[i].name.clone(),
             time_seconds: self.time,
         });
-        let (scene, tangents) = self.asset.viewport_frame(pose.as_ref())?;
+        self.asset.viewport_frame(pose.as_ref())
+    }
+    fn geometry(&self) -> Result<(World, Scene)> {
+        let (scene, tangents) = self.geometry_source()?;
         let mut world = World::with_atlas(
             &scene,
             Some(&tangents),
