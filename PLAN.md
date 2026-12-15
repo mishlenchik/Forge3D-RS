@@ -86,6 +86,12 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   be offered as a complete replacement array. Parallel boundary extrusion
   can suggest transverse offset components in metres. These fixes check
   the local defect, not every later intersection or modeling constraint.
+  For small meshes (up to 16,384 corners, 64 corners per polygon and
+  1,048,576 summed cubed polygon sizes), the lift trial streams the real
+  cap and rim positions through ear clipping without storing output faces.
+  On closed shells it also checks vertex collisions and signed volume.
+  `modifier.extrusion_distance` may offer a smaller signed distance in
+  metres after these checks. Large edits defer clipping to the builder.
   Inset, full and weighted bevel, and solidify inspect each offset edge.
   `modifier.clearance` can suggest a smaller signed value in metres after
   a second pass over all relevant edges. It is a local clearance check;

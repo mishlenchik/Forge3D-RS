@@ -1,6 +1,7 @@
 //! A vertex has one lifted copy per extrusion. Two selected sectors
 //! meeting only at that vertex would put four or more side faces on the
 //! same vertical edge. Detect that pinch in the original welded topology.
+mod distance;
 use super::{At, Forecast};
 use crate::{pair, point, topology, HalfEdgeMesh, KernelDiagnostic};
 use forge_core::{KernelSuggestion, SuggestedMetres, Vec3};
@@ -28,10 +29,11 @@ impl At {
         top: &HalfEdgeMesh,
         mask: &[bool],
         faces: &[usize],
+        distance: f32,
     ) -> Forecast<u64> {
         let (bands, rim) = boundary(top, mask);
         if let Some(v) = rim.iter().position(|&degree| degree > 2) {
-            return Err(self.pinch(top, mask, faces, v as u32));
+            return Err(self.pinch(top, mask, faces, v as u32, distance));
         }
         self.vertex_budget(
             top.mesh.positions.len() as u64 + rim.iter().filter(|&&x| x != 0).count() as u64,
@@ -45,6 +47,7 @@ impl At {
         mask: &[bool],
         faces: &[usize],
         v: u32,
+        distance: f32,
     ) -> KernelDiagnostic {
         // Recover face adjacency around this vertex, not connectivity
         // elsewhere on the mesh. Respect caller order even with aliases.
@@ -77,7 +80,7 @@ impl At {
             .iter()
             .position(|&i| i == v)
             .unwrap_or(v as usize);
-        let message=format!(
+        let message = format!(
             "face {} pinches another selected region at vertex {vertex}; side walls would share an edge",
             faces[at]
         );
@@ -105,6 +108,9 @@ impl At {
                 if degrees.iter().all(|&degree| degree <= 2) {
                     let mut supplied = faces.to_vec();
                     supplied.push(id);
+                    if !distance::accepts_bridge(top, &supplied, distance) {
+                        continue;
+                    }
                     issue.hint = format!("try adding face {id}; the rim passes, recheck the shape")
                         .into_boxed_str();
                     return issue.suggest(

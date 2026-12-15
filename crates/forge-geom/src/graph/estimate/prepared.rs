@@ -253,7 +253,9 @@ impl At {
                 for &id in faces {
                     mask[id] = true;
                 }
-                let bands = if matches!(op, Inset { .. }) {
+                let bands = if let ExtrudeFaces { distance, .. } = op {
+                    self.extrusion_bands(top, &mask, faces, *distance)?
+                } else {
                     let inner = mesh
                         .faces
                         .iter()
@@ -263,8 +265,6 @@ impl At {
                         .sum::<u64>();
                     self.vertex_budget(v + inner)?;
                     inner
-                } else {
-                    self.extrusion_bands(top, &mask, faces)?
                 };
                 estimate = polygons(f + bands, c + 4 * bands);
             }
