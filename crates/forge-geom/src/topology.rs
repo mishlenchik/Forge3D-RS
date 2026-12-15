@@ -350,44 +350,55 @@ pub fn unwrap_uv(m: &Mesh, mode: UvMode) -> Result<Mesh> {
     Ok(out)
 }
 
+/// Convex polygons stay editable. Emit each removed ear in the same
+/// order for both dry runs and materialization, leaving the final face in f.
+pub(super) fn clip_face(
+    mesh: &Mesh,
+    f: &mut Vec<u32>,
+    mut emit: impl FnMut([u32; 3]),
+) -> Result<()> {
+    if f.len() > 3 {
+        let n = area_vector(mesh, f).normalize();
+        let p = |i| point(mesh, i).as_dvec3();
+        let turn = |a, b, c| (p(b) - p(a)).cross(p(c) - p(a)).dot(n);
+        if !(0..f.len()).all(|i| turn(f[i], f[(i + 1) % f.len()], f[(i + 2) % f.len()]) > 0.) {
+            check(f.len() <= 4096, "concave polygon exceeds clipping budget")?;
+            while f.len() > 3 {
+                let k = f.len();
+                let mut ear = None;
+                for j in 0..k {
+                    let (a, b, c) = (f[(j + k - 1) % k], f[j], f[(j + 1) % k]);
+                    if turn(a, b, c) <= 0. {
+                        continue;
+                    }
+                    if !f.iter().any(|&d| {
+                        d != a
+                            && d != b
+                            && d != c
+                            && turn(a, b, d) >= 0.
+                            && turn(b, c, d) >= 0.
+                            && turn(c, a, d) >= 0.
+                    }) {
+                        emit([a, b, c]);
+                        ear = Some(j);
+                        break;
+                    }
+                }
+                f.remove(ear.ok_or_else(|| ForgeError("non-simple polygon".into()))?);
+            }
+            check(turn(f[0], f[1], f[2]) > 0., "degenerate final ear")?;
+        }
+    }
+    Ok(())
+}
+
 /// Keep convex polygons editable. Ear-clip concave faces and faces with
 /// collinear edge subdivisions so that a downstream fan never crosses a void.
 pub(crate) fn convexify(mesh: &mut Mesh) -> Result<()> {
     check_mesh(mesh)?;
     let mut faces = Vec::new();
     for mut f in std::mem::take(&mut mesh.faces) {
-        if f.len() > 3 {
-            let n = area_vector(mesh, &f).normalize();
-            let p = |i| point(mesh, i).as_dvec3();
-            let turn = |a, b, c| (p(b) - p(a)).cross(p(c) - p(a)).dot(n);
-            if !(0..f.len()).all(|i| turn(f[i], f[(i + 1) % f.len()], f[(i + 2) % f.len()]) > 0.) {
-                check(f.len() <= 4096, "concave polygon exceeds clipping budget")?;
-                while f.len() > 3 {
-                    let k = f.len();
-                    let mut ear = None;
-                    for j in 0..k {
-                        let (a, b, c) = (f[(j + k - 1) % k], f[j], f[(j + 1) % k]);
-                        if turn(a, b, c) <= 0. {
-                            continue;
-                        }
-                        if !f.iter().any(|&d| {
-                            d != a
-                                && d != b
-                                && d != c
-                                && turn(a, b, d) >= 0.
-                                && turn(b, c, d) >= 0.
-                                && turn(c, a, d) >= 0.
-                        }) {
-                            faces.push(vec![a, b, c]);
-                            ear = Some(j);
-                            break;
-                        }
-                    }
-                    f.remove(ear.ok_or_else(|| ForgeError("non-simple polygon".into()))?);
-                }
-                check(turn(f[0], f[1], f[2]) > 0., "degenerate final ear")?;
-            }
-        }
+        clip_face(mesh, &mut f, |triangle| faces.push(triangle.to_vec()))?;
         faces.push(f);
     }
     mesh.faces = faces;

@@ -2,6 +2,7 @@
 //! against the welded half-edge topology once it does. Array and offset checks
 //! may construct transient positions, not a published mesh.
 mod clearance;
+mod extrusion;
 use super::{At, CountBounds, Forecast, MeshEstimate, VERTICES};
 use crate::{
     graph::TriangleLimit, operators, pair, stack::ArrayLayout, topology, HalfEdgeMesh,
@@ -252,7 +253,9 @@ impl At {
                 for &id in faces {
                     mask[id] = true;
                 }
-                let bands = if matches!(op, Inset { .. }) {
+                let bands = if let ExtrudeFaces { distance, .. } = op {
+                    self.extrusion_bands(top, &mask, faces, *distance)?
+                } else {
                     let inner = mesh
                         .faces
                         .iter()
@@ -262,23 +265,12 @@ impl At {
                         .sum::<u64>();
                     self.vertex_budget(v + inner)?;
                     inner
-                } else {
-                    let mut rim = vec![false; mesh.positions.len()];
-                    let mut count = 0;
-                    for h in &top.half_edges {
-                        if mask[h.face] && !h.twin.is_some_and(|j| mask[top.half_edges[j].face]) {
-                            count += 1;
-                            rim[h.origin as usize] = true;
-                            rim[top.half_edges[h.next].origin as usize] = true;
-                        }
-                    }
-                    self.vertex_budget(v + rim.into_iter().filter(|&x| x).count() as u64)?;
-                    count
                 };
                 estimate = polygons(f + bands, c + 4 * bands);
             }
-            ExtrudeEdges { edges, .. } => {
+            ExtrudeEdges { edges, offset } => {
                 let bands = self.edges(top, edges.iter().copied(), Selection::Boundary)?;
+                self.extrusion_offset(top, edges, *offset)?;
                 estimate = polygons(f + bands, c + 4 * bands);
             }
             Noise { frequency, .. }

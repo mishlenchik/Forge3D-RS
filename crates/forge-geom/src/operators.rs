@@ -114,50 +114,95 @@ pub(crate) fn compact(m: &mut Mesh) {
     m.positions = positions;
 }
 
+/// One normal field drives both emission and read-only clearance trials.
+/// Visit polygons in construction order, retaining only lifted positions
+/// and one cap at a time when the caller does not materialize the result.
+pub(super) struct FaceLift<'a> {
+    top: &'a HalfEdgeMesh,
+    mask: Vec<bool>,
+    directions: Vec<Vec3>,
+}
+
+impl<'a> FaceLift<'a> {
+    pub(super) fn new(top: &'a HalfEdgeMesh, faces: &[usize]) -> Result<Self> {
+        let m = &top.mesh;
+        let mask = selection(m, faces)?;
+        let mut directions = vec![Vec3::ZERO; m.positions.len()];
+        let mut active = vec![false; m.positions.len()];
+        for (i, f) in m.faces.iter().enumerate() {
+            if mask[i] {
+                let n = normal(m, f);
+                for &p in f {
+                    directions[p as usize] += n;
+                    active[p as usize] = true;
+                }
+            }
+        }
+        for (dir, used) in directions.iter_mut().zip(active) {
+            if used {
+                *dir = dir
+                    .try_normalize()
+                    .ok_or_else(|| ForgeError("opposing extrusion normals".into()))?;
+            }
+        }
+        Ok(Self {
+            top,
+            mask,
+            directions,
+        })
+    }
+
+    pub(super) fn visit(
+        &self,
+        distance: f32,
+        mut polygon: impl FnMut(&Mesh, usize, bool, &[u32]) -> Result<()>,
+    ) -> Result<Mesh> {
+        let m = &self.top.mesh;
+        let mut cloud = Mesh {
+            positions: m.positions.clone(),
+            ..Mesh::default()
+        };
+        let mut lifted = vec![u32::MAX; m.positions.len()];
+        let mut cap = vec![];
+        for (i, f) in m.faces.iter().enumerate() {
+            if !self.mask[i] {
+                polygon(&cloud, i, false, f)?;
+                continue;
+            }
+            cap.clear();
+            for &p in f {
+                let entry = &mut lifted[p as usize];
+                if *entry == u32::MAX {
+                    let dir = self.directions[p as usize];
+                    *entry = vertex(&mut cloud, point(m, p) + dir * distance);
+                }
+                cap.push(*entry);
+            }
+            polygon(&cloud, i, false, &cap)?;
+        }
+        let edges = &self.top.half_edges;
+        for h in edges {
+            if self.mask[h.face] && !h.twin.is_some_and(|j| self.mask[edges[j].face]) {
+                let (a, b) = (h.origin, edges[h.next].origin);
+                let band = [a, b, lifted[b as usize], lifted[a as usize]];
+                polygon(&cloud, h.face, true, &band)?;
+            }
+        }
+        Ok(cloud)
+    }
+}
+
 fn extrude_faces(t: &HalfEdgeMesh, faces: &[usize], distance: f32) -> Result<Mesh> {
     check(
         distance.is_finite() && distance != 0.,
         "extrusion distance must be finite and nonzero",
     )?;
-    let m = &t.mesh;
-    let mask = selection(m, faces)?;
-    let mut out = m.clone();
-    let mut vectors = vec![Vec3::ZERO; m.positions.len()];
-    for (i, f) in m.faces.iter().enumerate() {
-        if !mask[i] {
-            continue;
-        }
-        let n = normal(m, f);
-        for &p in f {
-            vectors[p as usize] += n;
-        }
-    }
-    let mut lifted = vec![None; m.positions.len()];
-    for (i, f) in m.faces.iter().enumerate() {
-        if !mask[i] {
-            continue;
-        }
-        for (k, &p) in f.iter().enumerate() {
-            let dir = vectors[p as usize]
-                .try_normalize()
-                .ok_or_else(|| ForgeError("opposing extrusion normals".into()))?;
-            let id = *lifted[p as usize]
-                .get_or_insert_with(|| vertex(&mut out, point(m, p) + dir * distance));
-            out.faces[i][k] = id;
-        }
-    }
-    for h in &t.half_edges {
-        if !mask[h.face] || h.twin.is_some_and(|j| mask[t.half_edges[j].face]) {
-            continue;
-        }
-        let (a, b) = (h.origin, t.half_edges[h.next].origin);
-        out.faces.push(vec![
-            a,
-            b,
-            lifted[b as usize].unwrap(),
-            lifted[a as usize].unwrap(),
-        ]);
-    }
+    let mut polygons = Vec::with_capacity(t.mesh.faces.len());
+    let mut out = FaceLift::new(t, faces)?.visit(distance, |_, _, _, f| {
+        polygons.push(f.to_vec());
+        Ok(())
+    })?;
+    out.faces = polygons;
     compact(&mut out);
     Ok(out)
 }

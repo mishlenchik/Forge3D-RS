@@ -689,3 +689,6 @@ mod triangle_limit;
 
 #[path = "graph/arrays.rs"]
 mod arrays;
+
+#[path = "graph/extrusion.rs"]
+mod extrusion;

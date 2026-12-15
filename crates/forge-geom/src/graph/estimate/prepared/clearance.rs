@@ -89,6 +89,9 @@ impl Trial {
 impl At {
     pub(super) fn clearance(&self, t: &HalfEdgeMesh, op: &Modifier) -> Forecast<()> {
         let (field, value) = match op {
+            Modifier::ExtrudeFaces { faces, distance } => {
+                return self.extrusion_distance(t, faces, *distance)
+            }
             Modifier::Bevel { width } | Modifier::BevelLimited { width, .. } => {
                 ("/modifier/width", *width)
             }
