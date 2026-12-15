@@ -40,6 +40,7 @@ pub struct Kernel {
     pub(crate) device: Device,
     pub(crate) queue: Queue,
     pipeline: ComputePipeline,
+    scene_graphs: Vec<Option<ComputePipeline>>,
     pub name: String,
     pub info: GpuAdapterInfo,
     // Last field: release only after the actual GPU objects have dropped.
@@ -160,6 +161,7 @@ impl Kernel {
             device,
             queue,
             pipeline,
+            scene_graphs: Vec::new(),
             name: format!("{} ({:?})", info.name, info.backend),
             info: GpuAdapterInfo {
                 name: info.name,
@@ -172,6 +174,67 @@ impl Kernel {
             },
             _egl_guard: egl_guard,
         })
+    }
+    pub(crate) fn graph_pipeline(&self, source: &str) -> forge_core::Result<ComputePipeline> {
+        let d = &self.device;
+        d.push_error_scope(ErrorFilter::OutOfMemory);
+        d.push_error_scope(ErrorFilter::Validation);
+        let shader = d.create_shader_module(ShaderModuleDescriptor {
+            label: Some("typed surface graph"),
+            source: ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = d.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("surface graph"),
+            module: &shader,
+            layout: None,
+            entry_point: "main",
+        });
+        let invalid = pollster::block_on(d.pop_error_scope());
+        let memory = pollster::block_on(d.pop_error_scope());
+        if let Some(err) = invalid.or(memory) {
+            return Err(forge_core::ForgeError(err.to_string()));
+        }
+        Ok(pipeline)
+    }
+
+    /// The cache belongs to this adapter only and lasts for one view.
+    /// Compile lazily so an occluded material never creates a pipeline.
+    pub(crate) fn begin_graphs(&mut self, count: usize) {
+        self.scene_graphs.clear();
+        self.scene_graphs.resize_with(count, || None);
+    }
+
+    /// Return three linear vec4s per visible sample before any tone mapping.
+    pub(crate) fn linear_materials(
+        &mut self,
+        id: usize,
+        source: impl FnOnce() -> forge_core::Result<String>,
+        stream: &[[f32; 4]],
+        count: usize,
+    ) -> forge_core::Result<Vec<[[f32; 4]; 3]>> {
+        use forge_core::ForgeError;
+        if !(1..=65536).contains(&count)
+            || stream.len() != 8192 + count * 6
+            || id >= self.scene_graphs.len()
+        {
+            return Err(ForgeError("invalid linear graph dispatch shape".into()));
+        }
+        if self.scene_graphs[id].is_none() {
+            self.scene_graphs[id] = Some(self.graph_pipeline(&source()?)?);
+        }
+        let pipeline = self.scene_graphs[id]
+            .as_ref()
+            .expect("graph pipeline prepared");
+        let words = self
+            .dispatch_words(pipeline, bytemuck::cast_slice(stream), count, 12)
+            .ok_or_else(|| ForgeError("linear graph readback failed".into()))?;
+        let data: &[[[f32; 4]; 3]] = bytemuck::cast_slice(&words);
+        if data.len() != count || data.iter().flatten().flatten().any(|v| !v.is_finite()) {
+            return Err(ForgeError(
+                "incomplete or non-finite graph parameters".into(),
+            ));
+        }
+        Ok(data.to_vec())
     }
     /// The caller batches only visible pixels, keeping the storage binding
     /// well below the WebGPU downlevel limit, even for a 24 MP sheet.

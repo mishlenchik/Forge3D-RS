@@ -2,7 +2,7 @@
 //! All scene distances are in metres; only the depth and cavity buffers use
 //! the shared normalised model frame. This path never draws browser overlays.
 use super::*;
-use crate::stage7::{DevicePolicy, GraphProgram, Hdri};
+use crate::stage7::{GraphProgram, Hdri, SceneGraphs};
 use forge_core::{
     DecalImage, ForgeError, LightKind, Part, Result, Scene, SceneCamera, SceneEnvironment,
     SceneLight, SurfaceDecal, Vec4,
@@ -225,40 +225,46 @@ fn rgb(v: [f32; 4]) -> Vec3 {
     Vec4::from_array(v).truncate()
 }
 impl Lighting<'_> {
-    fn background(&self, ray: Vec3, vertical: f32) -> Vec3 {
-        if self.env.world_light_path {
-            if let Some(graph) = self.graphs.first() {
-                let mut q = [[0.; 4]; 6];
-                q[0] = ray.extend(1.).to_array();
-                q[1] = Vec3::Y.extend(0.).to_array();
-                q[2] = (-ray).extend(0.).to_array();
-                return graph.evaluate_packet(&q).1;
-            }
+    fn background(&self, ray: Vec3, vertical: f32) -> studio::Packet {
+        let mut q = [[0.; 4]; 6];
+        if self.env.world_light_path && !self.graphs.is_empty() {
+            q[0] = ray.extend(1.).to_array();
+            q[1] = Vec3::Y.extend(0.).to_array();
+            q[2] = (-ray).extend(0.).to_array();
+            q[5] = [0., self.exposure, 7., 0.];
+        } else {
+            let sky = if let Some(map) = &self.sky {
+                map.sample(ray)
+            } else {
+                let bottom = Vec3::from_array(self.env.sky_color);
+                let top = Vec3::from_array(self.env.sky_top.unwrap_or(self.env.sky_color));
+                top.lerp(bottom, vertical.clamp(0., 1.))
+            };
+            q[4] = sky.extend(0.).to_array();
+            q[5] = [0., self.exposure, 8., 0.];
         }
-        if let Some(map) = &self.sky {
-            return map.sample(ray);
-        }
-        let bottom = Vec3::from_array(self.env.sky_color);
-        let top = Vec3::from_array(self.env.sky_top.unwrap_or(self.env.sky_color));
-        top.lerp(bottom, vertical.clamp(0., 1.))
+        q
     }
-    fn packet(
+    fn raw_surface(&self, s: &Sample, part: &Surface, curvature: f32, ao: f32) -> studio::Packet {
+        let p = s.pos * self.scale + self.origin;
+        let v =
+            (self.cam.eye - (s.pos - self.cam.offset) * self.cam.perspective).normalize_or_zero();
+        studio::surface(&part.part.material, p, s.normal, v, curvature, ao)
+    }
+    fn light_surface(
         &self,
         s: &Sample,
         part: &Surface,
         face: [usize; 3],
         wt: Vec3,
-        curvature: f32,
-        ao: f32,
+        mut q: studio::Packet,
     ) -> studio::Packet {
-        let p = s.pos * self.scale + self.origin;
-        let v =
-            (self.cam.eye - (s.pos - self.cam.offset) * self.cam.perspective).normalize_or_zero();
-        let n = s.normal;
+        let p = rgb(q[0]);
+        let n = rgb(q[1]);
+        let v = rgb(q[2]);
+        let ao = q[5][0];
         let mat = &part.part.material;
-        let mut q = studio::surface(mat, p, n, v, curvature, ao);
-        if let Some(id) = part.graph {
-            q = self.graphs[id].evaluate_packet(&q).0;
+        if part.graph.is_some() {
             q[4] = (rgb(q[4]) + Vec3::from_array(mat.emissive))
                 .extend(0.)
                 .to_array();
@@ -391,7 +397,9 @@ pub(crate) fn draw_sampled(
     viewport: bool,
     samples: Option<u32>,
 ) -> Result<Frame> {
-    draw_internal(
+    #[cfg(feature = "gpu")]
+    let accelerated = studio.graph_kernel().is_some();
+    let result = draw_internal(
         model,
         [width, height],
         studio,
@@ -399,7 +407,23 @@ pub(crate) fn draw_sampled(
         viewport,
         samples,
         None,
-    )
+    );
+    // A failed adapter cannot leave a mixed CPU/GPU frame or be reported
+    // as hardware success. Strict hardware probes never take this branch.
+    #[cfg(feature = "gpu")]
+    if accelerated && studio.may_retry_on_cpu() {
+        drop(result);
+        return draw_internal(
+            model,
+            [width, height],
+            studio,
+            name,
+            viewport,
+            samples,
+            None,
+        );
+    }
+    result
 }
 
 // Only the dedicated 1× full-frame CPU observation path asks for evidence.
@@ -458,7 +482,7 @@ fn draw_internal(
                 hdr.linear_rgb.clone_from(&map.linear_rgb);
             }
             hdr.key = b.graph.world.hdri_key.clone();
-            GraphProgram::new(b.graph.clone(), hdr, DevicePolicy::Cpu)
+            GraphProgram::for_scene(b.graph.clone(), hdr)
         })
         .collect::<Result<Vec<_>>>()?;
     let area = scene.lights.len().max(1) as f32;
@@ -491,51 +515,61 @@ fn draw_internal(
     let (g, hits) = visibility(model, &cam, w, h);
     let atmosphere = atmosphere::Atmosphere::new(&lighting, model, w, h);
     let glare = glare::Glare::new(model, &g, w, h, &lighting);
+    let mut graphs = SceneGraphs::new(&lighting.graphs, studio);
     let transport =
-        transport::Transport::new(&lighting, model, &surfaces, &g, &hits, [w, h], studio)?;
+        transport::Transport::new(&lighting, model, &surfaces, &g, &hits, [w, h], &mut graphs)?;
     let mut colors = Vec::with_capacity(g.len());
     let mut anchors = vec![(Vec2::ZERO, 0usize); model.parts.len()];
-    let mut batch = Vec::with_capacity(65536);
-    for (i, s) in g.iter().enumerate() {
-        let x = i % w;
-        let y = i / w;
-        let xy = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-        let mut q = if s.part != u32::MAX {
-            let part = s.part as usize;
-            anchors[part].0 += xy;
-            anchors[part].1 += 1;
-            let (curv, ao) = cavity(&g, i, w, h, cam.scale);
-            let hit = hits[i];
-            let face = model.parts[part].faces[hit.tri as usize];
-            lighting.packet(s, &surfaces[part], face, hit.wt, curv, ao)
-        } else {
-            let ray = lighting.ray(xy);
-            let mut packet = [[0.; 4]; 6];
-            packet[4] = lighting
-                .background(ray, xy.y / h as f32)
-                .extend(0.)
-                .to_array();
-            packet[5] = [0., lighting.exposure, 8., 0.];
-            packet
-        };
-        if s.part != u32::MAX {
-            transport.apply(s, xy, &mut q);
+    const TILE: usize = 65536;
+    let mut batch = Vec::with_capacity(g.len().min(TILE));
+    for (tile, chunk) in g.chunks(TILE).enumerate() {
+        let offset = tile * TILE;
+        let center = |i: usize| Vec2::new((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+        for (slot, s) in chunk.iter().enumerate() {
+            let i = offset + slot;
+            let xy = center(i);
+            let packet = if s.part != u32::MAX {
+                let part = s.part as usize;
+                anchors[part].0 += xy;
+                anchors[part].1 += 1;
+                let (curv, ao) = cavity(&g, i, w, h, cam.scale);
+                graphs.assign(slot, surfaces[part].graph);
+                lighting.raw_surface(s, &surfaces[part], curv, ao)
+            } else {
+                let q = lighting.background(lighting.ray(xy), xy.y / h as f32);
+                if q[5][2] == 7. {
+                    graphs.assign(slot, Some(0));
+                }
+                q
+            };
+            batch.push(packet);
         }
-        if let Some(fog) = &atmosphere {
-            fog.apply(&lighting, s, xy, &mut q);
-        }
-        if let Some(glow) = &glare {
-            q[4] = (rgb(q[4]) + glow.sample(x, y)).extend(0.).to_array();
-        }
-        batch.push(q);
-        if batch.len() == 65536 || i + 1 == g.len() {
-            let pixels = studio.shade(&batch);
-            if pixels.len() != batch.len() {
-                return Err(ForgeError("incomplete beauty shading dispatch".into()));
+        graphs.resolve(&mut batch)?;
+        for (slot, (q, s)) in batch.iter_mut().zip(chunk).enumerate() {
+            let i = offset + slot;
+            let xy = center(i);
+            if s.part != u32::MAX {
+                let part = s.part as usize;
+                let hit = hits[i];
+                let face = model.parts[part].faces[hit.tri as usize];
+                *q = lighting.light_surface(s, &surfaces[part], face, hit.wt, *q);
+                transport.apply(s, xy, q);
             }
-            colors.extend(pixels);
-            batch.clear();
+            if let Some(fog) = &atmosphere {
+                fog.apply(&lighting, s, xy, q);
+            }
+            if let Some(glow) = &glare {
+                q[4] = (rgb(q[4]) + glow.sample(i % w, i / w))
+                    .extend(0.)
+                    .to_array();
+            }
         }
+        let pixels = graphs.studio.shade(&batch);
+        if pixels.len() != batch.len() {
+            return Err(ForgeError("incomplete beauty shading dispatch".into()));
+        }
+        colors.extend(pixels);
+        batch.clear();
     }
     if let Some(lens) = lens {
         focus(&mut colors, &g, w, h, model, cam, lens);

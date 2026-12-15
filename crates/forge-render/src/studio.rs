@@ -87,6 +87,18 @@ impl Studio {
         }
         crate::paint::cpu_info()
     }
+    #[cfg(feature = "gpu")]
+    pub(crate) fn graph_kernel(&mut self) -> Option<&mut crate::gpu::Kernel> {
+        self.gpu.as_mut()
+    }
+    #[cfg(feature = "gpu")]
+    pub(crate) fn discard_failed_device(&mut self) {
+        self.gpu = None;
+    }
+    #[cfg(feature = "gpu")]
+    pub(crate) fn may_retry_on_cpu(&self) -> bool {
+        self.gpu.is_none() && self.strict_dispatches.is_none()
+    }
     pub fn backend(&self) -> Backend {
         #[cfg(feature = "gpu")]
         if let Some(g) = &self.gpu {

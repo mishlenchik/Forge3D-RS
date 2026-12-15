@@ -6,6 +6,8 @@ use crate::{
 };
 use forge_core::*;
 use std::fmt::Write;
+mod batch;
+pub(crate) use batch::SceneGraphs;
 pub struct Hdri {
     pub key: String,
     pub linear_rgb: Vec<Vec3>,
@@ -105,7 +107,7 @@ fn seed_offset(seed: u32) -> [f32; 3] {
         (seed >> 20) as f32,
     ]
 }
-pub fn compile_wgsl(g: &ShaderNodeGraph) -> Result<String> {
+fn expressions(g: &ShaderNodeGraph) -> Result<String> {
     use ShaderNode::*;
     g.validate()?;
     let active = mask(g);
@@ -175,13 +177,55 @@ pub fn compile_wgsl(g: &ShaderNodeGraph) -> Result<String> {
         };
         writeln!(src, "let out{i}={e};").unwrap();
     }
+    Ok(src)
+}
+
+/// Both entry points share the typed expressions and the linear HDR stream.
+fn header() -> (String, &'static str) {
     let kernel = include_str!("../studio.wgsl");
     let (pre, main) = kernel.split_once("@compute").unwrap();
     let pre=pre.replace("@group(0) @binding(0) var<storage,read> surfaces: array<Surface>;","struct Stream { map:array<vec4f,8192>, surfaces:array<Surface>, }\n@group(0) @binding(0) var<storage,read> input7: Stream;");
+    (pre, main)
+}
+
+pub fn compile_wgsl(g: &ShaderNodeGraph) -> Result<String> {
+    let src = expressions(g)?;
+    let (pre, main) = header();
     let body=main.replace("&surfaces","&input7.surfaces").replace("let s=surfaces[id.x];",&format!("let raw=input7.surfaces[id.x]; let xyz=raw.position.xyz;\n{src}if raw.detail.z==7. {{colors[id.x]=encode({});return;}} let s=out{};",color(g.world.camera_backdrop),g.surface.0));
     Ok(format!(
         "{pre}\n{}\n@compute{body}",
         include_str!("nodes.wgsl")
+    ))
+}
+
+/// Return *linear* material parameters for a later scene-lighting pass.
+/// Using the standalone studio entry point here would tone-map twice and
+/// lose roughness, transmission and the HDR energy that drives bloom.
+#[cfg(any(feature = "gpu", test))]
+fn linear_wgsl(g: &ShaderNodeGraph) -> Result<String> {
+    let src = expressions(g)?;
+    let (pre, _) = header();
+    let pre=pre.replace("@group(0) @binding(1) var<storage,read_write> colors: array<u32>;",
+        "struct Linear7{base:vec4f, emission:vec4f, parameters:vec4f,}\n@group(0) @binding(1) var<storage,read_write> linear7:array<Linear7>;");
+    let nodes = include_str!("nodes.wgsl");
+    let backdrop = color(g.world.camera_backdrop);
+    let surface = g.surface.0;
+    Ok(format!(
+        r#"{pre}
+{nodes}
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id:vec3<u32>){{
+    if id.x>=arrayLength(&input7.surfaces){{return;}}
+    let raw=input7.surfaces[id.x];
+    let xyz=raw.position.xyz;
+    {src}
+    if raw.detail.z==7. {{
+        linear7[id.x]=Linear7(vec4f(0.),vec4f({backdrop},0.),vec4f(0.));
+        return;
+    }}
+    let s=out{surface};
+    linear7[id.x]=Linear7(s.base,s.emission,vec4f(s.position.w,s.normal.w,0.,0.));
+}}"#
     ))
 }
 fn fbm(mut p: Vec3, count: u8) -> f32 {
@@ -253,8 +297,10 @@ pub enum DevicePolicy {
     RequireRtx4060Vulkan,
 }
 impl GraphProgram {
-    pub fn new(g: ShaderNodeGraph, hdr: Hdri, policy: DevicePolicy) -> Result<Self> {
-        let _src = compile_wgsl(&g)?;
+    /// The scene batches every visible graph on a single borrowed Studio
+    /// device. This constructor must not open a second adapter (or EGL lock).
+    pub(crate) fn for_scene(g: ShaderNodeGraph, hdr: Hdri) -> Result<Self> {
+        g.validate()?;
         if hdr.key != g.world.hdri_key
             || hdr.linear_rgb.len() != 8192
             || hdr
@@ -264,8 +310,18 @@ impl GraphProgram {
         {
             return Err(ForgeError("unresolved or invalid HDRI".into()));
         }
+        Ok(Self {
+            active: mask(&g),
+            g,
+            hdr,
+            #[cfg(feature = "gpu")]
+            pipeline: None,
+        })
+    }
+    pub fn new(g: ShaderNodeGraph, hdr: Hdri, policy: DevicePolicy) -> Result<Self> {
+        let prepared = Self::for_scene(g, hdr)?;
         #[cfg(feature = "gpu")]
-        let pipeline = {
+        let result = {
             let kernel = match policy {
                 DevicePolicy::Cpu => None,
                 DevicePolicy::RequireRtx4060Vulkan => crate::gpu::Kernel::rtx_vulkan(),
@@ -273,33 +329,18 @@ impl GraphProgram {
                 DevicePolicy::RequireWgpu => crate::gpu::Kernel::baker(),
             };
             if let Some(k) = kernel {
-                let d = &k.device;
-                d.push_error_scope(wgpu::ErrorFilter::Validation);
-                let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("graph7"),
-                    source: wgpu::ShaderSource::Wgsl(_src.into()),
-                });
-                let p = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some("surface graph"),
-                    module: &shader,
-                    layout: None,
-                    entry_point: "main",
-                });
-                if let Some(err) = pollster::block_on(d.pop_error_scope()) {
-                    return Err(ForgeError(err.to_string()));
+                let source = compile_wgsl(&prepared.g)?;
+                let p = k.graph_pipeline(&source)?;
+                Self {
+                    pipeline: Some((p, k)),
+                    ..prepared
                 }
-                Some((p, k))
             } else {
-                None
+                prepared
             }
         };
-        let result = Self {
-            active: mask(&g),
-            g,
-            hdr,
-            #[cfg(feature = "gpu")]
-            pipeline,
-        };
+        #[cfg(not(feature = "gpu"))]
+        let result = prepared;
         if matches!(
             policy,
             DevicePolicy::RequireWgpu | DevicePolicy::RequireRtx4060Vulkan

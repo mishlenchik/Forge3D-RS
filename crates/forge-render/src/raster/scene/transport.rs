@@ -238,7 +238,7 @@ impl Transport {
         g: &[Sample],
         hits: &[Hit],
         size: [usize; 2],
-        studio: &mut Studio,
+        graphs: &mut SceneGraphs<'_>,
     ) -> Result<Self> {
         let [w, h] = size;
         let step = ((w * h) as f32 / MAX_CELLS as f32).sqrt().ceil().max(1.) as usize;
@@ -250,11 +250,28 @@ impl Transport {
             center: lighting.cam.center / stride,
             ..lighting.cam
         };
-        let mut cells = Vec::with_capacity(width * height);
-        for i in 0..width * height {
+        // The indirect buffer sees the same graph-resolved radiance as
+        // the full-resolution pass, not a proxy material or an LDR colour.
+        let sample_index = |i: usize| {
             let x = ((i % width) * step + step / 2).min(w - 1);
             let y = ((i / width) * step + step / 2).min(h - 1);
-            let index = y * w + x;
+            y * w + x
+        };
+        let mut raw = Vec::with_capacity(width * height);
+        for i in 0..width * height {
+            let s = &g[sample_index(i)];
+            if s.part == u32::MAX {
+                raw.push([[0.; 4]; 6]);
+            } else {
+                let part = &surfaces[s.part as usize];
+                graphs.assign(i, part.graph);
+                raw.push(lighting.raw_surface(s, part, s.curvature, 1.));
+            }
+        }
+        graphs.resolve(&mut raw)?;
+        let mut cells = Vec::with_capacity(width * height);
+        for (i, material) in raw.into_iter().enumerate() {
+            let index = sample_index(i);
             let s = &g[index];
             if s.part == u32::MAX {
                 cells.push(Cell::default());
@@ -263,7 +280,7 @@ impl Transport {
             let part = s.part as usize;
             let hit = hits[index];
             let face = model.parts[part].faces[hit.tri as usize];
-            let packet = lighting.packet(s, &surfaces[part], face, hit.wt, s.curvature, 1.);
+            let packet = lighting.light_surface(s, &surfaces[part], face, hit.wt, material);
             let radiance = studio::scene_radiance(&packet)
                 + glare::excess(model.parts[part].material.emissive) * 0.25;
             // Only the strongest incident light drives short screen contact rays.
@@ -296,7 +313,10 @@ impl Transport {
         };
         let voxels = volume::voxelize(model, lighting);
         #[cfg(feature = "gpu")]
-        if let Some(mut output) = studio.indirect(|| grid.packed(&voxels), grid.cells.len())? {
+        if let Some(mut output) = graphs
+            .studio
+            .indirect(|| grid.packed(&voxels), grid.cells.len())?
+        {
             grid.filter_reflections(&mut output);
             return Ok(Self {
                 grid,
@@ -304,8 +324,6 @@ impl Transport {
                 output,
             });
         }
-        #[cfg(not(feature = "gpu"))]
-        let _ = studio;
         let mut output: Vec<_> = (0..grid.cells.len())
             .map(|i| grid.solve(i, &voxels))
             .collect();
