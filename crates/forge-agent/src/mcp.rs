@@ -596,18 +596,54 @@ pub(crate) fn visible_tool(profile: McpToolsetProfile, name: &str) -> bool {
 }
 
 fn schemas(profile: McpToolsetProfile) -> Value {
-    // The selector runs before schema expressions are evaluated. Large
-    // sculpt/animation schemas are never constructed for the initial profile.
+    Value::Array(tool_list(ToolQuery::Profile(profile)))
+}
+
+/// Match authors' entry points before allocating heavy nested schemas.
+/// Catalog builds just the required names; Single is also used for error paths.
+#[derive(Clone, Copy)]
+enum ToolQuery<'a> {
+    Profile(McpToolsetProfile),
+    Recipe,
+    Single(&'a str),
+    Catalog,
+}
+
+impl ToolQuery<'_> {
+    fn includes(self, name: &str) -> bool {
+        match self {
+            Self::Profile(profile) => visible_tool(profile, name),
+            Self::Single(op) => op == name,
+            Self::Recipe | Self::Catalog => recipe::OPS.contains(&name),
+        }
+    }
+}
+
+fn tool_list(query: ToolQuery<'_>) -> Vec<Value> {
+    use std::cell::LazyCell;
     let mut items = Vec::new();
+    // Keep one source of truth for required keys, whether serving the compact
+    // catalog, a full recipe, a single operation or an MCP phase profile.
     macro_rules! add {
+        ($name:literal, $description:literal, schema($fields:expr, $required:expr $(,)?)) => {
+            add!($name, $description, schema($fields, $required), $required);
+        };
+        ($name:literal, $description:literal, $schema:expr, $required:expr) => {
+            add!($name, $description, if matches!(query, ToolQuery::Catalog) {
+                let keys: &[&str] = $required;
+                json!({"required":keys})
+            } else {
+                $schema
+            });
+        };
         ($name:literal, $description:literal, $schema:expr) => {
-            if visible_tool(profile, $name) {
+            if query.includes($name) {
                 items.push(tool($name, $description, $schema));
             }
         };
     }
-    let material = recipe::material();
-    let transform = recipe::transform();
+    let material = LazyCell::new(recipe::material);
+    let transform = LazyCell::new(recipe::transform);
     add!(
         "set_environment",
         "Replace sky, HDRI, exposure and fog.",
@@ -640,14 +676,14 @@ fn schemas(profile: McpToolsetProfile) -> Value {
             &["id", "face", "offset"]
         )
     );
-    let placement = placement_schema();
-    add!("geo_node_graph","Evaluate a bounded procedural geometry graph into a new part. Reference earlier nodes by index; output selects the resulting mesh.",world::geometry());
-    add!("physics_sim","Simulate and bake a scene pose. Supply either parts (1 kg rigid) or bodies (rigid, cloth or soft_body), steps and optional static mesh collider or animation drives. Simulation vectors use authored Z-up, scene geometry uses Y-up.",world::simulation());
+    let placement = LazyCell::new(placement_schema);
+    add!("geo_node_graph","Evaluate a bounded procedural geometry graph into a new part. Reference earlier nodes by index; output selects the resulting mesh.",world::geometry(),world::GEOMETRY_KEYS);
+    add!("physics_sim","Simulate and bake a scene pose. Supply either parts (1 kg rigid) or bodies (rigid, cloth or soft_body), steps and optional static mesh collider or animation drives. Simulation vectors use authored Z-up, scene geometry uses Y-up.",world::simulation(),world::SIMULATION_KEYS);
     add!(
         "create_part",
         "Create a real primitive, optionally parent it and place it relative to an existing part.",
         schema(
-            json!({"id":string(),"label":string(),"parent":string(),"contact_role":enum_of(&["structural","parent_child","surface_attached","decal"]),"surface_attached":{"type":"boolean"},"primitive":primitive_schema(),"transform":transform.clone(),"material":material.clone(),"placement":placement.clone()}),
+            json!({"id":string(),"label":string(),"parent":string(),"contact_role":enum_of(&["structural","parent_child","surface_attached","decal"]),"surface_attached":{"type":"boolean"},"primitive":primitive_schema(),"transform":&*transform,"material":&*material,"placement":&*placement}),
             &["id", "primitive"]
         )
     );
@@ -655,7 +691,7 @@ fn schemas(profile: McpToolsetProfile) -> Value {
         "transform_part",
         "Set local TRS and/or solve placement against an existing part in world space.",
         schema(
-            json!({"id":string(),"transform":transform,"placement":placement}),
+            json!({"id":string(),"transform":&*transform,"placement":&*placement}),
             &["id"]
         )
     );
@@ -709,7 +745,7 @@ fn schemas(profile: McpToolsetProfile) -> Value {
         "set_material",
         "Assign a builtin preset or linear PBR parameters.",
         schema(
-            json!({"id":string(),"material":material}),
+            json!({"id":string(),"material":&*material}),
             &["id", "material"]
         )
     );
@@ -795,7 +831,7 @@ fn schemas(profile: McpToolsetProfile) -> Value {
         schema(json!({"revision":integer()}), &["revision"])
     );
     add!("render_closeup","Frame a part, region, joint, or last stroke; optionally compare against pre-edit geometry using exactly one camera.",schema(json!({"path":string(),"target":target_schema(),"style":style_schema(),"compare_before":{"type":"boolean"},"width":integer(),"height":integer()}),&["path","target"]));
-    if profile == McpToolsetProfile::Paint {
+    if matches!(query, ToolQuery::Profile(McpToolsetProfile::Paint)) {
         items.extend(uv_tools());
     }
     add!("load_toolset","Change which Forge3D tool schemas tools/list advertises. The schema order is stable for each profile.",
@@ -817,8 +853,10 @@ fn schemas(profile: McpToolsetProfile) -> Value {
     add!("propose_next_action","Inspect geometry, authored lighting, projected camera bounds, sampled walls, UVs or animation timing. Return one exact tool call without applying it.",
         schema(json!({"focus":enum_of(&["geometry","paint","animation","visual","lighting","framing","composition","wall_thickness"]),
             "part":string(),"camera":string(),"aspect_ratio":scalar_limits(0.1,10.),"min_wall_m":scalar_limits(1e-6,1.)}),&[]));
-    crate::studio::append_schemas(profile, &mut items);
-    Value::Array(items)
+    if let ToolQuery::Profile(profile) = query {
+        crate::studio::append_schemas(profile, &mut items);
+    }
+    items
 }
 
 pub(crate) fn output_path(root: &Path, name: &str, types: &[&str]) -> Result<PathBuf> {

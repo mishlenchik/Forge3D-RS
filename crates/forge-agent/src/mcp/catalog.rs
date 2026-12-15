@@ -91,11 +91,8 @@ fn entry(op: &str, shape: &Value) -> Value {
 
 /// Short list of recipe commands (not the larger family of MCP-only tools).
 pub fn command_catalog() -> Value {
-    let schema = recipe_schema();
-    let entries: Vec<_> = recipe::OPS
-        .iter()
-        .map(|op| entry(op, &schema["$defs"][op]))
-        .collect();
+    let defs = recipe::definitions(ToolQuery::Catalog);
+    let entries: Vec<_> = recipe::OPS.iter().map(|op| entry(op, &defs[*op])).collect();
     json!({"commands":entries,"units":"metres, +Y up, linear RGB; simulation vectors +Z up",
         "usage":"Select an op with forge3d schema --op NAME [--format yaml-example|mcp-example] or prompts/get forge3d_recipe with arguments.op. Examples include prerequisites; use a fresh session."})
 }
@@ -104,9 +101,10 @@ pub fn command_catalog() -> Value {
 /// itself, not the enclosing recipe; request YAML for a complete scene.
 pub fn command_schema(op: &str) -> Result<Value> {
     let op = canonical(op)?;
-    let mut schema = recipe_schema();
-    let mut shape = schema["$defs"][op].take();
-    shape["$schema"] = schema["$schema"].take();
+    let mut shape = recipe::definitions(ToolQuery::Single(op))
+        .remove(op)
+        .ok_or_else(|| err("missing operation schema"))?;
+    shape["$schema"] = text(recipe::SCHEMA_URI);
     shape["title"] = text(&format!("Forge3D-RS: {op}"));
     shape["examples"] = json!([commands(op)?
         .pop()

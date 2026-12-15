@@ -87,7 +87,22 @@ fn compact_discovery_executes_every_recipe_and_mcp_example_from_scratch() {
     for item in ops {
         let op = item["op"].as_str().unwrap();
         let shape = dir.json(&["schema", "--op", op]);
-        assert_eq!(shape["properties"], full["$defs"][op]["properties"]);
+        let mut definition = shape.clone();
+        for field in ["examples", "title", "$schema"] {
+            assert!(definition.as_object_mut().unwrap().remove(field).is_some());
+        }
+        assert_eq!(definition, full["$defs"][op], "{op}");
+        assert_eq!(item["description"], shape["description"], "{op}");
+        let expected: Vec<_> = shape["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| *s != "op")
+            .collect();
+        assert_eq!(item["required"], json!(expected), "{op}");
+        if op == "attach_part" {
+            assert_eq!(dir.json(&["schema", "--op", "attach_to"]), shape);
+        }
         assert_eq!(shape["examples"][0]["op"], op);
         assert!(!item["profiles"].as_array().unwrap().is_empty());
         let yaml = dir.run(&["schema", "--op", op, "--format", "yaml-example"]);

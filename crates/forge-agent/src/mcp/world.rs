@@ -119,6 +119,9 @@ fn node_schema() -> Value {
     ])
 }
 
+pub(super) const GEOMETRY_KEYS: &[&str] = &["id", "graph"];
+pub(super) const SIMULATION_KEYS: &[&str] = &["steps"];
+
 pub(super) fn geometry() -> Value {
     let mut graph = schema(
         object([("nodes", list(node_schema(), 1, 256)), ("output", index())]),
@@ -140,7 +143,7 @@ pub(super) fn geometry() -> Value {
             ("material", recipe::material()),
             ("placement", placement_schema()),
         ]),
-        &["id", "graph"],
+        GEOMETRY_KEYS,
     )
 }
 
@@ -263,7 +266,7 @@ pub(super) fn simulation() -> Value {
             ("collider", string()),
             ("bindings", list(binding(), 0, 384)),
         ]),
-        &["steps"],
+        SIMULATION_KEYS,
     );
     s["oneOf"] = json!([{"required":["parts"]},{"required":["bodies"]}]);
     s

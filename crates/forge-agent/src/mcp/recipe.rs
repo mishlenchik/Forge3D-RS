@@ -252,24 +252,15 @@ pub(super) const OPS: &[&str] = &[
     "rollback",
 ];
 
-/// Includes every executable Command, not just the initial MCP profile.
-/// Tool wrappers, path-taking exporters, and profile changes are not recipes.
-pub fn recipe_schema() -> Value {
-    use McpToolsetProfile::{Core, RigAnim, Sculpt};
+pub(super) const SCHEMA_URI: &str = "https://json-schema.org/draft/2020-12/schema";
+
+pub(super) fn definitions(query: ToolQuery<'_>) -> serde_json::Map<String, Value> {
     let mut defs = serde_json::Map::new();
-    for profile in [Core, Sculpt, RigAnim] {
-        let Value::Array(items) = schemas(profile) else {
-            unreachable!()
-        };
-        for mut item in items {
-            let Some(op) = item["name"].as_str().map(str::to_owned) else {
-                continue;
-            };
-            if !OPS.contains(&op.as_str()) || defs.contains_key(&op) {
-                continue;
-            }
-            let mut shape = item["inputSchema"].take();
-            shape["description"] = item["description"].take();
+    for mut item in tool_list(query) {
+        let op = item["name"].as_str().unwrap().to_owned();
+        let mut shape = item["inputSchema"].take();
+        shape["description"] = item["description"].take();
+        if !matches!(query, ToolQuery::Catalog) {
             shape["properties"]["op"] = if op == "attach_part" {
                 enum_of(&["attach_part", "attach_to"])
             } else {
@@ -286,9 +277,16 @@ pub fn recipe_schema() -> Value {
                 }
                 _ => {}
             }
-            defs.insert(op, shape);
         }
+        defs.insert(op, shape);
     }
+    defs
+}
+
+/// Includes every executable Command, not just the initial MCP profile.
+/// Tool wrappers, path-taking exporters, and profile changes are not recipes.
+pub fn recipe_schema() -> Value {
+    let defs = definitions(ToolQuery::Recipe);
     debug_assert_eq!(OPS.len(), defs.len());
     let variants: Vec<_> = OPS
         .iter()
@@ -298,7 +296,7 @@ pub fn recipe_schema() -> Value {
         json!({"name":string(),"commands":arr(one_of(variants))}),
         &["commands"],
     );
-    doc["$schema"] = text("https://json-schema.org/draft/2020-12/schema");
+    doc["$schema"] = text(SCHEMA_URI);
     doc["title"] = text(concat!("Forge3D-RS ", env!("CARGO_PKG_VERSION"), " recipe"));
     doc["description"]=text("Apply commands in order. Metres, +Y up, linear color. Validate semantic references, geometry, graph sockets and file access with forge3d validate.");
     doc["$defs"] = Value::Object(defs);
