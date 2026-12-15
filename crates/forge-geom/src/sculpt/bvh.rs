@@ -170,51 +170,67 @@ impl Index {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct SculptBvh {
+/// Compact validated surface in the query frame. Stage this once so that
+/// preflight can detect precision loss without constructing a search index.
+pub(crate) struct TriangleSoup {
     points: Vec<Vec3>,
     faces: Vec<[u32; 3]>,
+}
+
+impl TriangleSoup {
+    pub(crate) fn mapped(m: &Mesh, mirrored: bool, map: impl Fn(Vec3) -> Vec3) -> Result<Self> {
+        topology::check_mesh(m)?;
+        let points: Vec<_> = m.positions.iter().copied().map(map).collect();
+        check(
+            points.iter().all(|p| p.is_finite()),
+            "non-finite projected vertex",
+        )?;
+        let mut faces = Vec::with_capacity(m.triangle_count());
+        for f in &m.faces {
+            // Keep the fan root even on mirrored transforms. The traversal
+            // order is observable on ties between coplanar triangles.
+            let index = |i| f[if mirrored && i != 0 { f.len() - i } else { i }];
+            let area = topology::newell(f.len(), |i| points[index(i) as usize].as_dvec3());
+            check(
+                area.length_squared() > 0.,
+                "polygon lost area in the solver frame",
+            )?;
+            for i in 1..f.len() - 1 {
+                faces.push([f[0], index(i), index(i + 1)]);
+            }
+        }
+        Ok(Self { points, faces })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SculptBvh {
+    surface: TriangleBvh,
     vertices: Index,
-    triangles: Index,
 }
 impl SculptBvh {
     pub fn new(m: &Mesh) -> Result<Self> {
         topology::check_mesh(m)?;
-        let points = m.positions.clone();
-        let faces: Vec<_> = m.triangles().collect();
-        let boxes: Vec<_> = faces
-            .iter()
-            .map(|f| {
-                let [a, b, c] = f.map(|i| points[i as usize]);
-                Aabb {
-                    min: a.min(b).min(c),
-                    max: a.max(b).max(c),
-                }
-            })
-            .collect();
-        let triangles = Index::build(faces.len(), |i| boxes[i]);
-        let vertices = Index::vertices(&points);
-        Ok(Self {
-            points,
-            faces,
-            vertices,
-            triangles,
-        })
-    }
-    fn triangle(&self, i: usize) -> [Vec3; 3] {
-        self.faces[i].map(|v| self.points[v as usize])
+        let surface = TriangleBvh::new(TriangleSoup {
+            points: m.positions.clone(),
+            faces: m.triangles().collect(),
+        });
+        let vertices = Index::vertices(&surface.points);
+        Ok(Self { surface, vertices })
     }
     pub fn radius_vertices(&self, center: Vec3, radius: f32) -> Vec<u32> {
         self.vertices
-            .local(&self.points, center, radius)
+            .local(&self.surface.points, center, radius)
             .into_iter()
             .map(|i| i as u32)
             .collect()
     }
     pub fn radius_triangles(&self, center: Vec3, radius: f32) -> Vec<usize> {
         let mut hits = vec![];
-        self.triangles.query(center, radius, |i| {
-            if closest_point(center, self.triangle(i)).distance_squared(center) <= radius * radius {
+        self.surface.triangles.query(center, radius, |i| {
+            if closest_point(center, self.surface.triangle(i)).distance_squared(center)
+                <= radius * radius
+            {
                 hits.push(i)
             }
         });
@@ -227,8 +243,42 @@ impl SculptBvh {
         self.nearest(p, None)
     }
     fn nearest(&self, p: Vec3, ray: Option<Vec3>) -> Option<SurfaceHit> {
-        let Ok(hit) = self.nearest_limited(p, ray, f32::INFINITY, &mut crate::bvh::Unmetered);
+        let Ok(hit) =
+            self.surface
+                .nearest_limited(p, ray, f32::INFINITY, &mut crate::bvh::Unmetered);
         hit
+    }
+}
+
+/// Static collision proxies only need this triangle index. Sculpt queries
+/// additionally use a vertex tree for radius selection.
+#[derive(Clone, Debug)]
+pub(crate) struct TriangleBvh {
+    points: Vec<Vec3>,
+    faces: Vec<[u32; 3]>,
+    triangles: Index,
+}
+impl TriangleBvh {
+    pub(crate) fn new(TriangleSoup { points, faces }: TriangleSoup) -> Self {
+        let boxes: Vec<_> = faces
+            .iter()
+            .map(|f| {
+                let [a, b, c] = f.map(|i| points[i as usize]);
+                Aabb {
+                    min: a.min(b).min(c),
+                    max: a.max(b).max(c),
+                }
+            })
+            .collect();
+        let triangles = Index::build(faces.len(), |i| boxes[i]);
+        Self {
+            points,
+            faces,
+            triangles,
+        }
+    }
+    fn triangle(&self, i: usize) -> [Vec3; 3] {
+        self.faces[i].map(|v| self.points[v as usize])
     }
 
     /// The optional ray must be normalized. Both the sweep and contact
@@ -399,6 +449,12 @@ impl SculptBvh {
     /// Unsigned closest surface distance. Zero means contact or intersection;
     /// a nested but separated shell has nonzero clearance, not a signed depth.
     pub fn surface_clearance(&self, rhs: &Self) -> f32 {
+        self.surface.clearance(&rhs.surface)
+    }
+}
+
+impl TriangleBvh {
+    fn clearance(&self, rhs: &Self) -> f32 {
         let a = &self.triangles;
         let b = &rhs.triangles;
         let gap = |i: usize, j: usize| {
@@ -451,6 +507,19 @@ mod finite_queries {
     use crate::bvh::Unmetered;
 
     #[test]
+    fn mapped_proxy_preserves_the_fan_root_and_mirrored_triangle_order() {
+        let mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::ONE, Vec3::Y, Vec3::Z],
+            faces: vec![vec![0, 1, 2, 3, 4]],
+            ..Default::default()
+        };
+        let mirrored = TriangleSoup::mapped(&mesh, true, |p| p * Vec3::new(-1., 1., 1.)).unwrap();
+        assert_eq!(mirrored.faces, [[0, 4, 3], [0, 3, 2], [0, 2, 1]]);
+        let plain = TriangleSoup::mapped(&mesh, false, |p| p).unwrap();
+        assert_eq!(plain.faces, mesh.triangles().collect::<Vec<_>>());
+    }
+
+    #[test]
     fn bounded_hits_match_unbounded_distance_filter_and_ties() {
         let bvh = SculptBvh::new(&Mesh {
             positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
@@ -465,7 +534,10 @@ mod finite_queries {
                 assert_eq!(hit.triangle, 0);
                 let d = hit.distance;
                 for limit in [f32::from_bits(d.to_bits() - 1), d, d * 1.01] {
-                    let got = bvh.nearest_limited(p, ray, limit, &mut Unmetered).unwrap();
+                    let got = bvh
+                        .surface
+                        .nearest_limited(p, ray, limit, &mut Unmetered)
+                        .unwrap();
                     assert_eq!(got, (d <= limit).then_some(hit));
                 }
             }

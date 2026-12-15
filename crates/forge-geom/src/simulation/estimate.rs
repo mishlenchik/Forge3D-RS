@@ -5,7 +5,7 @@ use super::{
     check_hierarchy, to_authored, world_mesh, Budget, Drive, Elastic, Frame, HalfEdgeMesh,
     Placement, Rigid, SolverFrame,
 };
-use crate::{preflight::Forecast, topology, CurveSampler, KernelDiagnostic};
+use crate::{preflight::Forecast, sculpt::TriangleSoup, CurveSampler, KernelDiagnostic};
 use forge_core::{
     AnimationCurveBinding, AnimationCurveChannel, KernelSuggestion, PhysicsSimConfig, Result,
     Scene, SceneBody, SceneBodyKind, Vec3,
@@ -85,7 +85,7 @@ pub(super) struct Plan<'a> {
     pub ordered: Vec<Selection>,
     pub placements: Vec<Placement>,
     pub frame: SolverFrame,
-    pub collider: Option<(usize, Placement)>,
+    pub collider: Option<TriangleSoup>,
     pub rigid: Vec<Rigid>,
     pub elastic: Vec<Elastic>,
     pub budget: Budget,
@@ -525,17 +525,24 @@ pub(super) fn prepare<'a>(
     let minimum = per_step(per_pass, fixed_sweep + root_queries + pair_visits);
     estimate.minimum_work_units = minimum * u64::from(steps);
     estimate.max_steps_before_contacts = check_work(minimum, steps)?;
-    if let Some((j, _)) = collider {
-        let proxy = &scene.parts[j];
-        topology::check_mesh(&proxy.mesh).map_err(|e| {
+    // The shared horizontal solver origin is not the static part's
+    // origin. A distant, tiny face can collapse when stored as f32.
+    let collider = collider
+        .map(|(j, placement)| {
+            let world = frame.relative(placement.world);
+            TriangleSoup::mapped(&scene.parts[j].mesh, world.determinant() < 0., |p| {
+                Frame::engine_to_authored(world.transform_point3(p.as_dvec3()).as_vec3())
+            })
+        })
+        .transpose()
+        .map_err(|e| {
             KernelDiagnostic::new(
                 "simulation.collider_mesh",
                 "/collider",
                 e.0,
-                "use a finite indexed triangle surface with nonzero area",
+                "use a finite nondegenerate surface near the simulated bodies",
             )
         })?;
-    }
     // Fixed visits beyond the base are charged at their actual call sites.
     // Reserving the entire estimate here would double-charge those checks.
     let budget = Budget::new((WORK - base * u64::from(steps)) as usize);

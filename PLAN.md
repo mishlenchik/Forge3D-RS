@@ -181,7 +181,10 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   rest scale. No part is published on validation or solver failure.
   `preflight_scene_motion_detailed` stages the same body geometry and pin
   constraints without advancing time, creating the static collision BVH or
-  editing the scene. A diagnostic points into the original request, not the
+  editing the scene. It checks a static collider in the solver frame, including
+  mirrored face winding and precision loss at large distances. Execution
+  reuses the compact triangle list without building a sculpt vertex index.
+  A diagnostic points into the original request, not the
   solver's sorted order. `minimum_work_units` includes mandatory particle
   probes, triangle-pair tree visits and grid walks. A static collider adds a
   root query per welded support or particle per pass. The solver clips lookups

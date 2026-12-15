@@ -190,3 +190,62 @@ fn minimum_height_matches_published_vertices_through_deep_rotations() {
         }
     }
 }
+
+#[test]
+fn preflight_rejects_distant_collapsed_proxy_but_keeps_tiny_local_features() {
+    let mut proxy = super::sheet("platform", 2, 0., 0.0002);
+    proxy.transform.translation = Vec3::X * 8192.;
+    let mut s = scene(vec![block("part", Vec3::Y, Vec3::splat(0.2)), proxy]);
+    let bodies = [SceneBody::rigid("part")];
+    let cfg = settings();
+    let saved = s.clone();
+    let error =
+        preflight_scene_motion_detailed(&s, &bodies, 1, &cfg, Some("platform"), &[]).unwrap_err();
+    assert_eq!(error.code, "simulation.collider_mesh");
+    assert_eq!(error.path, "/collider");
+    assert!(error.message.contains("solver frame"));
+    let live = simulate_scene_motion_detailed(&mut s, &bodies, 1, &cfg, Some("platform"), &[])
+        .unwrap_err();
+    assert_eq!(error, live);
+    assert_eq!(saved, s);
+
+    // Rebasing around the nearby body makes this same surface representable.
+    s.parts[0].transform.translation.x = 8192.;
+    preflight_scene_motion_detailed(&s, &bodies, 1, &cfg, Some("platform"), &[]).unwrap();
+    assert_eq!(
+        simulate_scene_motion_detailed(&mut s, &bodies, 1, &cfg, Some("platform"), &[])
+            .unwrap()
+            .proxy_contacts,
+        0
+    );
+}
+
+#[test]
+fn mirrored_static_platform_has_the_same_support_side_after_staging() {
+    let mut cfg = settings();
+    cfg.timestep_s = 0.1;
+    cfg.substeps = 1;
+    cfg.contact.restitution = 0.5;
+    let body = SceneBody {
+        velocity_m_s: -Vec3::Z * 20.,
+        ..SceneBody::rigid("part")
+    };
+    let drop = |scale| {
+        let mut proxy = super::sheet("platform", 1, 0.6, 4.);
+        proxy.transform.scale.x = scale;
+        let mut s = scene(vec![block("part", Vec3::Y * 1.5, Vec3::splat(0.25)), proxy]);
+        let report = simulate_scene_motion_detailed(
+            &mut s,
+            std::slice::from_ref(&body),
+            1,
+            &cfg,
+            Some("platform"),
+            &[],
+        )
+        .unwrap();
+        assert!(report.proxy_contacts > 0);
+        assert_eq!(report.floor_contacts, 0);
+        report
+    };
+    assert_eq!(drop(-1.), drop(1.));
+}

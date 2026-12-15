@@ -2,6 +2,7 @@
 //! engine Y-up at API boundaries. The rigid solver is translational: orientation
 //! comes from the authored animation, not simulated inertia. Proxy contact is
 //! sampled at support vertices or strand particles (not full mesh-mesh CCD).
+use crate::sculpt::{TriangleBvh, TriangleSoup};
 use crate::{check, sample_authored_clip_scene_with_mode, SculptBvh};
 use forge_core::*;
 use serde::Serialize;
@@ -18,20 +19,17 @@ pub struct ContactStats {
 /// An oriented one-sided surface proxy, valid also for open platforms.
 /// Distances/normals are transformed along with the vertices before BVH build.
 pub struct MeshCollider {
-    bvh: SculptBvh,
+    bvh: TriangleBvh,
 }
 impl MeshCollider {
     pub fn from_engine_mesh(mesh: &Mesh) -> Result<Self> {
-        let mut m = mesh.clone();
-        for p in &mut m.positions {
-            *p = Frame::engine_to_authored(*p);
+        TriangleSoup::mapped(mesh, false, Frame::engine_to_authored).map(Self::from_surface)
+    }
+
+    pub(crate) fn from_surface(surface: TriangleSoup) -> Self {
+        Self {
+            bvh: TriangleBvh::new(surface),
         }
-        for n in &mut m.normals {
-            *n = Frame::engine_to_authored(*n);
-        }
-        Ok(Self {
-            bvh: SculptBvh::new(&m)?,
-        })
     }
 
     pub(crate) fn resolve(&self, old: Vec3, p: Vec3, radius: f32) -> Option<(Vec3, Vec3)> {

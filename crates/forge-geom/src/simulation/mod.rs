@@ -311,21 +311,7 @@ pub fn simulate_scene_motion_detailed(
 ) -> std::result::Result<SimulationReport, KernelDiagnostic> {
     let mut plan = estimate::prepare(scene, bodies, steps, config, collider, bindings)?;
     let substeps = plan.estimate.substeps;
-    let proxy = plan
-        .collider
-        .map(|(i, placement)| {
-            world_mesh(&scene.parts[i], plan.frame.relative(placement.world))
-                .and_then(|mesh| MeshCollider::from_engine_mesh(&mesh))
-        })
-        .transpose()
-        .map_err(|e| {
-            KernelDiagnostic::new(
-                "simulation.collider_mesh",
-                "/collider",
-                e.0,
-                "use a finite, nondegenerate world-space collider",
-            )
-        })?;
+    let proxy = plan.collider.take().map(MeshCollider::from_surface);
     let mut surfaces = SurfaceContacts::new(&plan.elastic).map_err(|e| {
         KernelDiagnostic::new(
             "simulation.surface_index",
