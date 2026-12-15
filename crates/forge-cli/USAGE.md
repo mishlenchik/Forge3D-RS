@@ -101,6 +101,8 @@ Add `"frame":"image"` to a `plan_scene_edit` preview to see the candidate **afte
 
 Omit `camera` to use the first camera or automatic framing. Omit `include_image` for measurements only. Use `if_revision` to guard an inspection. Read `structuredContent.result.frame`; an optional PNG is the separate MCP image in `content[1]`. It is never repeated in the JSON or written by this call.
 
+To see **why** a part is missing, add `"focus_part":"tram"` to either frame request. `frame.focus` compares its isolated silhouette on the same lens with front-most pixels in the full scene, without changing camera fit or RGB. Check `projected_pixels`, `visible_pixels`, `visible_fraction_in_frame` and the three largest `blockers`. A null fraction means no pixel was sampled, not that the part is hidden. `outside_frame`, `behind_camera`, `not_sampled` and exact lost depth ties are separate cases. The denominator excludes off-screen pixels; check `touches_edge` and try another camera before moving geometry.
+
 The probe renders a deterministic, single-sample **CPU beauty** frame with a 256-pixel long side. It accepts at most 4,096 parts and 350,000 triangles. Visibility counts the front-most rasterized surface at each pixel centre. A tiny, transparent or occluded object may not be represented accurately. `bounds_xywh_px` starts at the upper left; `centroid_uv` and `coverage` are normalized to the image. Only geometry pixels contribute to the display luma percentiles. Flags are prompts for inspection, not automatic defects:
 
 - `no_visible_geometry`: verify camera position and target before changing lights.

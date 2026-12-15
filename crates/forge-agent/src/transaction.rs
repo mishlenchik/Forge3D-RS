@@ -38,6 +38,7 @@ struct PlanArgs {
     #[serde(default)]
     review_only: bool,
     frame: Option<crate::mcp::frame::Mode>,
+    focus_part: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -292,6 +293,17 @@ pub(crate) fn execute_resolving(
         return Err(diagnostic::field("frame.mode","/frame","unknown frame mode",
             "Use metrics for a small report, image to attach a PNG, or omit frame to skip rendering."));
     }
+    if let Some(value) = args.get("focus_part") {
+        if args.get("frame").is_none() {
+            return Err(diagnostic::field(
+                "frame.focus_part",
+                "/focus_part",
+                "focus_part requires a frame",
+                "Include frame: metrics or frame: image, or omit focus_part for geometry-only QA.",
+            ));
+        }
+        crate::mcp::frame::check_focus(value.as_str().unwrap_or_default())?;
+    }
     let request: PlanArgs = serde_json::from_value(args).map_err(|e| {
         diagnostic::field(
             "transaction.request",
@@ -343,6 +355,7 @@ pub(crate) fn execute_resolving(
                     &proposed.scene,
                     request.camera.as_deref(),
                     request.aspect_ratio,
+                    request.focus_part.as_deref(),
                 )?;
             }
             let auto_fix = request.auto_fix.unwrap_or(false);
@@ -411,6 +424,7 @@ pub(crate) fn execute_resolving(
                     request.camera.as_deref(),
                     request.aspect_ratio,
                     mode,
+                    request.focus_part.as_deref(),
                 )?;
                 if assets.is_some() {
                     recorder.verify_assets(&proposed.scene, assets.as_ref(), false)?;

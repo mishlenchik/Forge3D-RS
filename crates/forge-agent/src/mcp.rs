@@ -758,7 +758,7 @@ fn tool_list(query: ToolQuery<'_>) -> Vec<Value> {
     );
     add!(
         "inspect_scene",
-        "Use view:summary for counts, view:parts for pages (follow next.arguments), or view:frame for measured CPU beauty, optionally include_image:true. Compact views are read-only and skip geometry QA. Empty arguments return full detail and QA.",
+        "Use view:summary for counts, view:parts for pages (follow next.arguments), or view:frame for measured CPU beauty, optionally focus_part for visibility and include_image:true. Compact views are read-only and skip geometry QA. Empty arguments return full detail and QA.",
         inspect::input_schema()
     );
     add!(
@@ -850,9 +850,11 @@ fn tool_list(query: ToolQuery<'_>) -> Vec<Value> {
             "if_revision":{"type":"integer","minimum":0,"description":"Reject a stale commands batch before resolving assets. Use the revision from inspect_scene."},
             "review_only":{"type":"boolean","default":false,"description":"Evaluate the full candidate without changing the current plan token. Send the chosen commands again without this flag to request a planHash."},
             "frame":{"enum":["metrics","image"],"type":"string","description":"Measure the candidate with a CPU beauty pass. image attaches PNG as separate MCP content. Omit for geometry-only QA."},
+            "focus_part":frame::focus_schema(),
             "floor_y_m":number(),"planHash":string(),"auto_fix":{"type":"boolean"},"camera":string(),
             "aspect_ratio":scalar_limits(0.1,10.),"min_wall_m":scalar_limits(1e-6,1.)}),&[]);
         input["oneOf"]=json!([{"required":["commands"]},{"required":["planHash"]},{"required":["preflight"]}]);
+        input["dependentRequired"]=json!({"focus_part":["frame"]});
         input["if"]=json!({"anyOf":[{"required":["planHash"]},{"required":["preflight"]}]});
         input["then"]=json!({"maxProperties":1});
         input

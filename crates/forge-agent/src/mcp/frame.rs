@@ -22,10 +22,28 @@ pub(crate) struct Recorder<'a> {
     png: Option<String>,
 }
 
+pub(super) fn focus_schema() -> Value {
+    json!({"type":"string","minLength":1,"maxLength":128,
+         "description":"Measure one exact part ID (up to 128 UTF-8 bytes): in-frame silhouette, visibility and leading blockers. Requires a frame."})
+}
+
+pub(crate) fn check_focus(id: &str) -> DiagnosticResult<()> {
+    if id.trim().is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+        return Err(field(
+            "frame.focus_part",
+            "/focus_part",
+            "invalid focus part ID",
+            "Supply an exact, nonempty part ID up to 128 UTF-8 bytes, without control characters.",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_view(
     scene: &Scene,
     camera: Option<&str>,
     aspect: Option<f32>,
+    focus_part: Option<&str>,
 ) -> DiagnosticResult<()> {
     if aspect.is_some_and(|v| !(0.1..=10.).contains(&v)) {
         return Err(field(
@@ -38,6 +56,26 @@ pub(crate) fn validate_view(
     if camera.is_some_and(|name| !scene.cameras.iter().any(|c| c.name == name)) {
         return Err(field("frame.camera","/camera","no camera with that exact name",
             "Use an existing camera name from inspect_scene with view: summary, or omit camera for automatic selection."));
+    }
+    if let Some(id) = focus_part {
+        check_focus(id)?;
+        let mut ids = scene
+            .parts
+            .iter()
+            .filter(|p| p.mesh.triangles().next().is_some())
+            .map(|p| p.id.as_str());
+        if !ids.clone().any(|name| name == id) {
+            let mut hint="Use an existing mesh part ID from inspect_scene with view: parts or one in this candidate.".to_string();
+            if let Some(name) = super::catalog::closest(id, ids.by_ref().take(256)) {
+                hint = format!("Did you mean {name:?}? {hint}");
+            }
+            return Err(field(
+                "frame.focus_part",
+                "/focus_part",
+                "no renderable part with that exact ID",
+                hint,
+            ));
+        }
     }
     Ok(())
 }
@@ -93,8 +131,9 @@ impl<'a> Recorder<'a> {
         camera: Option<&str>,
         aspect: Option<f32>,
         mode: Mode,
+        focus_part: Option<&str>,
     ) -> DiagnosticResult<Value> {
-        validate_view(scene, camera, aspect)?;
+        validate_view(scene, camera, aspect, focus_part)?;
         if scene.triangle_count() == 0 {
             return Err(field(
                 "frame.empty",
@@ -112,7 +151,7 @@ impl<'a> Recorder<'a> {
             ));
         }
         self.recheck_inputs(scene)?;
-        let probe=forge_render::probe_beauty(scene,camera,aspect.unwrap_or(4./3.)).map_err(|_|field(
+        let probe=forge_render::probe_beauty_focused(scene,camera,aspect.unwrap_or(4./3.),focus_part).map_err(|_|field(
             "frame.render","","could not render this scene",
             "Validate geometry and source images. Try an existing camera and a supported HDR or PNG asset."))?;
         let mut measurements = probe.measurements;

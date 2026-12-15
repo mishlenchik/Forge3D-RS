@@ -868,6 +868,88 @@ fn probe_mcp_review_image_matches_committed_scene_without_writing_the_png() {
 }
 
 #[test]
+fn focused_review_names_front_depth_blockers_and_does_not_change_published_state() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let commands = json!([
+        {"op":"create_part","id":"plaque","primitive":{"type":"box","size":[1,1,0.2]},"transform":{"translation":[0,0.5,0]}},
+        {"op":"create_part","id":"screen","primitive":{"type":"box","size":[1,1,0.2]},"transform":{"translation":[0,0.5,1]}},
+        {"op":"set_camera","camera":{"name":"front","position":[0,0.5,4],"target":[0,0.5,0]}}
+    ]);
+    let approved = rpc
+        .plan(json!({"commands":commands,"frame":"image","focus_part":"plaque","camera":"front"}));
+    assert_eq!(approved["ok"], true, "{approved}");
+    let first = &approved["result"]["frame"];
+    let focus = &first["focus"];
+    assert_eq!(focus["state"], "occluded", "{focus}");
+    assert_eq!(focus["visible_pixels"], 0);
+    assert_eq!(focus["blockers"][0]["id"], "screen");
+    assert_eq!(focus["projected_pixels"], focus["blockers"][0]["pixels"]);
+    let png = rpc.last_image.take().unwrap();
+    for arg in [
+        json!({"commands":commands,"focus_part":"plaque","review_only":true}),
+        json!({"commands":commands,"frame":"image","focus_part":null,"review_only":true}),
+        json!({"commands":commands,"frame":"image","focus_part":"  ","review_only":true}),
+        json!({"commands":commands,"frame":"metrics","focus_part":"é".repeat(65),"review_only":true}),
+        json!({"commands":commands,"frame":"metrics","focus_part":"plaqu","review_only":true}),
+    ] {
+        let rejected = rpc.plan(arg);
+        assert_eq!(
+            rejected["diagnostic"]["code"], "frame.focus_part",
+            "{rejected}"
+        );
+        assert_eq!(rejected["diagnostic"]["path"], "/focus_part");
+        assert!(rpc.last_image.is_none());
+    }
+    let mut alternative = commands.clone();
+    alternative[1]["transform"]["translation"][0] = json!(1.5);
+    let reviewed = rpc.plan(
+        json!({"commands":alternative,"frame":"metrics","focus_part":"plaque","review_only":true}),
+    );
+    assert_eq!(
+        reviewed["result"]["frame"]["focus"]["state"], "visible",
+        "{reviewed}"
+    );
+    assert!(rpc.last_image.is_none() && reviewed["result"].get("planHash").is_none());
+    let committed = rpc.plan(json!({"planHash":approved["result"]["planHash"]}));
+    assert_eq!(committed["result"]["published"], true, "{committed}");
+    // A published batch advances one revision per replayed command.
+    let revision = committed["result"]["revision"].as_u64().unwrap();
+    assert_eq!(revision, 3);
+    let actual=rpc.tool("inspect_scene",json!({"view":"frame","include_image":true,"focus_part":"plaque","camera":"front","if_revision":revision}));
+    assert_eq!(actual["ok"], true, "{actual}");
+    assert_eq!(&actual["result"]["frame"], first);
+    assert_eq!(rpc.last_image.take().unwrap(), png);
+    assert!(actual.to_string().len() < 3072);
+    let typo = rpc.tool(
+        "inspect_scene",
+        json!({"view":"frame","focus_part":"screne","include_image":true}),
+    );
+    assert_eq!(typo["diagnostic"]["path"], "/focus_part", "{typo}");
+    assert!(typo["diagnostic"]["hint"]
+        .as_str()
+        .unwrap()
+        .contains("screen"));
+    assert!(rpc.last_image.is_none());
+    let invalid = rpc.tool(
+        "inspect_scene",
+        json!({"view":"parts","focus_part":"screen"}),
+    );
+    assert_eq!(invalid["diagnostic"]["code"], "inspect.frame_options");
+    let observed = rpc.tool(
+        "inspect_scene",
+        json!({"view":"frame","focus_part":"screen"}),
+    );
+    assert_eq!(
+        observed["result"]["frame"]["focus"]["visible_fraction_in_frame"],
+        1.0
+    );
+    assert_eq!(observed["result"]["revision"], revision);
+    assert!(rpc.last_image.is_none());
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
 fn crossing_bezier_handles_return_replayable_null_repairs_in_every_call_shape() {
     let dir = Scratch::new();
     let part = json!({"op":"create_part","id":"cargo","primitive":{"type":"box","size":[1,1,1]},

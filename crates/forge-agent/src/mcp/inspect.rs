@@ -31,6 +31,7 @@ struct Request {
     camera: Option<String>,
     aspect_ratio: Option<f32>,
     include_image: Option<bool>,
+    focus_part: Option<String>,
 }
 
 pub(super) fn input_schema() -> Value {
@@ -40,6 +41,7 @@ pub(super) fn input_schema() -> Value {
             "view":enum_of(&["summary","parts","frame"]),
             "camera":string(),"aspect_ratio":scalar_limits(0.1,10.),
             "include_image":{"type":"boolean","default":false,"description":"Attach the CPU beauty PNG in MCP content[1], up to 256 pixels on its longest side. Applies to view:frame only."},
+            "focus_part":frame::focus_schema(),
             "limit":integer_range(1,MAX_ROWS),
             "offset":integer(),
             "if_revision":integer(),
@@ -56,7 +58,7 @@ pub(super) fn input_schema() -> Value {
             "then":{"not":{"anyOf":[{"required":["limit"]},{"required":["offset"]},{"required":["id_prefix"]},{"required":["parent"]},{"required":["material"]}]}}},
         {"if":{"properties":{"view":{"const":"frame"}},"required":["view"]},
             "then":{"not":{"required":["include_bounds"]}},
-            "else":{"not":{"anyOf":[{"required":["camera"]},{"required":["aspect_ratio"]},{"required":["include_image"]}]}}}
+            "else":{"not":{"anyOf":[{"required":["camera"]},{"required":["aspect_ratio"]},{"required":["include_image"]},{"required":["focus_part"]}]}}}
     ]);
     input
 }
@@ -93,12 +95,13 @@ impl Request {
         if self.view != View::Frame
             && (self.camera.is_some()
                 || self.aspect_ratio.is_some()
+                || self.focus_part.is_some()
                 || self.include_image.is_some())
         {
             return Err(field(
                 "inspect.frame_options",
                 "/view",
-                "camera, aspect_ratio and include_image require the frame view",
+                "camera, aspect_ratio, focus_part and include_image require the frame view",
                 "Choose view: frame or omit all frame options.",
             ));
         }
@@ -218,7 +221,13 @@ pub(super) fn query(
             frame::Mode::Metrics
         };
         out["view"] = "frame".into();
-        out["frame"] = recorder.capture(scene, req.camera.as_deref(), req.aspect_ratio, mode)?;
+        out["frame"] = recorder.capture(
+            scene,
+            req.camera.as_deref(),
+            req.aspect_ratio,
+            mode,
+            req.focus_part.as_deref(),
+        )?;
         return Ok(out);
     }
     if req.view == View::Summary {

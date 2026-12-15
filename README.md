@@ -66,7 +66,7 @@ forge3d schema --op physics_sim --format mcp-example
 
 For a short MCP overview, call `inspect_scene` with `{"view":"summary"}`. Follow `result.next.arguments` without changing the revision to page through parts. If an edit fails, run `forge3d validate --diagnostics scene.yaml` and look at `diagnostic.path` and `hint`. Review any `suggested_values` before trying them.
 
-To see a proposal before committing it, add `"review_only":true,"frame":"image"` to a `plan_scene_edit` request with `commands`. The reply includes a small CPU beauty PNG as an MCP image, not a file. A text-only client can use `"frame":"metrics"` to measure which parts are visible. See [visual review](crates/forge-cli/USAGE.md#review-an-image-without-writing-a-file).
+To see a proposal before committing it, add `"review_only":true,"frame":"image"` to a `plan_scene_edit` request with `commands`. The reply includes a small CPU beauty PNG as an MCP image, not a file. A text-only client can use `"frame":"metrics"` to measure which parts are visible. Add `"focus_part":"tram"` to find which parts block the tram and how much of its in-frame silhouette is visible. See [visual review](crates/forge-cli/USAGE.md#review-an-image-without-writing-a-file).
 
 The [hanging sleeve example](examples/hanging_sleeve.yaml) drives two cloth pins with a Bezier curve and drops a soft body. Its intentionally open cloth is not a printable solid: use `render` or `export` rather than expecting the watertightness gate to pass.
 

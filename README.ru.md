@@ -66,7 +66,7 @@ forge3d schema --op physics_sim --format mcp-example
 
 Для краткой сводки вызовите `inspect_scene` с `{"view":"summary"}`. Чтобы просмотреть детали по страницам, передавайте `result.next.arguments` без изменения номера ревизии. Если правка не удалась, запустите `forge3d validate --diagnostics scene.yaml`: `diagnostic.path` укажет место ошибки, а `hint` подскажет, что изменить. Проверьте `suggested_values`, прежде чем их применять.
 
-Чтобы увидеть результат до применения правки, добавьте `"review_only":true,"frame":"image"` в запрос `plan_scene_edit` с массивом `commands`. Небольшой PNG из CPU Beauty придёт в сообщении MCP без записи на диск. Для текстовых моделей `"frame":"metrics"` вернёт замеры видимых деталей. См. [визуальную проверку](crates/forge-cli/USAGE.md#review-an-image-without-writing-a-file).
+Чтобы увидеть результат до применения правки, добавьте `"review_only":true,"frame":"image"` в запрос `plan_scene_edit` с массивом `commands`. Небольшой PNG из CPU Beauty придёт в сообщении MCP без записи на диск. Для текстовых моделей `"frame":"metrics"` вернёт замеры видимых деталей. Добавьте `"focus_part":"tram"`, чтобы узнать, какие детали заслоняют трамвай и какая часть его силуэта видна в кадре. См. [визуальную проверку](crates/forge-cli/USAGE.md#review-an-image-without-writing-a-file).
 
 В [примере с подвешенной тканью](examples/hanging_sleeve.yaml) кривая Безье двигает две закреплённые точки рукава, рядом падает мягкое тело. Ткань намеренно открытая, поэтому проверку герметичности она не пройдёт. Для просмотра используйте `render` или `export`.
 
