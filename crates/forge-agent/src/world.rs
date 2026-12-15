@@ -103,6 +103,87 @@ impl PartInput {
     }
 }
 
+/// A live stack is evaluated eagerly. Its published mesh is exactly the
+/// existing prefix. Reuse that prefix when appending, preserve the immutable
+/// base for reorder/removal, and use the same input for cost and execution.
+pub(super) struct ModifierTarget {
+    pub index: usize,
+    pub depth: usize,
+}
+
+impl ModifierTarget {
+    pub fn select(
+        scene: &Scene,
+        authoring: &Authoring,
+        id: &str,
+        append: bool,
+    ) -> preflight::Checked<Self> {
+        use forge_core::KernelDiagnostic;
+        if authoring.sculpt.contains_key(id) {
+            return Err(KernelDiagnostic::new(
+                "modifier.live_sculpt",
+                "/id",
+                "hard-surface modifier would invalidate a live sculpt document",
+                "Export baked geometry into a separate part first.",
+            ));
+        }
+        let index = scene
+            .parts
+            .iter()
+            .position(|part| part.id == id)
+            .ok_or_else(|| {
+                let names = scene.parts.iter().take(256).map(|p| p.id.as_str());
+                let hint = mcp::catalog::closest(id, names)
+                    .map(|name| format!("Did you mean {name:?}?"))
+                    .unwrap_or_else(|| {
+                        "Create the part first, or inspect the current part names.".into()
+                    });
+                KernelDiagnostic::new(
+                    "modifier.unknown_part",
+                    "/id",
+                    "unknown part for this modifier",
+                    hint,
+                )
+            })?;
+        let depth = authoring
+            .stacks
+            .get(id)
+            .map_or(0, |s| s.stack.modifiers.len());
+        if append && depth >= 64 {
+            return Err(KernelDiagnostic::new(
+                "modifier.stack_limit","/modifier","modifier stack limit reached (64)",
+                "Remove an unnecessary stage or intentionally bake the evaluated stack before appending.",
+            ).budget(depth as u64+1,64));
+        }
+        Ok(Self { index, depth })
+    }
+}
+
+pub(super) fn modify(
+    scene: &mut Scene,
+    authoring: &mut Authoring,
+    id: String,
+    modifier: Modifier,
+    append: bool,
+) -> DiagnosticResult<()> {
+    let target = ModifierTarget::select(scene, authoring, &id, append)?;
+    let part = &mut scene.parts[target.index];
+    let output = modifier
+        .evaluate_detailed(&part.mesh)
+        .map_err(|e| e.under("/modifier"))?;
+    let input = std::mem::replace(&mut part.mesh, output);
+    if append {
+        let entry = authoring.stacks.entry(id).or_insert_with(|| AuthoredStack {
+            base: Arc::new(input),
+            stack: ModifierStack::default(),
+        });
+        entry.stack.modifiers.push(modifier);
+    } else {
+        authoring.stacks.remove(&id);
+    }
+    Ok(())
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Simulation {

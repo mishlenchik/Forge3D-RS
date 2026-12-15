@@ -1428,3 +1428,167 @@ fn asset_budget_rejects_before_hashing_or_decoding_an_oversize_preview() {
         0
     );
 }
+
+#[test]
+fn modifier_forecasts_use_the_evaluated_mesh_and_distinguish_bake_from_append() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let source = json!({"op":"create_part","id":"block","primitive":{"type":"box","size":[1,1,1]},"transform":{"translation":[0,0.5,0]}});
+    let stage = |op: &str, modifier: Value| json!({"op":op,"id":"block","modifier":modifier});
+    let inset = stage(
+        "add_modifier",
+        json!({"type":"inset","faces":[0],"amount":0.1}),
+    );
+    let normals = stage("add_modifier", json!({"type":"weighted_normals"}));
+    let baked = stage("apply_modifier", json!({"type":"weighted_normals"}));
+    let estimate = |request: &Value, commands: &[Value]| {
+        fs::write(
+            dir.0.join("base.json"),
+            json!({"commands":commands}).to_string(),
+        )
+        .unwrap();
+        fs::write(dir.0.join("edit.json"), request.to_string()).unwrap();
+        dir.json(&[
+            "validate",
+            "--preflight",
+            "edit.json",
+            "--scene",
+            "base.json",
+        ])["result"]
+            .clone()
+    };
+    let absent = rpc.plan(json!({"preflight":inset}));
+    assert_eq!(absent["diagnostic"]["code"], "modifier.unknown_part");
+    assert_eq!(absent["diagnostic"]["path"], "/preflight/id");
+    assert_eq!(rpc.tool("create_part", source.clone())["ok"], true);
+    for (modifier, code, tail) in [
+        (
+            json!({"type":"extrude_edges","edges":[[0,1]],"offset":[0,1,0]}),
+            "modifier.boundary_edge",
+            "/modifier/edges/0",
+        ),
+        (
+            json!({"type":"inset","amount":0.1,"faces":[0,6]}),
+            "modifier.invalid",
+            "/modifier/faces/1",
+        ),
+    ] {
+        for op in ["add_modifier", "apply_modifier"] {
+            let cmd = stage(op, modifier.clone());
+            for (packet, prefix) in [
+                (rpc.plan(json!({"preflight":cmd})), "/preflight"),
+                (
+                    rpc.plan(json!({"commands":[cmd],"review_only":true})),
+                    "/commands/0",
+                ),
+                (rpc.tool(op, cmd.clone()), ""),
+            ] {
+                assert_eq!(packet["diagnostic"]["code"], code, "{packet}");
+                assert_eq!(packet["diagnostic"]["path"], format!("{prefix}{tail}"));
+            }
+        }
+    }
+    let preview = rpc.plan(json!({"preflight":inset}));
+    let cli = estimate(&inset, std::slice::from_ref(&source));
+    assert_eq!(preview["result"]["estimate"], cli["estimate"]);
+    assert_eq!(cli["estimate"]["stack"], json!({"before":0,"after":1}));
+    assert_eq!(cli["estimate"]["input_triangles"], 12);
+    assert_eq!(
+        cli["transaction_triangles"]["after"],
+        json!({"min":20,"max":20})
+    );
+    assert_eq!(
+        rpc.tool("inspect_scene", json!({}))["result"]["revision"],
+        1
+    );
+    let applied = rpc.tool("add_modifier", inset.clone());
+    assert_eq!(applied["telemetry"]["triangle_count"], 20, "{applied}");
+    // Both the live process and an explicit CLI recipe retain the prior stack.
+    for (cmd, depth) in [(&normals, 2), (&baked, 0)] {
+        let cli = estimate(cmd, &[source.clone(), inset.clone()]);
+        let active = rpc.plan(json!({"preflight":cmd}));
+        assert_eq!(active["result"]["estimate"], cli["estimate"], "{active}");
+        assert_eq!(cli["estimate"]["stack"], json!({"before":1,"after":depth}));
+        assert_eq!(cli["transaction_triangles"]["before"], 20);
+        assert_eq!(
+            cli["transaction_triangles"]["after"],
+            json!({"min":20,"max":20})
+        );
+    }
+    let soft = json!({"op":"physics_sim","bodies":[{"kind":"soft_body","part":"block"}],"steps":1});
+    fs::write(dir.0.join("soft.json"), soft.to_string()).unwrap();
+    let out = dir.fail(&[
+        "validate",
+        "--preflight",
+        "soft.json",
+        "--scene",
+        "base.json",
+    ]);
+    let refusal: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(refusal["diagnostic"]["code"], "physics.editable_stack");
+    assert_eq!(refusal["diagnostic"]["path"], "/bodies/0/part");
+    let mut expected = refusal["diagnostic"].clone();
+    expected["path"] = json!("/preflight/bodies/0/part");
+    assert_eq!(rpc.plan(json!({"preflight":soft}))["diagnostic"], expected);
+    let stack = rpc.tool("inspect_scene", json!({}));
+    assert_eq!(stack["result"]["revision"], 2);
+    assert_eq!(
+        stack["result"]["parts"][0]["modifiers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(rpc.tool("apply_modifier", baked)["ok"], true);
+    let result = rpc.tool("inspect_scene", json!({}));
+    assert_eq!(result["result"]["revision"], 3);
+    assert_eq!(result["result"]["parts"][0]["modifiers"], json!([]));
+    assert_eq!(result["result"]["parts"][0]["triangle_count"], 20);
+}
+
+#[test]
+fn incremental_appends_equal_exact_replay_after_removal_and_reordering() {
+    let mut session = forge_agent::Session::new("stack");
+    let edit = |session: &mut forge_agent::Session, cmd: Value| {
+        session
+            .execute(serde_json::from_value(cmd).unwrap())
+            .unwrap();
+    };
+    edit(
+        &mut session,
+        json!({"op":"create_part","id":"block","primitive":{"type":"box","size":[1,1,1]}}),
+    );
+    let base = session.scene().parts[0].mesh.clone();
+    let check = |s: &forge_agent::Session| {
+        let ops = forge_geom::ModifierStack {
+            modifiers: s.modifiers("block").to_vec(),
+        };
+        assert_eq!(ops.evaluate(&base).unwrap(), s.scene().parts[0].mesh);
+    };
+    for modifier in [
+        json!({"type":"inset","faces":[0],"amount":0.1}),
+        json!({"type":"weighted_normals"}),
+        json!({"type":"subdivision","levels":1}),
+        json!({"type":"auto_smooth","angle_degrees":40}),
+    ] {
+        edit(
+            &mut session,
+            json!({"op":"add_modifier","id":"block","modifier":modifier}),
+        );
+        check(&session);
+    }
+    edit(
+        &mut session,
+        json!({"op":"move_modifier","id":"block","from":3,"to":1}),
+    );
+    check(&session);
+    for index in [1, 2, 0, 0] {
+        edit(
+            &mut session,
+            json!({"op":"remove_modifier","id":"block","index":index}),
+        );
+        check(&session);
+    }
+    assert!(session.modifiers("block").is_empty());
+    assert_eq!(session.scene().parts[0].mesh, base);
+}

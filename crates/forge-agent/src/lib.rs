@@ -802,33 +802,10 @@ fn apply(
             }
         }
         Command::ApplyModifier { id, modifier } => {
-            if authoring.sculpt.contains_key(&id) {
-                return Err(diagnostic::failed("hard-surface modifier would invalidate a live sculpt document; export baked geometry into a separate part first"));
-            }
-            let part = scene
-                .part_mut(&id)
-                .ok_or_else(|| err(format!("unknown part {id:?}")))?;
-            part.mesh = forge_geom::apply_modifier(&part.mesh, &modifier)?;
-            authoring.stacks.remove(&id);
+            world::modify(scene, authoring, id, modifier, false)?
         }
         Command::AddModifier { id, modifier } => {
-            if authoring.sculpt.contains_key(&id) {
-                return Err(diagnostic::failed("hard-surface modifier would invalidate a live sculpt document; export baked geometry into a separate part first"));
-            }
-            let part = scene
-                .part_mut(&id)
-                .ok_or_else(|| err(format!("unknown part {id:?}")))?;
-            let a = authoring.stacks.entry(id).or_insert_with(|| AuthoredStack {
-                base: Arc::new(part.mesh.clone()),
-                stack: ModifierStack {
-                    modifiers: Vec::new(),
-                },
-            });
-            if a.stack.modifiers.len() >= 64 {
-                return Err(diagnostic::failed("modifier stack limit reached (64)"));
-            }
-            a.stack.modifiers.push(modifier);
-            part.mesh = a.stack.evaluate(&a.base)?;
+            world::modify(scene, authoring, id, modifier, true)?
         }
         Command::RemoveModifier { id, index } => {
             let part = scene
@@ -1185,6 +1162,13 @@ pub fn read_document(path: &Path) -> Result<SculptDocument> {
 
 /// Read a document while preserving structured failure paths and suggestions.
 pub fn read_document_detailed(path: &Path) -> DiagnosticResult<SculptDocument> {
+    read_source(path).map(|(doc, _)| doc)
+}
+
+/// Keep live recipe context available to read-only estimates. The portable
+/// document contains evaluated geometry, not the editable modifier stacks.
+fn read_source(path: &Path) -> DiagnosticResult<(SculptDocument, Option<Arc<Authoring>>)> {
+    let mut recipe_authoring = None;
     let ext = path
         .extension()
         .and_then(|x| x.to_str())
@@ -1250,7 +1234,9 @@ pub fn read_document_detailed(path: &Path) -> DiagnosticResult<SculptDocument> {
                 };
                 result.map_err(|issue| issue.at(i, &op))?;
             }
-            s.document()
+            let evaluated = s.document();
+            recipe_authoring = Some(s.authoring);
+            evaluated
         } else if v.get("scene").is_some() {
             serde_json::from_value(v).map_err(|e| err(format!("sculpt document: {e}")))?
         } else if v.get("parts").is_some() {
@@ -1284,7 +1270,7 @@ pub fn read_document_detailed(path: &Path) -> DiagnosticResult<SculptDocument> {
         p.transform = checked_transform(p.transform)?;
     }
     validate_scene(&doc.scene)?;
-    Ok(doc)
+    Ok((doc, recipe_authoring))
 }
 
 /// Resolve untrusted authoring paths once, relative to their containing recipe or MCP root.

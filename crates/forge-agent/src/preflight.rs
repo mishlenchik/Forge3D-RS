@@ -31,7 +31,13 @@ pub(super) fn body_path(mut e: KernelDiagnostic, parts: bool) -> KernelDiagnosti
     e
 }
 
-pub(crate) const OPS: &[&str] = &["create_part", "geo_node_graph", "physics_sim"];
+pub(crate) const OPS: &[&str] = &[
+    "create_part",
+    "geo_node_graph",
+    "apply_modifier",
+    "add_modifier",
+    "physics_sim",
+];
 
 impl Session {
     /// Check one procedural edit. Returned counts are bounds in named units,
@@ -47,6 +53,7 @@ impl Session {
             ));
         }
         let command = diagnostic::decode(raw).map_err(|e| *e.detail)?;
+        let mut replaced = 0;
         let (estimate, scope, added) = match command {
             Command::CreatePart {
                 id,
@@ -74,6 +81,25 @@ impl Session {
                 let estimate = graph.preflight_detailed().map_err(|e| e.under("/graph"))?;
                 (json!(estimate),"One work unit is a produced vertex or polygon corner. Deferred nodes, placement and final topology require evaluation.", estimate.output.triangles)
             }
+            Command::ApplyModifier { id, modifier } | Command::AddModifier { id, modifier } => {
+                let append = op == "add_modifier";
+                let target =
+                    world::ModifierTarget::select(&self.scene, &self.authoring, &id, append)?;
+                let input = &self.scene.parts[target.index].mesh;
+                let output = modifier
+                    .preflight_detailed(input)
+                    .map_err(|e| e.under("/modifier"))?;
+                replaced = input.triangle_count() as u64;
+                let after = if append { target.depth + 1 } else { 0 };
+                let stack = json!({"before":target.depth,"after":after});
+                let estimate = json!({"output":output,"input_triangles":replaced,"stack":stack});
+                let scope = if append {
+                    "Append to the current evaluated mesh. Reorder and removal replay the stored base."
+                } else {
+                    "Bake into the current evaluated mesh and clear its live stack only on execution."
+                };
+                (estimate, scope, output.triangles)
+            }
             Command::PhysicsSim(sim) => {
                 let shorthand = sim.parts.is_some();
                 let selection = sim.selection(&self.authoring)?;
@@ -100,8 +126,9 @@ impl Session {
         // The kernel and the transactional QA pass have different limits.
         // A successful standalone primitive may still be too large to review.
         let before = self.scene.triangle_count() as u64;
-        let min = before.saturating_add(added.min);
-        let max = before.saturating_add(added.max);
+        let retained = before.saturating_sub(replaced);
+        let min = retained.saturating_add(added.min);
+        let max = retained.saturating_add(added.max);
         let limit = transaction::GEOMETRY_BUDGET as u64;
         let status = if min > limit {
             "over_limit"
@@ -194,8 +221,14 @@ pub fn read_preflight(path: &Path, base: Option<&Path>) -> Checked<Value> {
         (&value, "")
     };
     let session = if let Some(path) = base {
-        read_document(path)
-            .and_then(Session::from_document)
+        read_source(path)
+            .and_then(|(document, recipe_authoring)| {
+                let mut base = Session::from_document(document)?;
+                if let Some(authored) = recipe_authoring {
+                    base.authoring = authored;
+                }
+                Ok(base)
+            })
             .map_err(|e| {
                 problem(
                     "preflight.base_scene",
