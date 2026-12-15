@@ -219,10 +219,15 @@ RUSTDOCFLAGS="-D warnings" cargo doc --locked -p forge-core -p forge-geom --no-d
 cargo test --release --locked -p forge-geom --test atlas --test sculpt --test voxel -- --ignored --nocapture
 cargo run --release --locked -p forge-geom --example kernel_bench
 cargo run --release --locked -p forge-geom --example meshlet_bench -- 1024
+cargo run --release --locked -p forge-geom --example collider_bench
 ```
 
 The first example measures contact diagnostics, a 4,096-point cog sweep,
 graph replay, pinned cloth, 4,096-key playback and shared-joint IK.
 The second builds 2,097,152 terrain triangles and measures preprocessing and
-cut selection separately. Neither measures drawing, GPU frame rate, export,
-or CLI cold start. Record those separately on the target machine.
+cut selection separately. The third compares static proxy setup and 64
+stationary steps on a grid and on coincident triangles. Append `-- --stress`
+to that command to verify a dynamic work-limit failure, atomic rollback and
+replay of the suggested prefix. The optional probe intentionally exhausts
+the entire solver budget and can take minutes. None of these examples measure
+drawing, GPU frame rate, export, or CLI cold start. Measure those separately.
