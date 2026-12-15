@@ -27,7 +27,13 @@ const VERSION: &str = "2025-11-25";
 // each schema wrapper. These are the actual line-protocol schemas, including
 // when exercised by doctor.
 fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
-    Value::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    // Most schema objects contain 1–4 keys. Avoid collecting an intermediate
+    // sorted buffer for every tiny map; serde_json still preserves key order.
+    let mut obj = serde_json::Map::new();
+    for (name, value) in fields {
+        obj.insert(name.to_owned(), value);
+    }
+    Value::Object(obj)
 }
 fn text(s: &str) -> Value {
     Value::String(s.to_owned())

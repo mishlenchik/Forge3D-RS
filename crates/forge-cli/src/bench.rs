@@ -68,6 +68,7 @@ pub fn startup(enforce: bool) -> Result<()> {
                     validate_doctor(&probe)?;
                     stages.push(json!({
                         "total":probe["elapsed_ms"],"mcp":probe["mcp"]["elapsed_ms"],
+                        "concurrent_probes":probe["concurrent_probes"],
                         "render":probe["render"]["elapsed_ms"],"interchange":probe["interchange"]["elapsed_ms"]
                     }));
                 }

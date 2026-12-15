@@ -28,12 +28,32 @@ pub fn run(gpu: bool, filesystem: bool) -> Result<()> {
         json!({"status":"passed","backend":"cpu","adapter_checked":false,"software_fallback":true})
     };
     let render_ms = ms(stage);
-    let stage = Instant::now();
-    let tools = forge_agent::mcp::doctor_schema_probe()?;
-    let schema_ms = ms(stage);
-    let stage = Instant::now();
-    let gltf = probe_interchange(filesystem)?;
-    let export_ms = ms(stage);
+    // Workloads are independent. Overlap only the two *in-memory* probes,
+    // retaining the real MCP exchange and both full exporter/importer checks.
+    // No implicit CPU-only path for --gpu, no speculative filesystem writes.
+    let worker = if !gpu && !filesystem {
+        std::thread::Builder::new()
+            .spawn(|| timed(|| probe_interchange(false)))
+            .ok()
+    } else {
+        None
+    };
+    let concurrent = worker.is_some();
+    let ((tools, schema_ms), (gltf, export_ms)) = if let Some(worker) = worker {
+        let schema = timed(forge_agent::mcp::doctor_schema_probe);
+        // Join even if the MCP probe failed. Never leave a detached worker
+        // or turn a round-trip failure into a successful health report.
+        let roundtrip = worker
+            .join()
+            .map_err(|_| err("interchange probe panicked"))?;
+        (schema?, roundtrip?)
+    } else {
+        // This is also the safe path if the host disallows new threads.
+        (
+            timed(forge_agent::mcp::doctor_schema_probe)?,
+            timed(|| probe_interchange(filesystem))?,
+        )
+    };
 
     let elapsed = ms(started);
     println!(
@@ -42,6 +62,7 @@ pub fn run(gpu: bool, filesystem: bool) -> Result<()> {
             "status":"passed",
             "mode":if gpu {"adapter_probe"} else {"fast_cpu"},
             "elapsed_ms":elapsed,
+            "concurrent_probes":concurrent,
             "target_ms":5.0,
             "within_5_ms":!gpu && !filesystem && elapsed < 5.0,
             "target_scope":"The <5 ms release gate is the median of 21 fresh standard process wall times, not elapsed_ms in this individual report.",
@@ -52,6 +73,12 @@ pub fn run(gpu: bool, filesystem: bool) -> Result<()> {
         .map_err(|e| err(e.to_string()))?
     );
     Ok(())
+}
+
+fn timed<T>(probe: impl FnOnce() -> Result<T>) -> Result<(T, f64)> {
+    let started = Instant::now();
+    let result = probe()?;
+    Ok((result, ms(started)))
 }
 
 fn ms(t: Instant) -> f64 {

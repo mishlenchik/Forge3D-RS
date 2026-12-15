@@ -160,6 +160,14 @@ fn doctor_real_fast_and_explicit_disk_checks() {
         assert_eq!(report["status"], "passed");
         assert_eq!(report["mcp"]["tools"], forge_agent::mcp::CORE_TOOLS.len());
         assert_eq!(report["interchange"]["filesystem_checked"], disk);
+        assert!(report["concurrent_probes"].is_boolean());
+        if disk {
+            assert_eq!(report["concurrent_probes"], false);
+        }
+        for value in ["render", "mcp", "interchange"] {
+            let component = report[value]["elapsed_ms"].as_f64().unwrap();
+            assert!(component >= 0. && component <= report["elapsed_ms"].as_f64().unwrap());
+        }
         assert_eq!(report["interchange"]["probe"]["glb"]["triangles"], 12);
         assert_eq!(report["interchange"]["probe"]["gltf"]["triangles"], 12);
     }
