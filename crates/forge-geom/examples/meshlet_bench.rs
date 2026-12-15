@@ -1,7 +1,7 @@
 //! cargo run --release -p forge-geom --example meshlet_bench -- 1024
 //! Source generation is not included in build or selection timings.
 use forge_core::{Mesh, Vec2, Vec3};
-use forge_geom::{LodView, MeshletConfig, MeshletHierarchy};
+use forge_geom::{LodView, MeshletConfig, MeshletHierarchy, MeshletSelector};
 use std::{hint::black_box, time::Instant};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -93,5 +93,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
+    // Measure moving-camera selection without building a replacement mesh.
+    let minimum = tree.minimum_triangles();
+    let budget = (mesh.triangle_count() / 8).max(minimum);
+    let mut selector = MeshletSelector::default();
+    let mut low = usize::MAX;
+    let mut high = 0;
+    let side = cells as f32;
+    let mut times = Vec::new();
+    for frame in 0..128 {
+        let view = LodView {
+            eye: Vec3::new(side * frame as f32 / 127., 20., side * 0.5),
+            vertical_fov_deg: 60.,
+            viewport_height_px: 1080,
+            max_error_px: 0.,
+        };
+        let start = Instant::now();
+        let cut = selector.select_lod(&tree, black_box(view), budget)?;
+        times.push(start.elapsed());
+        assert!(cut.within_budget);
+        assert_eq!(
+            cut.triangle_count,
+            cut.meshlets
+                .iter()
+                .map(|&id| tree.meshlets()[id].triangles.len())
+                .sum::<usize>()
+        );
+        low = low.min(cut.triangle_count);
+        high = high.max(cut.triangle_count);
+    }
+    times.sort_unstable();
+    println!(
+        "moving preview: minimum={minimum} budget={budget} selected={low}..={high} median={:?} p95={:?}",
+        times[64],times[121]
+    );
     Ok(())
 }

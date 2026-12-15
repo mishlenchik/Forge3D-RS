@@ -119,6 +119,13 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   for one-sided materials. Rebuild after changing source geometry. Large
   builds use up to four concurrent workers, publishing patches in Morton
   order. Pass 1 to `build_with_workers` inside an existing worker pool.
+  A preview with a triangle cap can reuse `MeshletSelector::default()` and
+  call `select_lod(&tree, view, budget)`. The borrowed cluster IDs still
+  address original render vertices through `global_triangles()`. Spend
+  detail on the largest projected errors first, replacing entire patches.
+  `target_met` reports whether the original view survived the limit.
+  Below `tree.minimum_triangles()`, return the coarsest complete cut with
+  `within_budget=false`; never cut a hole to claim a smaller count.
   For repeated CPU extraction, bind the source once with `materializer`.
   A changed source, duplicate cluster or mixed parent/descendant cut is an
   error. Partial visibility, including an empty subset, is valid.

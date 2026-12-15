@@ -5,6 +5,8 @@
 //! Build once with [MeshletHierarchy::build]. At runtime [MeshletHierarchy::select_lod]
 //! returns an ordered cut of the forest. Each meshlet in that cut can be
 //! streamed or drawn independently without expanding the original polygons.
+mod budget;
+pub use budget::{BudgetedLod, MeshletSelector};
 mod materialize;
 pub use materialize::MeshletMaterializer;
 mod simplify;
@@ -66,7 +68,7 @@ pub struct LodView {
     pub eye: Vec3,
     pub vertical_fov_deg: f32,
     pub viewport_height_px: u32,
-    /// Zero always selects original source triangles.
+    /// Zero requests original triangles. Only an explicit budget can override it.
     pub max_error_px: f32,
 }
 
@@ -606,12 +608,7 @@ impl MeshletHierarchy {
             if !inside(node.sphere) {
                 continue;
             }
-            let near = node.sphere.center.as_dvec3().distance(view.eye.as_dvec3())
-                - f64::from(node.sphere.radius);
-            let fits = near > 0.
-                && view.max_error_px > 0.
-                && f64::from(node.error_m) * focal <= near * f64::from(view.max_error_px);
-            if node.children.is_empty() || (!node.meshlets.is_empty() && fits) {
+            if node.requested_error(view, focal).is_none() {
                 for i in node.meshlets.clone() {
                     let cluster = &self.meshlets[i];
                     if inside(cluster.sphere) && !(cull && cluster.back_facing(view.eye)) {
