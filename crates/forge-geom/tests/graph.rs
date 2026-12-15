@@ -677,3 +677,6 @@ mod profiles;
 
 #[path = "graph/primitives.rs"]
 mod primitives;
+
+#[path = "graph/modifiers.rs"]
+mod modifiers;

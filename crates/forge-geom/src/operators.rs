@@ -19,18 +19,25 @@ pub fn apply_modifier(m: &Mesh, op: &Modifier) -> Result<Mesh> {
         return auto_smooth(m, *angle_degrees);
     }
     let t = HalfEdgeMesh::new(m)?;
+    apply_topological(m, &t, op)
+}
+
+/// Apply a topology-changing modifier to the exact input used in planning.
+/// Normals and UV-only operators have their own preparation paths above.
+pub(super) fn apply_topological(m: &Mesh, t: &HalfEdgeMesh, op: &Modifier) -> Result<Mesh> {
+    use Modifier::*;
     let old = &t.mesh;
     let mut new = match op {
-        Bevel { width } => bevel(&t, *width)?,
+        Bevel { width } => bevel(t, *width)?,
         BevelLimited {
             width,
             angle_degrees,
             weights,
-        } => stack::limited(&t, *width, *angle_degrees, weights)?,
+        } => stack::limited(t, *width, *angle_degrees, weights)?,
         Solidify {
             thickness,
             fill_rim,
-        } => stack::solidify(&t, *thickness, *fill_rim)?,
+        } => stack::solidify(t, *thickness, *fill_rim)?,
         Mirror { axis, plane, weld } => stack::mirror(old, *axis, *plane, *weld)?,
         Array {
             count,
@@ -40,15 +47,15 @@ pub fn apply_modifier(m: &Mesh, op: &Modifier) -> Result<Mesh> {
             center,
         } => stack::array(m, *count, *offset, *axis, *angle_degrees, *center)?,
         WeightedNormals { .. } | AutoSmooth { .. } => unreachable!(),
-        ExtrudeFaces { faces, distance } => extrude_faces(&t, faces, *distance)?,
-        ExtrudeEdges { edges, offset } => extrude_edges(&t, edges, *offset)?,
+        ExtrudeFaces { faces, distance } => extrude_faces(t, faces, *distance)?,
+        ExtrudeEdges { edges, offset } => extrude_edges(t, edges, *offset)?,
         Inset { faces, amount } => inset(old, faces, *amount)?,
         CatmullClark { levels } | Subdivision { levels } => {
             check(*levels <= 6, "subdivision level exceeds 6")?;
             if *levels == 0 {
                 return Ok(m.clone());
             }
-            let mut next = subdivide(&t)?;
+            let mut next = subdivide(t)?;
             for _ in 1..*levels {
                 next = subdivide(&HalfEdgeMesh::new(&next)?)?
             }

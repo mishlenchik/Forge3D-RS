@@ -6,6 +6,7 @@ use crate::{finite, preflight::Forecast, KernelDiagnostic, LIMIT};
 use forge_core::{Mesh, Result};
 use serde::Serialize;
 mod modifiers;
+mod prepared;
 mod repeats;
 mod shapes;
 
@@ -316,6 +317,7 @@ impl GeoNodeGraph {
 pub(super) enum At {
     Node(usize),
     Primitive,
+    Modifier,
 }
 
 impl At {
@@ -323,12 +325,13 @@ impl At {
         match self {
             Self::Node(i) => format!("/nodes/{i}{field}"),
             Self::Primitive => field.strip_prefix("/primitive").unwrap_or(field).to_owned(),
+            Self::Modifier => field.strip_prefix("/modifier").unwrap_or(field).to_owned(),
         }
     }
     fn message(self, detail: &str) -> String {
         match self {
             Self::Node(i) => format!("geometry node {i}: {detail}"),
-            Self::Primitive => detail.to_owned(),
+            Self::Primitive | Self::Modifier => detail.to_owned(),
         }
     }
     fn code(self, code: &'static str) -> &'static str {
@@ -349,6 +352,21 @@ impl At {
                 "graph.loft" => "primitive.loft",
                 "graph.lathe" => "primitive.lathe",
                 _ => "primitive.geometry",
+            },
+            Self::Modifier => match code {
+                "graph.parameter" => "modifier.invalid",
+                "graph.modifier_input" => "modifier.input",
+                "graph.modifier_limit" => "modifier.input_limit",
+                "graph.modifier_edge" => "modifier.missing_edge",
+                "graph.modifier_boundary" => "modifier.boundary_edge",
+                "graph.modifier_duplicate" => "modifier.duplicate_edge",
+                "graph.modifier_closed" => "modifier.open_mesh",
+                "graph.modifier_clearance" => "modifier.clearance",
+                "graph.array_limit" => "modifier.array_limit",
+                "graph.vertex_limit" => "modifier.vertex_limit",
+                "graph.face_limit" => "modifier.face_limit",
+                "graph.corner_limit" => "modifier.corner_limit",
+                _ => "modifier.geometry",
             },
         }
     }
