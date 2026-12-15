@@ -97,6 +97,7 @@ pub fn bracket(
     linear: &[Vec3],
     rgb: &[u32],
     ev: f32,
+    mut preview: Option<&mut [u8]>,
     apply_lens: impl Fn(&mut [u32]),
 ) -> Value {
     debug_assert_eq!(samples.len(), linear.len());
@@ -141,6 +142,15 @@ pub fn bracket(
             if candidate.part.rank() < best.rank() {
                 best = candidate.part;
                 chosen = adjusted;
+                // A bounded, single-sample probe has one RGB8 triplet per
+                // packed pixel. Copy from the already focused winner, never
+                // from an image multiplied by an exposure correction.
+                if let Some(dst) = preview.as_deref_mut() {
+                    debug_assert_eq!(dst.len(), output.len() * 3);
+                    for (pixel, packed) in dst.as_chunks_mut::<3>().0.iter_mut().zip(&output) {
+                        pixel.copy_from_slice(&packed.to_le_bytes()[..3]);
+                    }
+                }
             }
         }
         if chosen == ev {
@@ -180,7 +190,7 @@ mod tests {
                 .iter()
                 .map(|&c| studio::display_radiance(c, 1.))
                 .collect::<Vec<_>>();
-            bracket(&samples, target, &values, &pixels, 0., |_| {})
+            bracket(&samples, target, &values, &pixels, 0., None, |_| {})
         };
         let dark = observe(0.001, Some(0));
         assert_eq!(dark["state"], "review", "{dark}");
@@ -212,7 +222,7 @@ mod tests {
             }
             let v = Vec3::splat(c);
             let pixels = vec![studio::display_radiance(v, ev.exp2()); n];
-            bracket(&s, None, &vec![v; n], &pixels, ev, |_| {})
+            bracket(&s, None, &vec![v; n], &pixels, ev, None, |_| {})
         };
         for (n, c, ev, state) in [
             (40, 0., 0., "no_safe_gain"),

@@ -880,10 +880,11 @@ fn tool_list(query: ToolQuery<'_>) -> Vec<Value> {
     });
     add!("propose_next_action","Inspect geometry, lighting, frames, walls, UVs or animation. With focus:visibility and part, compare authored cameras without shading. Use focus:exposure for measured CPU Beauty bracketing, optionally on one part. Return one exact tool call without applying it.",{
         let mut input=schema(json!({"focus":enum_of(&["geometry","paint","animation","visual","lighting","framing","composition","wall_thickness","visibility","exposure"]),
-            "part":string(),"camera":string(),"aspect_ratio":scalar_limits(0.1,10.),"min_wall_m":scalar_limits(1e-6,1.)}),&[]);
+            "include_image":{"type":"boolean","description":"Only with focus:exposure: attach the selected PNG; not a QA approval or edit."},"part":string(),"camera":string(),"aspect_ratio":scalar_limits(0.1,10.),"min_wall_m":scalar_limits(1e-6,1.)}),&[]);
         input["if"]=json!({"required":["focus"],"properties":{"focus":{"enum":["visibility","exposure"]}}});
         input["then"]=json!({"properties":{"part":{"type":"string","minLength":1,"maxLength":128}},"not":{"required":["min_wall_m"]},
             "if":{"properties":{"focus":{"const":"visibility"}}},"then":{"required":["part"]}});
+        input["allOf"]=json!([{"if":{"required":["include_image"]},"then":{"required":["focus"],"properties":{"focus":{"const":"exposure"}}}}]);
         input
     });
     if let ToolQuery::Profile(profile) = query {
@@ -1016,6 +1017,17 @@ fn run_recording(
     }
     if name == "load_toolset" {
         return catalog::select(args, session).map_err(|e| e.operation(name));
+    }
+    if name == "propose_next_action"
+        && args.get("include_image").is_some()
+        && args["focus"] != "exposure"
+    {
+        return Err(diagnostic::field(
+            "exposure.image",
+            "/include_image",
+            "a proposed image requires focus: exposure",
+            "For the current camera image use inspect_scene with view: frame instead.",
+        ));
     }
     if name == "propose_next_action" && args["focus"] == "visibility" {
         return crate::studio::compare_visibility(args, session);

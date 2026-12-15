@@ -1041,10 +1041,19 @@ fn exposure_action_replays_metered_hdr_luma_and_cannot_publish_or_cancel_a_plan(
         replacement["environment"]["exposure"],
         study["selected"]["exposure"]
     );
+    let mut with_image = args.clone();
+    with_image["include_image"] = true.into();
+    let rendered = rpc.tool("propose_next_action", with_image);
+    assert_eq!(rendered["result"]["arguments"], *review);
+    let proof = &rendered["result"]["exposure"];
+    assert_eq!(proof["qa_checked"], false);
+    assert_eq!(proof["image_content_index"], 1);
+    assert_eq!(proof["image_exposure"], study["selected"]["exposure"]);
+    let selected = rpc.last_image.take().unwrap();
     let preview = rpc.plan(review.clone());
     assert_eq!(preview["ok"], true, "{preview}");
     assert!(preview["result"].get("planHash").is_none());
-    assert!(rpc.last_image.is_some());
+    assert_eq!(rpc.last_image.as_ref(), Some(&selected));
     assert_eq!(
         preview["result"]["frame"]["focus_luma8"],
         study["selected"]["luma8"]
@@ -1059,6 +1068,14 @@ fn exposure_action_replays_metered_hdr_luma_and_cannot_publish_or_cancel_a_plan(
     );
     for (request, field) in [
         (json!({"focus":"exposure","part":"missing"}), "/part"),
+        (
+            json!({"focus":"exposure","include_image":"true"}),
+            "/include_image",
+        ),
+        (
+            json!({"focus":"visibility","include_image":true,"part":"panel"}),
+            "/include_image",
+        ),
         (json!({"focus":"exposure","min_wall_m":0.01}), "/min_wall_m"),
         (json!({"focus":"exposure","camera":"unknown"}), "/camera"),
         (

@@ -526,7 +526,7 @@ fn draw_internal(
     let mut batch = Vec::with_capacity(g.len().min(TILE));
     let mut capture = evidence
         .as_ref()
-        .is_some_and(|v| v.bracket)
+        .is_some_and(|v| v.meter != probe::Meter::Off)
         .then(|| Vec::with_capacity(g.len()));
     for (tile, chunk) in g.chunks(TILE).enumerate() {
         let offset = tile * TILE;
@@ -622,20 +622,25 @@ fn draw_internal(
     }
     if let Some(out) = evidence {
         debug_assert!(!viewport && ss == 1);
-        *out.result = probe::observe(model, lens, [width, height], &g, &rgb, &cam, out.focus);
-        if let Some(linear) = capture {
-            out.result["exposure_bracket"] = probe::bracket(
+        let bracket = capture.map(|linear| {
+            let preview = (out.meter == probe::Meter::Selected).then_some(rgb.as_mut_slice());
+            probe::bracket(
                 &g,
                 out.focus,
                 &linear,
                 &colors,
                 lighting.env.exposure,
+                preview,
                 |pixels| {
                     if let Some(lens) = lens {
                         focus(pixels, &g, w, h, model, cam, lens);
                     }
                 },
-            );
+            )
+        });
+        *out.result = probe::observe(model, lens, [width, height], &g, &rgb, &cam, out.focus);
+        if let Some(value) = bracket {
+            out.result["exposure_bracket"] = value;
         }
     }
     Ok(Frame {
@@ -713,10 +718,17 @@ mod tests {
                 selection["baseline"]["luma8"],
                 reference.measurements["focus_luma8"]
             );
+            let preview = crate::probe_exposure_preview(&s, Some("front"), 2., Some("panel"))?;
+            assert_eq!(preview.measurements["exposure_bracket"], *selection);
             let next = selection["selected"]["exposure"].as_f64().unwrap() as f32;
             assert!(next.abs() < ev.abs() && (next - ev).abs() <= 4.);
             s.environment.as_mut().unwrap().exposure = next;
             let approved = crate::probe_beauty_focused(&s, Some("front"), 2., Some("panel"))?;
+            assert_eq!(approved.rgb, preview.rgb);
+            assert_eq!(
+                preview.measurements["focus_luma8"],
+                selection["selected"]["luma8"]
+            );
             assert_eq!(
                 approved.measurements["focus_luma8"],
                 selection["selected"]["luma8"]

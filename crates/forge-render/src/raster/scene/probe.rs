@@ -7,10 +7,17 @@ mod focus;
 mod tone;
 pub(super) use tone::bracket;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Meter {
+    Off,
+    Baseline,
+    Selected,
+}
+
 pub(super) struct Evidence<'a> {
     pub(super) result: &'a mut Value,
     pub(super) focus: Option<usize>,
-    pub(super) bracket: bool,
+    pub(super) meter: Meter,
 }
 
 /// RGB8 display pixels are separate from the small JSON measurements so
@@ -39,7 +46,7 @@ pub fn probe_beauty_focused(
     aspect_ratio: f32,
     focus_part: Option<&str>,
 ) -> Result<BeautyProbe> {
-    probe_with_meter(scene, camera, aspect_ratio, focus_part, false)
+    probe_with_meter(scene, camera, aspect_ratio, focus_part, Meter::Off)
 }
 
 /// Compare a bounded set of neighboring exposure values in one CPU Beauty
@@ -51,7 +58,19 @@ pub fn probe_exposure(
     aspect_ratio: f32,
     focus_part: Option<&str>,
 ) -> Result<BeautyProbe> {
-    probe_with_meter(scene, camera, aspect_ratio, focus_part, true)
+    probe_with_meter(scene, camera, aspect_ratio, focus_part, Meter::Baseline)
+}
+
+/// The exposure study's proposed RGB8 image. If there is no recommendation,
+/// returns the original frame. The selected image and its measurements are
+/// derived from one pass; no edit is applied or authorized.
+pub fn probe_exposure_preview(
+    scene: &Scene,
+    camera: Option<&str>,
+    aspect_ratio: f32,
+    focus_part: Option<&str>,
+) -> Result<BeautyProbe> {
+    probe_with_meter(scene, camera, aspect_ratio, focus_part, Meter::Selected)
 }
 
 fn probe_with_meter(
@@ -59,7 +78,7 @@ fn probe_with_meter(
     camera: Option<&str>,
     aspect_ratio: f32,
     focus_part: Option<&str>,
-    bracket: bool,
+    meter: Meter,
 ) -> Result<BeautyProbe> {
     let (width, height) = probe_size(scene, aspect_ratio)?;
     let model = Model::new(scene)?;
@@ -74,7 +93,7 @@ fn probe_with_meter(
         Some(1),
         Some(Evidence {
             result: &mut measurements,
-            bracket,
+            meter,
             focus,
         }),
     )?;

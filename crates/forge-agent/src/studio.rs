@@ -723,9 +723,9 @@ fn shape_sample(path: &str, clip: &str, source: &str, first: f32, last: f32) -> 
 /// Request a real bounded CPU measurement only on the explicit exposure path.
 /// Normal action discovery and geometric critique never read textures.
 pub(crate) fn compare_exposure(
-    args: Value,
+    mut args: Value,
     session: &Session,
-    recorder: &crate::mcp::frame::Recorder<'_>,
+    recorder: &mut crate::mcp::frame::Recorder<'_>,
 ) -> crate::DiagnosticResult<Value> {
     use crate::diagnostic::field;
     if args.get("min_wall_m").is_some() {
@@ -744,6 +744,20 @@ pub(crate) fn compare_exposure(
             "Use focus: exposure, optionally camera, part and aspect_ratio. Omit unset fields.",
         )
     };
+    let include_image = match args
+        .as_object_mut()
+        .and_then(|obj| obj.remove("include_image"))
+    {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| {
+            field(
+                "exposure.image",
+                "/include_image",
+                "include_image must be a boolean",
+                "Use true for the selected exposure PNG, or omit for measurements only.",
+            )
+        })?,
+    };
     if args
         .as_object()
         .is_some_and(|obj| obj.values().any(Value::is_null))
@@ -757,6 +771,7 @@ pub(crate) fn compare_exposure(
             request.camera.as_deref(),
             request.aspect_ratio,
             request.part.as_deref(),
+            include_image,
         )
         .map_err(|mut e| {
             if e.detail.path == "/focus_part" {

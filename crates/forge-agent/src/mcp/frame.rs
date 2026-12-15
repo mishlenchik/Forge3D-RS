@@ -152,7 +152,7 @@ impl<'a> Recorder<'a> {
         }
         self.recheck_inputs(scene)?;
         let sample = if bracket {
-            forge_render::probe_exposure
+            forge_render::probe_exposure_preview
         } else {
             forge_render::probe_beauty_focused
         };
@@ -162,11 +162,12 @@ impl<'a> Recorder<'a> {
     }
 
     pub(crate) fn exposure(
-        &self,
+        &mut self,
         scene: &Scene,
         camera: Option<&str>,
         aspect: Option<f32>,
         part: Option<&str>,
+        include_image: bool,
     ) -> DiagnosticResult<(Value, forge_core::SceneEnvironment)> {
         let mut probe = self.measure(scene, camera, aspect, part, true)?;
         let mut env = scene.environment.clone().unwrap_or_default();
@@ -187,7 +188,34 @@ impl<'a> Recorder<'a> {
                 })?;
             *path = relative.replace(std::path::MAIN_SEPARATOR, "/");
         }
-        Ok((probe.measurements["exposure_bracket"].take(), env))
+        let mut study = probe.measurements["exposure_bracket"].take();
+        if include_image {
+            self.attach(&probe, &mut study)?;
+            study["image_exposure"] = study["selected"]["exposure"]
+                .as_f64()
+                .map_or_else(|| json!(env.exposure), Value::from);
+            study["qa_checked"] = false.into();
+        }
+        Ok((study, env))
+    }
+
+    fn attach(
+        &mut self,
+        probe: &forge_render::BeautyProbe,
+        measurements: &mut Value,
+    ) -> DiagnosticResult<()> {
+        let encoded =
+            forge_io::preview_png_base64(probe.width, probe.height, &probe.rgb).map_err(|_| {
+                field(
+                    "frame.encode",
+                    "",
+                    "could not encode the preview",
+                    "Request metrics without an image.",
+                )
+            })?;
+        self.png = Some(encoded);
+        measurements["image_content_index"] = 1.into();
+        Ok(())
     }
 
     pub(crate) fn capture(
@@ -198,20 +226,10 @@ impl<'a> Recorder<'a> {
         mode: Mode,
         focus_part: Option<&str>,
     ) -> DiagnosticResult<Value> {
-        let probe = self.measure(scene, camera, aspect, focus_part, false)?;
-        let mut measurements = probe.measurements;
+        let mut probe = self.measure(scene, camera, aspect, focus_part, false)?;
+        let mut measurements = probe.measurements.take();
         if matches!(mode, Mode::Image) {
-            let encoded = forge_io::preview_png_base64(probe.width, probe.height, &probe.rgb)
-                .map_err(|_| {
-                    field(
-                        "frame.encode",
-                        "",
-                        "could not encode the preview",
-                        "Request metrics without an image.",
-                    )
-                })?;
-            self.png = Some(encoded);
-            measurements["image_content_index"] = 1.into();
+            self.attach(&probe, &mut measurements)?;
         }
         Ok(measurements)
     }
