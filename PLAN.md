@@ -25,3 +25,71 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
 - Accept a quaternion **or** `rotation_deg` (fixed X then Y then Z), canonicalizing to a quaternion at load. Linear RGB, exposure in stops, vertical FOV in degrees and metres remain common across render and export.
 - Use local-face normalized UVs (origin bottom left) for murals, with one PNG or one procedural pattern per decal. Keep paint on the target surface; do not add coplanar geometry.
 - Separate intentional attachment and shallow contacts (<5 mm) from genuine overlaps. Keep four-view diagnostics distinct from clean camera renders. Verify Winter City on CPU and native Vulkan, check exported GLB and inspect both outputs before publication.
+
+## Procedural geometry and simulation contracts
+
+- Use `SceneEnvironment::fog_optical_depth` for both camera and light segments.
+  `fog_base_height` is engine Y in metres, `fog_height_falloff` is inverse
+  metres; zero falloff restores homogeneous fog. The brick scalar uses
+  dominant-normal world projection, metric cell size and a mortar width
+  strictly smaller than half the shorter side.
+- `validation_diagnostics` keeps direct joints and surface overlays connected
+  without hiding sibling collisions. Shallow classification needs a separating
+  translation below 5 mm, not just two nearby vertices: BVH support tests
+  include skew edge pairs. On inconclusive dense edge sets keep the warning.
+  `diagnostics` remains the strict physical audit.
+- `GeoNodeGraph` is a producer-first list of up to 256 nodes and a zero-based
+  output index. Every reference points backward. Primitive, modifier, boolean,
+  transform, join, spline sweep and loft can feed a recursive transform rule,
+  a seeded city grid, or slope/dihedral-filtered Poisson scatter on terrain.
+  Seeds belong to nodes. Release intermediates after their final consumer;
+  reject excessive fan-out and impossible packing instead of silently truncating.
+  Joining concatenates shells, not a solid union. Keep a normal or UV channel
+  only if every input supplies it.
+- `MeshletHierarchy` is a separate, render-only preprocessing path, not a
+  replacement for editable topology. It accepts up to 8,388,608 input triangles
+  subject to vertex and cluster budgets. Leaf clusters preserve fan triangles;
+  coarser patches collapse to existing endpoints while protecting boundaries,
+  sharp edges and split attributes. Select a complete cut with `select_lod`
+  or a wgpu clip-space subset with `select_visible`. The camera must be in
+  mesh space. Use zero pixel error for original detail. Only cull normal cones
+  for one-sided materials. Rebuild after changing source geometry. Large
+  builds use up to four concurrent workers, publishing patches in Morton
+  order. Pass 1 to `build_with_workers` inside an existing worker pool.
+- `simulate_scene_motion` stages 1–64 selected bodies for 1–4,096 steps within
+  a shared work budget. Part vertices, transforms and animation channels use
+  engine Y-up; gravity, initial velocity and reported motion use authored Z-up.
+  Mass is per body. Rigid parts need closed convex shells. Fast translating
+  pairs use swept SAT in impact order; other pairs use discrete SAT with
+  bottom-up support for stationary vertical loads. Increase substeps for
+  angular motion. Optional static triangle proxies sweep supports
+  through a BVH, not full moving-mesh CCD. The floor is always nonnegative.
+  Cloth uses welded XPBD stretch, shear and bend links; a soft body additionally
+  conserves volume per closed shell. Positive thickness enables swept
+  vertex–triangle checks between panels and for nonadjacent self-contacts;
+  this does not cover every edge–edge crossing. Pins address original render
+  vertices. Translation (m) and rotation (rad)
+  curves drive rigid motion or pin positions about the initial center, never
+  rest scale. No part is published on validation or solver failure.
+- `auto_skin_parts` binds a selection in world space without replacing other
+  assignments. `solve_ik_chains` seeds analytic/FABRIK chains and jointly
+  refines up to 32 distinct effectors under joint limits. Inspect per-effector
+  residuals and convergence. `sample_ik_clip_scene` applies authored curves,
+  IK, contacts, then skinning. Choose dual quaternions for rigid joint matrices
+  to avoid twist collapse; use linear blending for animated scale or shear.
+
+### Reproducing kernel checks
+
+```sh
+cargo test --locked -p forge-core -p forge-geom
+cargo clippy --locked -p forge-core -p forge-geom --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --locked -p forge-core -p forge-geom --no-deps
+cargo test --release --locked -p forge-geom --test atlas --test sculpt --test voxel -- --ignored --nocapture
+cargo run --release --locked -p forge-geom --example kernel_bench
+cargo run --release --locked -p forge-geom --example meshlet_bench -- 1024
+```
+
+The first example measures graph replay, pinned cloth and shared-joint IK.
+The second builds 2,097,152 terrain triangles and measures preprocessing and
+cut selection separately. Neither measures drawing, GPU frame rate, export,
+or CLI cold start. Record those separately on the target machine.

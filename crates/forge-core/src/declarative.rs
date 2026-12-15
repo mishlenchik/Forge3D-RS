@@ -19,6 +19,9 @@ fn rgb(values: [f32; 3]) -> bool {
 fn direction(v: Vec3) -> bool {
     v.try_normalize().is_some()
 }
+fn is_zero(x: &f32) -> bool {
+    *x == 0.
+}
 fn positive(x: f32) -> bool {
     x.is_finite() && x > 0.
 }
@@ -124,6 +127,12 @@ pub struct SceneEnvironment {
     pub hdri_path: Option<String>,
     pub exposure: f32,
     pub fog_density: f32,
+    /// Exponential decay in inverse metres above fog_base_height. Zero is uniform fog.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub fog_height_falloff: f32,
+    /// World-space Y at which the density equals fog_density (metres).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub fog_base_height: f32,
     pub fog_color: Option<[f32; 3]>,
     pub world_light_path: bool,
 }
@@ -136,12 +145,37 @@ impl Default for SceneEnvironment {
             hdri_path: None,
             exposure: 0.,
             fog_density: 0.,
+            fog_height_falloff: 0.,
+            fog_base_height: 0.,
             fog_color: None,
             world_light_path: false,
         }
     }
 }
 impl SceneEnvironment {
+    /// Integrate the extinction of exponential height fog over a world-space
+    /// ray segment. Transmittance is exp(-depth). The nearer endpoint need
+    /// not be lower. The depth cap corresponds to negligible transmission.
+    pub fn fog_optical_depth(&self, start: Vec3, end: Vec3) -> f32 {
+        if self.fog_density == 0. || start == end {
+            return 0.;
+        }
+        let d = start.as_dvec3().distance(end.as_dvec3());
+        let h = f64::from(self.fog_height_falloff);
+        let a = f64::from(start.y);
+        let b = f64::from(end.y);
+        let span = h * (b - a).abs();
+        // Factor out the density at the lower endpoint. This keeps the
+        // second exponential bounded even on near-vertical, downward rays.
+        let ratio = if span == 0. {
+            1.
+        } else {
+            -(-span).exp_m1() / span
+        };
+        let exponent = h * (f64::from(self.fog_base_height) - a.min(b));
+        (f64::from(self.fog_density) * d * ratio * exponent.exp()).min(80.) as f32
+    }
+
     pub fn validate(&self) -> Result<()> {
         require(
             rgb(self.sky_color)
@@ -150,6 +184,9 @@ impl SceneEnvironment {
                 && (-32.0..=32.0).contains(&self.exposure)
                 && self.fog_density.is_finite()
                 && self.fog_density >= 0.
+                && self.fog_height_falloff.is_finite()
+                && self.fog_height_falloff >= 0.
+                && self.fog_base_height.is_finite()
                 && (self.hdri_path.is_none() || self.hdri_preset.is_none())
                 && self.hdri_path.as_deref().is_none_or(valid_name)
                 && self.hdri_preset.as_deref().is_none_or(valid_name),

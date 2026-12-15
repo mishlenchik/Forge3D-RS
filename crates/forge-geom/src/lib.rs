@@ -4,8 +4,16 @@
 use forge_core::{ForgeError, Mesh, Result, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 mod atlas;
+mod graph;
+pub use graph::{GeoNode, GeoNodeGraph};
+mod meshlet;
+pub use meshlet::{
+    BoundingSphere, LodNode, LodView, Meshlet, MeshletConfig, MeshletHierarchy, NormalCone,
+};
 mod motion;
-pub use motion::{auto_skin_mesh, solve_fk, solve_ik};
+pub use motion::{auto_skin_mesh, auto_skin_parts, solve_fk, solve_ik};
+mod multi_ik;
+pub use multi_ik::{solve_ik_chains, MultiIkSolution};
 mod retopo;
 pub use retopo::{auto_retopology, detect_joint_centers, shrinkwrap};
 mod import_analysis;
@@ -24,6 +32,10 @@ mod sculpt;
 pub use rig::*;
 mod repair;
 mod secondary;
+mod simulation;
+pub use simulation::{
+    simulate_scene, simulate_scene_bodies, simulate_scene_motion, BodyReport, SimulationReport,
+};
 mod shapes;
 mod sketch;
 pub use repair::{auto_axial_skeleton, prepare_imported_body, repair_imported_mesh, WindingReport};
@@ -120,14 +132,14 @@ pub enum Primitive {
         #[serde(default = "rings")]
         sides: u32,
     },
-    /// [radius,Y] samples from bottom to top. Positive end radii get caps.
+    /// `[radius, Y]` samples from bottom to top. Positive end radii get caps.
     #[serde(alias = "revolve")]
     Lathe {
         profile: Vec<Vec2>,
         #[serde(default = "segments")]
         segments: u32,
     },
-    /// [radius,Y] samples from bottom to top. No end caps; use Solidify.
+    /// `[radius, Y]` samples from bottom to top. No end caps; use Solidify.
     #[serde(alias = "open_lathe")]
     LatheOpen {
         profile: Vec<Vec2>,

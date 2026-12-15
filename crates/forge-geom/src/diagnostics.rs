@@ -196,6 +196,36 @@ impl Tree {
         }
     }
 
+    /// Query a small incident region, not a Cartesian product of all edges.
+    /// A visitor can stop immediately on a separating axis or budget limit.
+    fn visit_near(
+        &self,
+        query: Bounds,
+        faces: &[Triangle],
+        tolerance: f64,
+        visit: &mut impl FnMut(&Triangle) -> Option<bool>,
+    ) -> Option<bool> {
+        if !self.bounds.near(query, tolerance) {
+            return None;
+        }
+        if let Some(children) = &self.branch {
+            for node in children.iter() {
+                if let Some(done) = node.visit_near(query, faces, tolerance, visit) {
+                    return Some(done);
+                }
+            }
+        } else {
+            for face in &faces[self.start..self.end] {
+                if face.bounds.near(query, tolerance) {
+                    if let Some(done) = visit(face) {
+                        return Some(done);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     fn compare(&self, rhs: &Self, a: &[Triangle], b: &[Triangle], t: f64, solid: bool) -> Contact {
         if !self.bounds.near(rhs.bounds, t) {
             return Contact::Separate;
@@ -350,6 +380,52 @@ impl Body {
                 .iter()
                 .filter(|f| f.bounds.near(aabb, 0.))
                 .any(|f| separates(-f.n))
+            || self.shallow_edges(b, LIMIT, separates)
+    }
+
+    /// Face normals miss the shortest separating translation between skew
+    /// support edges. A nearby pair only proposes an axis; both *whole*
+    /// meshes must then separate on it. Stop conservatively on dense pairs.
+    fn shallow_edges(&self, b: &Self, limit: f64, separates: impl Fn(DVec3) -> bool) -> bool {
+        let mut pair_budget = 4096;
+        let mut axis_budget = 256;
+        for f in &self.faces {
+            if !f.bounds.near(b.tree.bounds, limit) {
+                continue;
+            }
+            let result = b.tree.visit_near(f.bounds, &b.faces, limit, &mut |g| {
+                if pair_budget == 0 {
+                    return Some(false);
+                }
+                pair_budget -= 1;
+                for (u, p) in f.edges().into_iter().zip(f.p) {
+                    for (v, q) in g.edges().into_iter().zip(g.p) {
+                        let cross = u.cross(v);
+                        if cross.length_squared() <= 1e-22 * u.length_squared() * v.length_squared()
+                        {
+                            continue;
+                        }
+                        let n = cross.normalize();
+                        let d = (p - q).dot(n);
+                        if d.abs() >= limit {
+                            continue;
+                        }
+                        if axis_budget == 0 {
+                            return Some(false);
+                        }
+                        axis_budget -= 1;
+                        if separates(if d < 0. { -n } else { n }) {
+                            return Some(true);
+                        }
+                    }
+                }
+                None
+            });
+            if let Some(done) = result {
+                return done;
+            }
+        }
+        false
     }
 
     fn relation(&self, b: &Self, t: f64) -> Contact {

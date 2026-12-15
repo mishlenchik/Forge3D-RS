@@ -109,7 +109,7 @@ pub struct ImportedClipFacts {
 pub struct SemanticTag {
     pub part_id: String,
     pub label: String,
-    /// Heuristic confidence in [0,1], never geometric truth.
+    /// Heuristic confidence in `[0, 1]`, never geometric truth.
     pub confidence: f32,
     pub reason: String,
 }

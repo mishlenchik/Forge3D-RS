@@ -107,3 +107,114 @@ fn decal_png_has_predictable_rgba_channel_layout() {
     assert_eq!(img.rgba, [47, 47, 47, 128, 159, 159, 159, 255]);
     assert!(DecalImage::from_png(&bytes[..20]).is_err());
 }
+
+#[test]
+fn height_fog_is_opt_in_and_integrates_the_same_in_both_directions() {
+    let mut env: SceneEnvironment = serde_yaml::from_str("fog_density: 0.25").unwrap();
+    let wire = serde_json::to_value(&env).unwrap();
+    assert!(wire.get("fog_height_falloff").is_none());
+    assert!(wire.get("fog_base_height").is_none());
+    let a = Vec3::new(0., 1., 0.);
+    let b = Vec3::new(3., 5., 0.);
+    assert_eq!(env.fog_optical_depth(a, b), 1.25);
+    env.fog_height_falloff = 0.5;
+    env.fog_base_height = 1.;
+    let expected = 1.25 * (1. - (-2f32).exp()) / 2.;
+    env.validate().unwrap();
+    assert!((env.fog_optical_depth(a, b) - expected).abs() < 1e-6);
+    assert_eq!(env.fog_optical_depth(a, b), env.fog_optical_depth(b, a));
+    assert_eq!(env.fog_optical_depth(a, a), 0.);
+    assert_eq!(env.fog_optical_depth(a, a + Vec3::X), 0.25);
+    let middle = (a + b) * 0.5;
+    assert!(
+        (env.fog_optical_depth(a, middle) + env.fog_optical_depth(middle, b) - expected).abs()
+            < 1e-6
+    );
+    assert_eq!(env.fog_optical_depth(a, Vec3::Y * -1e6), 80.);
+    env.fog_height_falloff = -0.01;
+    assert!(env.validate().is_err());
+    env.fog_height_falloff = 0.;
+    env.fog_base_height = f32::NAN;
+    assert!(env.validate().is_err());
+}
+
+#[test]
+fn scene_body_and_partial_physics_config_have_stable_wire_defaults() {
+    let body: SceneBody = serde_yaml::from_str("part: panel").unwrap();
+    assert_eq!(body, SceneBody::rigid("panel"));
+    let cloth: SceneBody =
+        serde_yaml::from_str("part: sheet\nkind: cloth\npinned_vertices: [0, 1]").unwrap();
+    cloth.validate(3).unwrap();
+    assert_eq!(cloth.kind, SceneBodyKind::Cloth);
+    assert_eq!(
+        serde_json::from_value::<SceneBody>(serde_json::to_value(&cloth).unwrap()).unwrap(),
+        cloth
+    );
+    let config: PhysicsSimConfig = serde_yaml::from_str(
+        "iterations: 2\nspring: {thickness_m: 0.01}\ncontact: {restitution: 0}",
+    )
+    .unwrap();
+    config.validate().unwrap();
+    assert_eq!(config.iterations, 2);
+    assert_eq!(config.spring.thickness_m, 0.01);
+    assert_eq!(
+        config.spring.stiffness_n_m,
+        SpringMassConfig::default().stiffness_n_m
+    );
+    assert_eq!(
+        config.contact.friction,
+        RigidContactConfig::default().friction
+    );
+    assert!(serde_yaml::from_str::<SceneBody>("part: layer\npins: [1]").is_err());
+    assert!(serde_yaml::from_str::<PhysicsSimConfig>("spring: {stifness: 10}").is_err());
+    assert!(serde_yaml::from_str::<PhysicsSimConfig>("contact: {bounce: 1}").is_err());
+}
+
+#[test]
+fn brick_is_a_typed_scalar_with_metric_mortar_and_default_seed() {
+    let node: ShaderNode =
+        serde_yaml::from_str("type: brick\nsize_m: [0.2, 0.1]\nmortar_m: 0.005").unwrap();
+    assert_eq!(
+        node,
+        ShaderNode::Brick {
+            size_m: [0.2, 0.1],
+            mortar_m: 0.005,
+            seed: 0
+        }
+    );
+    let value = serde_json::json!({
+        "nodes":[node,{"type":"principled_bsdf","base_color":{"constant":[0.8,0.3,0.2]},
+            "roughness":{"node":0},"metallic":{"constant":0.},
+            "subsurface":{"weight":{"constant":0.},"radius_m":[0.,0.,0.]},
+            "transmission":{"weight":{"constant":0.},"ior":1.}
+        }],
+        "surface":1,"world":{"hdri_key":"winter","lighting_strength":1.,"camera_backdrop":{"constant":[0.,0.,0.]}}
+    });
+    let mut graph: ShaderNodeGraph = serde_json::from_value(value).unwrap();
+    graph.validate().unwrap();
+    for (size_m, mortar_m) in [
+        ([0., 0.1], 0.),
+        ([-1., 0.1], 0.),
+        ([0.2, f32::NAN], 0.),
+        ([f32::INFINITY, 0.1], 0.),
+        ([0.2, 0.1], -0.001),
+        ([0.2, 0.1], 0.05),
+        ([0.1, 0.2], 0.06),
+        ([0.1, 0.2], f32::NAN),
+    ] {
+        graph.nodes[0] = ShaderNode::Brick {
+            size_m,
+            mortar_m,
+            seed: 42,
+        };
+        assert!(graph.validate().is_err());
+    }
+    graph.nodes[0] = ShaderNode::Brick {
+        size_m: [0.2, 0.1],
+        mortar_m: 0.,
+        seed: 42,
+    };
+    graph.validate().unwrap();
+    graph.world.camera_backdrop = ColorSocket::Node(ShaderNodeId(0));
+    assert!(graph.validate().is_err());
+}

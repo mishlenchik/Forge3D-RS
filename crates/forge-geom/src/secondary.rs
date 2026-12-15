@@ -2,7 +2,7 @@
 //! engine Y-up at API boundaries. The rigid solver is translational: orientation
 //! comes from the authored animation, not simulated inertia. Proxy contact is
 //! sampled at support vertices or strand particles (not full mesh-mesh CCD).
-use crate::{check, sample_authored_clip_scene, SculptBvh};
+use crate::{check, sample_authored_clip_scene_with_mode, SculptBvh};
 use forge_core::*;
 use serde::Serialize;
 use FloorContactConstraint as Frame;
@@ -34,7 +34,7 @@ impl MeshCollider {
         })
     }
 
-    fn resolve(&self, old: Vec3, p: Vec3, radius: f32) -> Option<(Vec3, Vec3)> {
+    pub(crate) fn resolve(&self, old: Vec3, p: Vec3, radius: f32) -> Option<(Vec3, Vec3)> {
         // Sweep the center to catch a fast crossing of even a zero-thickness sheet.
         let dp = p - old;
         if dp.length_squared() > 1e-14 {
@@ -185,8 +185,30 @@ pub fn sample_secondary_clip(
     cfg: &PhysicsSimConfig,
     proxy: Option<&MeshCollider>,
 ) -> Result<(Scene, ContactStats)> {
+    sample_secondary_clip_with_mode(
+        doc,
+        clip,
+        time_s,
+        body,
+        cfg,
+        proxy,
+        SkinningMode::LinearBlend,
+    )
+}
+
+/// Like [sample_secondary_clip], with explicit deformation mode. If skinning
+/// rejects a nonrigid DQ matrix, the physical state is not advanced.
+pub fn sample_secondary_clip_with_mode(
+    doc: &RigDocument,
+    clip: &AuthoredCurveClip,
+    time_s: f32,
+    body: &mut RigidState,
+    cfg: &PhysicsSimConfig,
+    proxy: Option<&MeshCollider>,
+    mode: SkinningMode,
+) -> Result<(Scene, ContactStats)> {
     proxy_for(cfg, proxy)?;
-    let mut scene = sample_authored_clip_scene(doc, clip, &[], time_s)?;
+    let mut scene = sample_authored_clip_scene_with_mode(doc, clip, &[], time_s, mode)?;
     let mut supports = Vec::new();
     for part in &scene.parts {
         let world = scene.world_matrix(&part.id)?;

@@ -184,6 +184,15 @@ pub fn apply_action_constraints(
 /// Local TRS channels relative to bind. Returned transforms are world matrices
 /// in parent-first skeleton order; a child's delay belongs to its own channels.
 pub fn authored_pose(s: &Skeleton, clip: &AuthoredCurveClip, time_s: f32) -> Result<Vec<Mat4>> {
+    let (sk, pose) = local_channels(s, clip, time_s)?;
+    pose_world_matrices(&sk, &pose)
+}
+
+fn local_channels(
+    s: &Skeleton,
+    clip: &AuthoredCurveClip,
+    time_s: f32,
+) -> Result<(Skeleton, BonePose)> {
     check(
         time_s.is_finite() && clip.duration_s.is_finite() && clip.duration_s >= 0.,
         "invalid clip time",
@@ -226,7 +235,7 @@ pub fn authored_pose(s: &Skeleton, clip: &AuthoredCurveClip, time_s: f32) -> Res
             )
         })
         .collect();
-    pose_world_matrices(&sk, &pose)
+    Ok((sk, pose))
 }
 
 /// Z-up constraint frame. During contact pin XY if an anchor was supplied;
@@ -261,6 +270,7 @@ fn deform_contacts(
     mut world: Vec<Mat4>,
     contacts: &[FloorContactConstraint],
     time_s: f32,
+    mode: SkinningMode,
 ) -> Result<Scene> {
     let mut order = Vec::new();
     let mut floor = 0f32;
@@ -287,7 +297,7 @@ fn deform_contacts(
             }
         }
     }
-    let mut scene = crate::rig::skin_world(doc, &world, SkinningMode::LinearBlend)?;
+    let mut scene = crate::rig::skin_world(doc, &world, mode)?;
     if !contacts.is_empty() {
         let mut min_y = f32::INFINITY;
         for part in &scene.parts {
@@ -312,11 +322,23 @@ pub fn apply_floor_contacts(
     contacts: &[FloorContactConstraint],
     time_s: f32,
 ) -> Result<Scene> {
+    apply_floor_contacts_with_mode(doc, pose, contacts, time_s, SkinningMode::LinearBlend)
+}
+
+/// Contact projection followed by either linear or dual-quaternion skinning.
+pub fn apply_floor_contacts_with_mode(
+    doc: &RigDocument,
+    pose: &BonePose,
+    contacts: &[FloorContactConstraint],
+    time_s: f32,
+    mode: SkinningMode,
+) -> Result<Scene> {
     deform_contacts(
         doc,
         pose_world_matrices(&doc.skeleton, pose)?,
         contacts,
         time_s,
+        mode,
     )
 }
 pub fn sample_authored_clip_scene(
@@ -325,10 +347,41 @@ pub fn sample_authored_clip_scene(
     contacts: &[FloorContactConstraint],
     time_s: f32,
 ) -> Result<Scene> {
+    sample_authored_clip_scene_with_mode(doc, clip, contacts, time_s, SkinningMode::LinearBlend)
+}
+
+/// Preserve cross sections under twist with dual quaternions for rigid
+/// joint matrices. Use linear blending when the clip animates scale.
+pub fn sample_authored_clip_scene_with_mode(
+    doc: &RigDocument,
+    clip: &AuthoredCurveClip,
+    contacts: &[FloorContactConstraint],
+    time_s: f32,
+    mode: SkinningMode,
+) -> Result<Scene> {
     deform_contacts(
         doc,
         authored_pose(&doc.skeleton, clip, time_s)?,
         contacts,
         time_s,
+        mode,
     )
+}
+
+/// Evaluate authored local channels first, refine all effectors jointly,
+/// then enforce contacts and deform once. Residuals describe the IK solve
+/// before any additional floor offset or subtree contact lock.
+pub fn sample_ik_clip_scene(
+    doc: &RigDocument,
+    clip: &AuthoredCurveClip,
+    chains: &[IkChain],
+    contacts: &[FloorContactConstraint],
+    time_s: f32,
+    mode: SkinningMode,
+) -> Result<(Scene, crate::MultiIkSolution)> {
+    let (sk, pose) = local_channels(&doc.skeleton, clip, time_s)?;
+    let solution = crate::solve_ik_chains(&sk, chains, &pose)?;
+    let world = pose_world_matrices(&sk, &solution.pose)?;
+    let scene = deform_contacts(doc, world, contacts, time_s, mode)?;
+    Ok((scene, solution))
 }

@@ -329,7 +329,7 @@ fn subdivide(t: &HalfEdgeMesh) -> Result<Mesh> {
     Ok(out)
 }
 
-fn noise(v: Vec3, seed: u32) -> f32 {
+pub(super) fn noise(v: Vec3, seed: u32) -> f32 {
     let a = v.floor();
     let u = v - a;
     // Quintic fade gives C2 continuity across lattice cell boundaries.

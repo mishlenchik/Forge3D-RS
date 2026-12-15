@@ -90,6 +90,15 @@ pub enum ShaderNode {
         jitter: f32,
         seed: u32,
     },
+    /// Scalar running bond in world metres. Project on XY for dominant Z,
+    /// ZY for dominant X, XZ for dominant Y. Mortar is zero; brick values
+    /// vary per cell in 0.72..=1 and feed a ramp or numeric socket.
+    Brick {
+        size_m: [f32; 2],
+        mortar_m: f32,
+        #[serde(default)]
+        seed: u32,
+    },
     CurvaturePointiness {
         gain: f32,
     },
@@ -130,13 +139,21 @@ impl ShaderNodeGraph {
                 ScalarSocket::Constant(x) => unit(x),
                 ScalarSocket::Node(ShaderNodeId(idx)) => matches!(
                     self.nodes[..index].get(idx as usize),
-                    Some(Noise { .. } | Voronoi { .. } | CurvaturePointiness { .. })
+                    Some(Noise { .. } | Voronoi { .. } | Brick { .. } | CurvaturePointiness { .. })
                 ),
             };
             let scale_ok = |x: f32| (1e-6..=1e6).contains(&x);
             let valid = match node {
                 Noise { scale, octaves, .. } => scale_ok(*scale) && (1..=16).contains(octaves),
                 Voronoi { scale, jitter, .. } => scale_ok(*scale) && unit(*jitter),
+                Brick {
+                    size_m, mortar_m, ..
+                } => {
+                    size_m.iter().all(|x| x.is_finite() && *x > 0.)
+                        && mortar_m.is_finite()
+                        && *mortar_m >= 0.
+                        && 2. * f64::from(*mortar_m) < f64::from(size_m[0].min(size_m[1]))
+                }
                 CurvaturePointiness { gain } => scale_ok(*gain),
                 ColorRamp { factor, stops } => {
                     scalar_ok(*factor)

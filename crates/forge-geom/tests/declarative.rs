@@ -212,3 +212,32 @@ fn decal_sampler_agrees_on_top_row_and_filters_in_linear_premultiplied_space() {
     assert_eq!(decal_sample(&d, Vec2::ZERO, Some(&image)), [0.; 4]);
     assert_eq!(decal_sample(&d, Vec2::ONE, None), [0.; 4]);
 }
+
+#[test]
+fn shallow_crossed_beams_use_their_actual_edge_normal() {
+    // The shortest translation follows the cross product of the long
+    // edges, not any world axis or individual face normal.
+    let outer = Quat::from_rotation_z(0.37) * Quat::from_rotation_x(-0.31);
+    for depth in [0.002, 0.008] {
+        let mut scene = pair(0.);
+        let angle = std::f32::consts::FRAC_PI_4;
+        let width = 0.2;
+        for (part, (size, rotate)) in scene.parts.iter_mut().zip([
+            (Vec3::new(3., width, width), Quat::from_rotation_x(angle)),
+            (Vec3::new(width, width, 3.), Quat::from_rotation_z(angle)),
+        ]) {
+            part.mesh = primitive(&Primitive::Box { size }).unwrap();
+            for p in &mut part.mesh.positions {
+                *p = outer * rotate * *p;
+            }
+        }
+        scene.parts[1].transform.translation = outer * Vec3::Y * (width * 2f32.sqrt() - depth);
+        let result = validation_diagnostics(&scene, 1e-5).unwrap();
+        assert_eq!(
+            result.report.surface_contacts.len(),
+            usize::from(depth < 0.005)
+        );
+        assert_eq!(result.intersections, usize::from(depth >= 0.005));
+        assert_eq!(diagnostics(&scene, 1e-5).unwrap().intersections, 1);
+    }
+}

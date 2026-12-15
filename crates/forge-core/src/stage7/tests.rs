@@ -214,3 +214,29 @@ fn telemetry_requires_rollback_and_complete_recovery() {
     report.trials[0].after_rollback_digest = "c".into();
     assert_eq!(report.recovered_count(), 2);
 }
+
+#[test]
+fn scene_body_rejects_invalid_or_ambiguous_inputs() {
+    let mut body = SceneBody::rigid("panel");
+    body.validate(4).unwrap();
+    assert!(body.validate(0).is_err());
+    body.pinned_vertices = vec![0];
+    assert!(body.validate(4).is_err());
+    body.kind = SceneBodyKind::Cloth;
+    body.validate(4).unwrap();
+    for pins in [vec![0, 0], vec![0, 4], vec![u32::MAX]] {
+        body.pinned_vertices = pins;
+        assert!(body.validate(4).is_err());
+    }
+    body.pinned_vertices = vec![];
+    for mass in [0., -1., f32::NAN, f32::INFINITY] {
+        body.mass_kg = mass;
+        assert!(body.validate(4).is_err());
+    }
+    body.mass_kg = 1.;
+    body.velocity_m_s = Vec3::NAN;
+    assert!(body.validate(4).is_err());
+    body.velocity_m_s = Vec3::ZERO;
+    body.part = "  ".into();
+    assert!(body.validate(4).is_err());
+}

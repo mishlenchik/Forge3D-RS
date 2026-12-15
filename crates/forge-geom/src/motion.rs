@@ -269,3 +269,58 @@ pub fn solve_ik(s: &Skeleton, chain: &IkChain, pose: &BonePose) -> Result<BonePo
     solve_fk(s, &solved)?;
     Ok(solved)
 }
+
+/// Rebind selected deformable parts in the skeleton's world bind frame.
+/// Existing assignments outside the selection are untouched. All weights
+/// are prepared before publication, including for mirrored instances.
+pub fn auto_skin_parts(
+    doc: &mut RigDocument,
+    parts: &[String],
+    cfg: &SkinningConfig,
+) -> Result<()> {
+    cfg.validate()?;
+    check((1..=256).contains(&parts.len()), "invalid skin selection")?;
+    let mut updates = std::collections::BTreeMap::new();
+    let mut remaining = 6_000_000usize;
+    let mut diffusion = 180_000_000usize;
+    for id in parts {
+        check(!updates.contains_key(id), "duplicate skin selection")?;
+        let mut matches = doc.scene.parts.iter().filter(|p| p.id == *id);
+        let part = matches
+            .next()
+            .ok_or_else(|| ForgeError(format!("unknown skin part {id}")))?;
+        check(matches.next().is_none(), "ambiguous skin part")?;
+        let n = part
+            .mesh
+            .positions
+            .len()
+            .saturating_mul(doc.skeleton.bones.len());
+        remaining = remaining
+            .checked_sub(n)
+            .ok_or_else(|| ForgeError("scene binding budget exceeded".into()))?;
+        if cfg.method == SkinningMethod::Heat {
+            diffusion = diffusion
+                .checked_sub(n.saturating_mul(usize::from(cfg.iterations)))
+                .ok_or_else(|| ForgeError("scene diffusion budget exceeded".into()))?;
+        }
+        let world = doc.scene.world_matrix(id)?;
+        check(
+            world.is_finite() && world.inverse().is_finite(),
+            "singular skin transform",
+        )?;
+        let mut mesh = part.mesh.clone();
+        mesh.normals.clear();
+        mesh.uvs.clear();
+        for v in &mut mesh.positions {
+            *v = world.transform_point3(*v);
+        }
+        if world.determinant() < 0. {
+            for f in &mut mesh.faces {
+                f.reverse();
+            }
+        }
+        updates.insert(id.clone(), auto_skin_mesh(&mesh, &doc.skeleton, cfg)?);
+    }
+    doc.skins.extend(updates);
+    Ok(())
+}
