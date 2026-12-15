@@ -5,6 +5,7 @@ mod bake;
 mod drawing;
 #[cfg(feature = "gpu")]
 mod gpu;
+mod limits;
 mod mesh;
 mod paint;
 pub use drawing::motion::{checkpoint_strip, render_animation_strip, StripReport};
@@ -114,6 +115,17 @@ pub fn render_diagnostic_sheet_with_overlays(
         overlays,
         RenderOverlayMode::DiagnosticViewport,
     )
+}
+
+/// Diagnostic overlay path for clients that also report the actual backend
+/// and label coverage. Page selection is reserved for unmodified sheets.
+pub fn render_overlays_with_backend(
+    scene: &Scene,
+    path: &Path,
+    options: &RenderOptions,
+    overlays: &SculptOverlays,
+) -> Result<(Backend, usize)> {
+    sheet_backend(scene, path, options, Some(overlays), 1)
 }
 
 /// Clean presentation removes all viewport geometry before drawing any of the
@@ -352,11 +364,7 @@ pub fn render_skin_weights(
 }
 
 fn validate_single(options: &RenderOptions) -> Result<()> {
-    validate_size(options)?;
-    if u64::from(options.width) * u64::from(options.height) > 12_000_000 {
-        return Err(ForgeError("single view limited to 12 MP".into()));
-    }
-    Ok(())
+    options.validate_sheet(true)
 }
 
 /// World-space target, resolved from a part, named region, joint, or stroke
@@ -434,13 +442,7 @@ pub fn render_closeup_with_backend(
 }
 
 fn validate_size(options: &RenderOptions) -> Result<()> {
-    let (w, h) = (options.width, options.height);
-    if w < 640 || h < 480 || w > 8192 || h > 8192 || u64::from(w) * u64::from(h) > 24_000_000 {
-        return Err(ForgeError(
-            "sheet dimensions require at least 640x480, at most 8192 per side and 24 MP".into(),
-        ));
-    }
-    Ok(())
+    options.validate_sheet(false)
 }
 fn save_png(path: &Path, options: &RenderOptions, rgb: &[u8]) -> Result<()> {
     let (w, h) = (options.width, options.height);
@@ -489,19 +491,9 @@ pub fn render_beauty_sampled(
     camera: Option<&str>,
     samples: Option<u32>,
 ) -> Result<(Backend, u32)> {
-    validate_single(options)?;
-    let pixels = options.width * options.height;
-    let samples = samples.unwrap_or(if pixels <= 530_000 { 4 } else { 1 });
-    if !matches!(samples, 1 | 4) {
-        return Err(ForgeError("beauty samples must be 1 or 4".into()));
-    }
-    if samples == 4 && pixels > 3_000_000 {
-        return Err(ForgeError(
-            "four-sample beauty limited to 3 MP output".into(),
-        ));
-    }
+    let samples = options.validate_beauty(samples)?;
     let mut studio = studio::Studio::new();
-    let rgb = beauty_pixels(scene, options, camera, &mut studio, Some(samples))?;
+    let rgb = beauty_pixels(scene, options, camera, &mut studio, samples)?;
     save_png(path, options, &rgb)?;
     Ok((studio.backend(), samples))
 }
@@ -510,9 +502,8 @@ fn beauty_pixels(
     options: &RenderOptions,
     camera: Option<&str>,
     studio: &mut studio::Studio,
-    samples: Option<u32>,
+    samples: u32,
 ) -> Result<Vec<u8>> {
-    validate_single(options)?;
     let model = mesh::Model::new(scene)?;
     Ok(raster::scene::draw_sampled(
         &model,
@@ -521,7 +512,7 @@ fn beauty_pixels(
         studio,
         camera,
         false,
-        samples,
+        Some(samples),
     )?
     .rgb)
 }
@@ -539,8 +530,9 @@ pub fn render_native_beauty_on(
         if vendor == 0 || device_name.trim().is_empty() {
             return Err(ForgeError("expected GPU vendor and model".into()));
         }
+        let samples = options.validate_beauty(None)?;
         let mut studio = studio::Studio::hardware(Some((vendor, device_name)))?;
-        let rgb = beauty_pixels(scene, options, camera, &mut studio, None)?;
+        let rgb = beauty_pixels(scene, options, camera, &mut studio, samples)?;
         let info = studio.verified_hardware()?;
         save_png(path, options, &rgb)?;
         Ok(info)

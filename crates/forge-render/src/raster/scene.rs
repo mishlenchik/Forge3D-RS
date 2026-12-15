@@ -455,7 +455,7 @@ fn draw_internal(
     };
     let y0 = (height - fh) / 2;
     let ss = match samples {
-        Some(4) if fw * fh > 3_000_000 => {
+        Some(4) if (fw * fh) as u64 > crate::limits::FOUR_SAMPLE_PIXELS => {
             return Err(ForgeError(
                 "four-sample beauty limited to 3 MP output".into(),
             ))
@@ -463,7 +463,7 @@ fn draw_internal(
         Some(4) => 2,
         Some(1) => 1,
         Some(_) => return Err(ForgeError("beauty samples must be 1 or 4".into())),
-        None if fw * fh <= 530_000 => 2,
+        None if (fw * fh) as u64 <= crate::limits::AUTO_FOUR_SAMPLE_PIXELS => 2,
         None => 1,
     };
     let (w, h) = (fw * ss, fh * ss);
