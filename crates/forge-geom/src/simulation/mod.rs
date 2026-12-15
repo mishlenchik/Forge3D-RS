@@ -7,7 +7,7 @@ mod elastic;
 mod estimate;
 mod rigid;
 mod step;
-use crate::{check, evaluate_fcurve, topology, HalfEdgeMesh, KernelDiagnostic, MeshCollider};
+use crate::{check, topology, CurveSampler, HalfEdgeMesh, KernelDiagnostic, MeshCollider};
 use elastic::{surface::SurfaceContacts, Elastic};
 pub use estimate::{preflight_scene_motion, preflight_scene_motion_detailed, SimulationEstimate};
 use forge_core::{
@@ -105,19 +105,14 @@ impl Drive {
         self.0.iter().any(Option::is_some)
     }
 
-    fn sample(
-        &self,
-        time: f32,
-        bindings: &[AnimationCurveBinding],
-    ) -> Solve<Option<(DVec3, DQuat)>> {
+    fn sample(&self, time: f32, curves: &[CurveSampler<'_>]) -> Solve<Option<(DVec3, DQuat)>> {
         if !self.active() {
             return Ok(None);
         }
         let mut values = [0f64; 6];
         for (i, id) in self.0.iter().enumerate() {
             if let Some(j) = id {
-                values[i] =
-                    f64::from(Stage::Curve(*j).check(evaluate_fcurve(&bindings[*j].curve, time))?);
+                values[i] = f64::from(Stage::Curve(*j).check(curves[*j].sample(time))?);
             }
         }
         let [x, y, z, rx, ry, rz] = values;
@@ -294,7 +289,6 @@ pub fn simulate_scene_motion_detailed(
             dt,
             time: (f64::from(k) * dt) as f32,
             config,
-            bindings,
             proxy: proxy.as_ref(),
         };
         step.advance(&mut plan, &mut surfaces, &mut report)

@@ -13,89 +13,110 @@ fn noise(ix: i64, seed: u64) -> f32 {
     ((x ^ (x >> 31)) >> 40) as f32 * (2.0 / 16_777_215.) - 1.
 }
 
-fn cubic(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+fn cubic(a: f64, b: f64, c: f64, d: f64, t: f64) -> f64 {
     let u = 1. - t;
     u * u * (u * a + 3. * t * b) + t * t * (3. * u * c + t * d)
 }
 
-fn sample(keys: &[CurveKey], time: f32) -> Result<f32> {
-    let i = keys.partition_point(|k| k.time_s <= time);
+/// Time is local to the active span. Evaluating the cubic in absolute f32
+/// seconds can move a midpoint by almost a quarter of the value range.
+fn sample(keys: &[CurveKey], time: f64) -> f32 {
+    let i = keys.partition_point(|k| f64::from(k.time_s) <= time);
     if i == 0 {
-        return Ok(keys[0].value);
+        return keys[0].value;
     }
     let a = &keys[i - 1];
-    if i == keys.len() || a.interpolation == CurveInterpolation::Stepped || time == a.time_s {
-        return Ok(a.value);
+    let start = f64::from(a.time_s);
+    if i == keys.len() || a.interpolation == CurveInterpolation::Stepped || time == start {
+        return a.value;
     }
     let d = &keys[i];
-    let third = (d.time_s - a.time_s) / 3.;
-    let b = a.out_handle.unwrap_or(Vec2::new(a.time_s + third, a.value));
-    let c = d.in_handle.unwrap_or(Vec2::new(d.time_s - third, d.value));
-    check(
-        a.time_s <= b.x && b.x <= c.x && c.x <= d.time_s,
-        "non-monotone Bezier handle times",
-    )?;
-    // Invert x(t) rather than treating elapsed time as the Bezier parameter.
-    let (mut lo, mut hi) = (0., 1.);
-    for _ in 0..28 {
-        let t = (lo + hi) * 0.5;
-        if cubic(a.time_s, b.x, c.x, d.time_s, t) < time {
-            lo = t
-        } else {
-            hi = t
+    let elapsed = time - start;
+    let span = f64::from(d.time_s) - start;
+    let (b, c) = a.segment_handles(d);
+    let t = if a.out_handle.is_none() && d.in_handle.is_none() {
+        // Canonical controls at 1/3 and 2/3 make x(t) exactly linear.
+        elapsed / span
+    } else {
+        let (mut lo, mut hi) = (0., 1.);
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            if cubic(0., b.x - start, c.x - start, span, mid) < elapsed {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
         }
-    }
-    Ok(cubic(a.value, b.y, c.y, d.value, (lo + hi) * 0.5))
+        (lo + hi) * 0.5
+    };
+    cubic(f64::from(a.value), b.y, c.y, f64::from(d.value), t) as f32
 }
 
-/// Stepped keys hold until the next key. Time modifiers run before value
-/// modifiers, so independent noise does not repeat at each cycle boundary.
-pub fn evaluate_fcurve(curve: &AnimationCurve, time_s: f32) -> Result<f32> {
-    let k = &curve.keys;
-    check(
-        !k.is_empty()
-            && time_s.is_finite()
-            && k.iter().all(|x| {
-                x.time_s.is_finite()
-                    && x.value.is_finite()
-                    && x.in_handle.is_none_or(|h| h.is_finite())
-                    && x.out_handle.is_none_or(|h| h.is_finite())
-            })
-            && k.windows(2).all(|w| w[0].time_s < w[1].time_s),
-        "invalid curve, time or key order",
-    )?;
-    let a = k[0].time_s;
-    let b = k[k.len() - 1].time_s;
-    let mut time = time_s;
-    let mut offset = 0.;
-    for m in &curve.modifiers {
-        match *m {
-            CurveModifier::Cycles { before, after } => {
-                if b > a && ((before && time < a) || (after && time > b)) {
-                    time = a + (time - a).rem_euclid(b - a);
+/// Vetted, immutable F-curve for repeated scrubbing or simulation. No key
+/// data is copied or cached by frame. A sample needs a binary search, not
+/// another validation walk over every key.
+#[derive(Debug, Clone, Copy)]
+pub struct CurveSampler<'a>(&'a AnimationCurve);
+
+impl<'a> CurveSampler<'a> {
+    pub fn new(curve: &'a AnimationCurve) -> Result<Self> {
+        Self::checked(curve).map_err(|e| ForgeError(e.message))
+    }
+
+    pub(crate) fn checked(
+        curve: &'a AnimationCurve,
+    ) -> std::result::Result<Self, KernelDiagnostic> {
+        curve.validate_detailed()?;
+        Ok(Self(curve))
+    }
+
+    pub(crate) fn lookup_work(self) -> u64 {
+        // One binary-search decision per level, plus the final comparison
+        // and the modifier walk. Validation belongs to preparation.
+        let levels = self.0.keys.len().next_power_of_two().ilog2();
+        u64::from(levels) + 1 + self.0.modifiers.len() as u64
+    }
+
+    /// Stepped keys hold until the next key. Cycles run on the time axis;
+    /// independent noise does not repeat at a cycle boundary.
+    pub fn sample(self, time_s: f32) -> Result<f32> {
+        check(time_s.is_finite(), "invalid curve, time or key order")?;
+        let k = &self.0.keys;
+        let (a, b) = (f64::from(k[0].time_s), f64::from(k[k.len() - 1].time_s));
+        let mut time = f64::from(time_s);
+        let mut offset = 0.;
+        for m in &self.0.modifiers {
+            match *m {
+                CurveModifier::Cycles { before, after } => {
+                    if b > a && ((before && time < a) || (after && time > b)) {
+                        time = a + (time - a).rem_euclid(b - a);
+                    }
+                }
+                CurveModifier::Noise {
+                    amplitude,
+                    frequency_hz,
+                    seed,
+                } => {
+                    let x = time_s * frequency_hz;
+                    check(x.is_finite(), "invalid curve noise")?;
+                    let ix = x.floor() as i64;
+                    let t = x - x.floor();
+                    let f = t * t * (3. - 2. * t);
+                    offset += amplitude
+                        * ((1. - f) * noise(ix, seed) + f * noise(ix.wrapping_add(1), seed));
                 }
             }
-            CurveModifier::Noise {
-                amplitude,
-                frequency_hz,
-                seed,
-            } => {
-                let x = time_s * frequency_hz;
-                check(
-                    x.is_finite() && frequency_hz > 0. && amplitude.is_finite() && amplitude >= 0.,
-                    "invalid curve noise",
-                )?;
-                let ix = x.floor() as i64;
-                let t = x - x.floor();
-                let f = t * t * (3. - 2. * t);
-                offset +=
-                    amplitude * ((1. - f) * noise(ix, seed) + f * noise(ix.wrapping_add(1), seed));
-            }
         }
+
+        let result = sample(k, time) + offset;
+        check(result.is_finite() && time.is_finite(), "curve overflow")?;
+        Ok(result)
     }
-    let result = sample(k, time)? + offset;
-    check(result.is_finite() && time.is_finite(), "curve overflow")?;
-    Ok(result)
+}
+
+/// Evaluate one sample. Use [CurveSampler] when sampling the same curve often.
+pub fn evaluate_fcurve(curve: &AnimationCurve, time_s: f32) -> Result<f32> {
+    CurveSampler::new(curve)?.sample(time_s)
 }
 
 /// Convert blocked poses to eased splines. Preserve all authored keys (including

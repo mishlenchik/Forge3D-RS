@@ -105,6 +105,11 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   locate simulation failures without preparing the request twice. It reports
   one-based steps and substeps, with zero-based pointers in caller order.
   Dynamic work errors can offer a shorter, already completed prefix.
+  Reuse `CurveSampler` for repeated F-curve evaluation. Active Bezier
+  spans validate handle order before simulation; a suggested JSON null
+  restores the nominal handle without changing the key time or value.
+  Time inversion uses span-local f64 coordinates. Simulation charges a
+  binary lookup and the modifier walk per substep, not a full key scan.
 - `auto_skin_parts` binds a selection in world space without replacing other
   assignments. `solve_ik_chains` seeds analytic/FABRIK chains and jointly
   refines up to 32 distinct effectors under joint limits. Inspect per-effector

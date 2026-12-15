@@ -2,9 +2,7 @@
 //! indices on failure, formatting human-readable diagnostics off the hot path.
 use super::{estimate::Plan, Rigid, SimulationReport, SurfaceContacts};
 use crate::{KernelDiagnostic, MeshCollider};
-use forge_core::{
-    AnimationCurveBinding, ForgeError, KernelSuggestion, PhysicsSimConfig, Result, SceneBody,
-};
+use forge_core::{ForgeError, KernelSuggestion, PhysicsSimConfig, Result, SceneBody};
 
 #[derive(Clone, Copy)]
 pub(super) enum Stage {
@@ -48,7 +46,7 @@ fn exhausted(work_limit: u64, overrun: usize, finished: u32, message: String) ->
 impl Failure {
     pub(super) fn diagnostic(
         self,
-        plan: &Plan,
+        plan: &Plan<'_>,
         bodies: &[SceneBody],
         k: u32,
         substeps: u32,
@@ -149,14 +147,13 @@ pub(super) struct Step<'a> {
     pub dt: f64,
     pub time: f32,
     pub config: &'a PhysicsSimConfig,
-    pub bindings: &'a [AnimationCurveBinding],
     pub proxy: Option<&'a MeshCollider>,
 }
 
 impl Step<'_> {
     pub(super) fn advance(
         &self,
-        plan: &mut Plan,
+        plan: &mut Plan<'_>,
         surfaces: &mut SurfaceContacts,
         report: &mut SimulationReport,
     ) -> Solve<()> {
@@ -164,21 +161,21 @@ impl Step<'_> {
             rigid,
             elastic,
             budget,
+            curves,
             ..
         } = plan;
         let Self {
             dt,
             time,
             config,
-            bindings,
             proxy,
         } = *self;
         let gravity = config.gravity_m_s2.as_dvec3();
         for body in &mut *rigid {
-            body.predict(dt, gravity, body.driver.sample(time, bindings)?);
+            body.predict(dt, gravity, body.driver.sample(time, curves)?);
         }
         for body in &mut *elastic {
-            body.predict(dt, config, body.driver.sample(time, bindings)?);
+            body.predict(dt, config, body.driver.sample(time, curves)?);
         }
         Stage::SurfaceScan.check(surfaces.detect(elastic, budget))?;
         Rigid::sweep_pairs(rigid, dt, config, proxy, budget, report)?;

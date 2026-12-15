@@ -2,7 +2,7 @@
 //! stepping time. Preflight and execution deliberately share validation, body
 //! preparation and accounting so their acceptance criteria cannot drift.
 use super::{check_hierarchy, world_mesh, Budget, Drive, Elastic, Frame, HalfEdgeMesh, Rigid};
-use crate::{preflight::Forecast, topology, KernelDiagnostic};
+use crate::{preflight::Forecast, topology, CurveSampler, KernelDiagnostic};
 use forge_core::{
     AnimationCurveBinding, AnimationCurveChannel, KernelSuggestion, PhysicsSimConfig, Result,
     Scene, SceneBody, SceneBodyKind, Vec3,
@@ -76,7 +76,8 @@ pub(super) struct Selection {
     pub part: usize,
 }
 
-pub(super) struct Plan {
+pub(super) struct Plan<'a> {
+    pub curves: Vec<CurveSampler<'a>>,
     pub estimate: SimulationEstimate,
     pub ordered: Vec<Selection>,
     pub collider: Option<usize>,
@@ -95,7 +96,11 @@ fn limit(n: usize, max: usize, code: &'static str, path: &str, hint: &str) -> Fo
     Ok(())
 }
 
-fn bind(driver: &mut Drive, i: usize, b: &AnimationCurveBinding) -> Forecast<()> {
+fn bind<'a>(
+    driver: &mut Drive,
+    i: usize,
+    b: &'a AnimationCurveBinding,
+) -> Forecast<CurveSampler<'a>> {
     let channel = match b.channel {
         AnimationCurveChannel::Translation { axis } => axis.vector().max_position(),
         AnimationCurveChannel::Rotation { axis } => axis.vector().max_position() + 3,
@@ -131,13 +136,9 @@ fn bind(driver: &mut Drive, i: usize, b: &AnimationCurveBinding) -> Forecast<()>
         &format!("{curve}/modifiers"),
         "reduce the number of curve modifiers",
     )?;
-    b.curve.validate().map_err(|e| {
-        KernelDiagnostic::new(
-            "simulation.invalid_curve",
-            curve,
-            e.0,
-            "use finite keys with strictly increasing times and valid modifiers",
-        )
+    CurveSampler::checked(&b.curve).map_err(|mut e| {
+        e.code = "simulation.invalid_curve";
+        e.under(&curve)
     })
 }
 
@@ -191,14 +192,14 @@ fn check_work(per_step: u64, steps: u32) -> Forecast<u32> {
     Ok(maximum)
 }
 
-pub(super) fn prepare(
+pub(super) fn prepare<'a>(
     scene: &Scene,
     bodies: &[SceneBody],
     steps: u32,
     config: &PhysicsSimConfig,
     collider: Option<&str>,
-    bindings: &[AnimationCurveBinding],
-) -> Forecast<Plan> {
+    bindings: &'a [AnimationCurveBinding],
+) -> Forecast<Plan<'a>> {
     config.validate_detailed().map_err(|e| e.under("/config"))?;
     if bodies.is_empty() || steps == 0 {
         return Err(KernelDiagnostic::new(
@@ -307,6 +308,7 @@ pub(super) fn prepare(
         None
     };
     let mut drives = BTreeMap::<&str, Drive>::new();
+    let mut curves = Vec::with_capacity(bindings.len());
     let mut curve_work = 0u64;
     for (i, b) in bindings.iter().enumerate() {
         if !selected.contains(b.target.as_str()) {
@@ -317,8 +319,9 @@ pub(super) fn prepare(
                 "use a part ID from the current simulation selection",
             ));
         }
-        bind(drives.entry(&b.target).or_default(), i, b)?;
-        curve_work += (b.curve.keys.len() + b.curve.modifiers.len()) as u64;
+        let prepared = bind(drives.entry(b.target.as_str()).or_default(), i, b)?;
+        curve_work += prepared.lookup_work();
+        curves.push(prepared);
     }
 
     // Check every request and the base work quota before constructing any
@@ -518,6 +521,7 @@ pub(super) fn prepare(
     // Reserving the entire estimate here would double-charge those checks.
     let budget = Budget::new((WORK - base * u64::from(steps)) as usize);
     Ok(Plan {
+        curves,
         estimate,
         ordered,
         collider,

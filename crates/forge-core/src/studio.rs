@@ -440,39 +440,7 @@ pub struct AnimationCurve {
     pub keys: Vec<CurveKey>,
     pub modifiers: Vec<CurveModifier>,
 }
-impl AnimationCurve {
-    pub fn validate(&self) -> Result<()> {
-        if self.keys.is_empty()
-            || self.keys.iter().any(|k| {
-                !k.time_s.is_finite()
-                    || !k.value.is_finite()
-                    || [k.in_handle, k.out_handle]
-                        .into_iter()
-                        .flatten()
-                        .any(|h| !h.is_finite())
-            })
-            || self.keys.windows(2).any(|p| p[0].time_s >= p[1].time_s)
-            || self.modifiers.iter().any(|m| match *m {
-                CurveModifier::Cycles { .. } => false,
-                CurveModifier::Noise {
-                    amplitude,
-                    frequency_hz,
-                    ..
-                } => {
-                    !amplitude.is_finite()
-                        || amplitude < 0.0
-                        || !frequency_hz.is_finite()
-                        || frequency_hz <= 0.0
-                }
-            })
-        {
-            return Err(ForgeError(
-                "invalid animation curve keys, times, handles, or modifiers".into(),
-            ));
-        }
-        Ok(())
-    }
-}
+mod curve;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
