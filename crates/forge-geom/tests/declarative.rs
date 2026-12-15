@@ -1,3 +1,5 @@
+#[path = "declarative/contact_precision.rs"]
+mod contact_precision;
 use forge_core::{
     Aabb, Bone, BonePose, ContactRole, DecalFace, DecalImage, DecalPattern, Mat4, Part, Quat,
     Scene, Skeleton, SurfaceDecal, Transform, Vec2, Vec3,

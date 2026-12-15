@@ -1,6 +1,8 @@
+mod world;
 use super::*;
 use forge_core::{Aabb, Mat4, Scene};
 use std::collections::VecDeque;
+pub(crate) use world::{Bounds64, Worlds};
 /// Oriented bounds with three orthonormal unit axes.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Obb {
@@ -85,17 +87,20 @@ pub struct SpatialReport {
 pub fn spatial_report(scene: &Scene, tolerance: f32) -> Result<SpatialReport> {
     valid_tolerance(tolerance)?;
     let mut entries = vec![];
+    let mut worlds = Worlds::new(scene);
     for p in &scene.parts {
         if p.mesh.positions.is_empty() {
             continue;
         }
-        let world = scene.world_matrix(&p.id)?;
-        let obb = Obb::from_mesh(&p.mesh, world)?;
-        let bounds = Aabb::from_points(p.mesh.positions.iter().map(|&v| world.transform_point3(v)))
-            .ok_or_else(|| ForgeError("nonfinite bounds".into()))?;
-        entries.push((p.id.as_str(), bounds, obb));
+        let world = worlds.matrix(&p.id)?;
+        let points = p
+            .mesh
+            .positions
+            .iter()
+            .map(|p| world.transform_point3(p.as_dvec3()));
+        entries.push((p.id.as_str(), Bounds64::fit(world, points)?));
     }
-    report_with(entries, tolerance, |_, _, d| Some(d > tolerance))
+    report_with(entries, tolerance, |_, _, d| Some(d > f64::from(tolerance)))
 }
 
 pub(crate) fn valid_tolerance(tolerance: f32) -> Result<()> {
@@ -106,23 +111,24 @@ pub(crate) fn valid_tolerance(tolerance: f32) -> Result<()> {
 }
 
 pub(crate) fn report_with(
-    mut entries: Vec<(&str, Aabb, Obb)>,
+    mut entries: Vec<(&str, Bounds64)>,
     tolerance: f32,
-    mut narrow: impl FnMut(&str, &str, f32) -> Option<bool>,
+    mut narrow: impl FnMut(&str, &str, f64) -> Option<bool>,
 ) -> Result<SpatialReport> {
     entries.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x).then(a.0.cmp(b.0)));
     let mut report = SpatialReport::default();
     let mut adjacent = vec![vec![]; entries.len()];
-    let t = Vec3::splat(tolerance);
-    for (i, &(id, a, obb)) in entries.iter().enumerate() {
-        for (j, &(other, b, box_b)) in entries.iter().enumerate().skip(i + 1) {
+    let tolerance = f64::from(tolerance);
+    let t = glam::DVec3::splat(tolerance);
+    for (i, &(id, a)) in entries.iter().enumerate() {
+        for (j, &(other, b)) in entries.iter().enumerate().skip(i + 1) {
             if b.min.x > a.max.x + tolerance {
                 break;
             }
             if (a.max + t).cmplt(b.min).any() || (b.max + t).cmplt(a.min).any() {
                 continue;
             }
-            let d = obb.penetration(&box_b);
+            let d = a.penetration(&b);
             if d < -tolerance {
                 continue;
             }
