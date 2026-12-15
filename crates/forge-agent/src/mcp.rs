@@ -76,11 +76,11 @@ pub(crate) fn enum_of(v: &[&str]) -> Value {
         ("enum", Value::Array(v.iter().map(|s| text(s)).collect())),
     ])
 }
-fn tagged(tag: &str, keys: &[(&str, Value)], required: &[&str]) -> Value {
+fn tagged<const N: usize>(tag: &str, keys: [(&str, Value); N], required: &[&str]) -> Value {
     let mut obj = serde_json::Map::new();
     obj.insert("type".into(), object([("const", text(tag))]));
     for (k, v) in keys {
-        obj.insert((*k).into(), v.clone());
+        obj.insert(k.into(), v);
     }
     let names = std::iter::once("type")
         .chain(required.iter().copied())
@@ -89,10 +89,10 @@ fn tagged(tag: &str, keys: &[(&str, Value)], required: &[&str]) -> Value {
 }
 fn primitive_schema() -> Value {
     let mut variants = vec![
-        tagged("box", &[("size", vecn(3))], &["size"]),
+        tagged("box", [("size", vecn(3))], &["size"]),
         tagged(
             "uv_sphere",
-            &[
+            [
                 ("radius", number()),
                 ("segments", integer()),
                 ("rings", integer()),
@@ -101,12 +101,12 @@ fn primitive_schema() -> Value {
         ),
         tagged(
             "icosphere",
-            &[("radius", number()), ("subdivisions", integer())],
+            [("radius", number()), ("subdivisions", integer())],
             &["radius"],
         ),
         tagged(
             "cylinder",
-            &[
+            [
                 ("radius", number()),
                 ("height", number()),
                 ("segments", integer()),
@@ -115,7 +115,7 @@ fn primitive_schema() -> Value {
         ),
         tagged(
             "cone",
-            &[
+            [
                 ("radius", number()),
                 ("top_radius", number()),
                 ("height", number()),
@@ -125,7 +125,7 @@ fn primitive_schema() -> Value {
         ),
         tagged(
             "torus",
-            &[
+            [
                 ("major_radius", number()),
                 ("minor_radius", number()),
                 ("segments", integer()),
@@ -135,7 +135,7 @@ fn primitive_schema() -> Value {
         ),
         tagged(
             "lathe",
-            &[
+            [
                 ("profile", json!({"type":"array","items":vecn(2)})),
                 ("segments", integer()),
             ],
@@ -143,7 +143,7 @@ fn primitive_schema() -> Value {
         ),
         tagged(
             "lathe_open",
-            &[
+            [
                 ("profile", json!({"type":"array","items":vecn(2)})),
                 ("segments", integer()),
             ],
@@ -151,7 +151,7 @@ fn primitive_schema() -> Value {
         ),
         tagged(
             "sweep",
-            &[
+            [
                 ("profile", json!({"type":"array","items":vecn(2)})),
                 ("path", json!({"type":"array","items":vecn(3)})),
             ],
@@ -159,7 +159,7 @@ fn primitive_schema() -> Value {
         ),
         tagged(
             "loft",
-            &[(
+            [(
                 "profiles",
                 json!({"type":"array","items":{"type":"array","items":vecn(3)}}),
             )],
@@ -182,26 +182,26 @@ fn modifier_schema() -> Value {
     let edges = json!({"type":"array","items":edge.clone()});
     let axis = enum_of(&["x", "y", "z"]);
     one_of(vec![
-        tagged("bevel", &[("width", number())], &["width"]),
+        tagged("bevel", [("width", number())], &["width"]),
         tagged(
             "extrude_faces",
-            &[("faces", faces.clone()), ("distance", number())],
+            [("faces", faces.clone()), ("distance", number())],
             &["faces", "distance"],
         ),
         tagged(
             "extrude_edges",
-            &[("edges", edges), ("offset", vecn(3))],
+            [("edges", edges), ("offset", vecn(3))],
             &["edges", "offset"],
         ),
         tagged(
             "inset",
-            &[("faces", faces), ("amount", number())],
+            [("faces", faces), ("amount", number())],
             &["faces", "amount"],
         ),
-        tagged("subdivision", &[("levels", integer())], &[]),
+        tagged("subdivision", [("levels", integer())], &[]),
         tagged(
             "noise",
-            &[
+            [
                 ("amplitude", number()),
                 ("frequency", number()),
                 ("seed", integer()),
@@ -210,13 +210,13 @@ fn modifier_schema() -> Value {
         ),
         tagged(
             "normals",
-            &[("mode", enum_of(&["smooth", "flat", "angle_weighted"]))],
+            [("mode", enum_of(&["smooth", "flat", "angle_weighted"]))],
             &["mode"],
         ),
-        tagged("unwrap", &[("mode", enum_of(&["box", "angle"]))], &["mode"]),
+        tagged("unwrap", [("mode", enum_of(&["box", "angle"]))], &["mode"]),
         tagged(
             "bevel_limited",
-            &[
+            [
                 ("width", number()),
                 ("angle_degrees", number()),
                 (
@@ -228,7 +228,7 @@ fn modifier_schema() -> Value {
         ),
         tagged(
             "solidify",
-            &[
+            [
                 ("thickness", number()),
                 ("fill_rim", json!({"type":"boolean"})),
             ],
@@ -236,7 +236,7 @@ fn modifier_schema() -> Value {
         ),
         tagged(
             "mirror",
-            &[
+            [
                 ("axis", axis.clone()),
                 ("plane", number()),
                 ("weld", number()),
@@ -245,7 +245,7 @@ fn modifier_schema() -> Value {
         ),
         tagged(
             "array",
-            &[
+            [
                 (
                     "count",
                     json!({"type":"integer","minimum":1,"maximum":10000,"description":"Total placements, including the original."}),
@@ -260,9 +260,9 @@ fn modifier_schema() -> Value {
             ],
             &["count"],
         ),
-        tagged("catmull_clark", &[("levels", integer())], &[]),
-        tagged("weighted_normals", &[("angle_degrees", number())], &[]),
-        tagged("auto_smooth", &[("angle_degrees", number())], &[]),
+        tagged("catmull_clark", [("levels", integer())], &[]),
+        tagged("weighted_normals", [("angle_degrees", number())], &[]),
+        tagged("auto_smooth", [("angle_degrees", number())], &[]),
     ])
 }
 
@@ -279,18 +279,18 @@ fn placement_schema() -> Value {
     one_of(vec![
         tagged(
             "place_on_top_of",
-            &[
+            [
                 ("target", string()),
                 ("gap", number()),
                 ("center", json!({"type":"boolean"})),
             ],
             &["target"],
         ),
-        tagged("flush_with", &surface, &["target"]),
-        tagged("snap_to_surface", &surface, &["target"]),
+        tagged("flush_with", surface.clone(), &["target"]),
+        tagged("snap_to_surface", surface, &["target"]),
         tagged(
             "align_center",
-            &[
+            [
                 ("target", string()),
                 ("axes", json!({"type":"array","items":axis.clone()})),
             ],
@@ -298,7 +298,7 @@ fn placement_schema() -> Value {
         ),
         tagged(
             "mirror_across",
-            &[
+            [
                 ("target", string()),
                 ("axis", axis),
                 ("coordinate", number()),
@@ -335,10 +335,10 @@ fn style_schema() -> Value {
 }
 fn path_schema() -> Value {
     one_of(vec![
-        tagged("polyline", &[("points", arr(vecn(3)))], &["points"]),
-        tagged("spline", &[("points", arr(vecn(3)))], &["points"]),
-        tagged("rays", &[("rays", arr(ray_schema()))], &["rays"]),
-        tagged("uv", &[("points", arr(vecn(2)))], &["points"]),
+        tagged("polyline", [("points", arr(vecn(3)))], &["points"]),
+        tagged("spline", [("points", arr(vecn(3)))], &["points"]),
+        tagged("rays", [("rays", arr(ray_schema()))], &["rays"]),
+        tagged("uv", [("points", arr(vecn(2)))], &["points"]),
     ])
 }
 fn brush_schema() -> Value {
@@ -354,35 +354,35 @@ fn brush_schema() -> Value {
 }
 fn layer_schema() -> Value {
     one_of(vec![
-        tagged("create", &[], &[]),
+        tagged("create", [], &[]),
         tagged(
             "set_weight",
-            &[("weight", scalar_limits(0., 1.))],
+            [("weight", scalar_limits(0., 1.))],
             &["weight"],
         ),
-        tagged("mute", &[("muted", json!({"type":"boolean"}))], &["muted"]),
-        tagged("bake", &[], &[]),
-        tagged("delete", &[], &[]),
+        tagged("mute", [("muted", json!({"type":"boolean"}))], &["muted"]),
+        tagged("bake", [], &[]),
+        tagged("delete", [], &[]),
     ])
 }
 fn mask_schema() -> Value {
     one_of(vec![
-        tagged("clear", &[], &[]),
-        tagged("invert", &[], &[]),
-        tagged("blur", &[], &[]),
+        tagged("clear", [], &[]),
+        tagged("invert", [], &[]),
+        tagged("blur", [], &[]),
         tagged(
             "define_indices",
-            &[("indices", arr(integer()))],
+            [("indices", arr(integer()))],
             &["indices"],
         ),
         tagged(
             "define_bounds",
-            &[("min", vecn(3)), ("max", vecn(3))],
+            [("min", vecn(3)), ("max", vecn(3))],
             &["min", "max"],
         ),
-        tagged("from_mask", &[("threshold", number())], &[]),
-        tagged("activate", &[("replace", json!({"type":"boolean"}))], &[]),
-        tagged("delete", &[], &[]),
+        tagged("from_mask", [("threshold", number())], &[]),
+        tagged("activate", [("replace", json!({"type":"boolean"}))], &[]),
+        tagged("delete", [], &[]),
     ])
 }
 fn joint_schema() -> Value {
@@ -405,7 +405,7 @@ fn spatial_schema() -> Value {
     one_of(vec![
         tagged(
             "sample_surface",
-            &[
+            [
                 ("part", string()),
                 ("region", string()),
                 ("rays", arr(ray_schema())),
@@ -415,12 +415,12 @@ fn spatial_schema() -> Value {
         ),
         tagged(
             "measure_clearance",
-            &[("part", string()), ("other", string())],
+            [("part", string()), ("other", string())],
             &["part"],
         ),
         tagged(
             "slice_cross_section",
-            &[
+            [
                 ("part", string()),
                 ("axis", axis_schema()),
                 ("offset", number()),
@@ -431,14 +431,14 @@ fn spatial_schema() -> Value {
 }
 fn target_schema() -> Value {
     one_of(vec![
-        tagged("part", &[("id", string())], &["id"]),
+        tagged("part", [("id", string())], &["id"]),
         tagged(
             "region",
-            &[("part", string()), ("name", string())],
+            [("part", string()), ("name", string())],
             &["part", "name"],
         ),
-        tagged("joint", &[("id", string())], &["id"]),
-        tagged("last_stroke", &[], &[]),
+        tagged("joint", [("id", string())], &["id"]),
+        tagged("last_stroke", [], &[]),
     ])
 }
 fn overlays_schema() -> Value {
@@ -655,25 +655,25 @@ fn tool_list(query: ToolQuery<'_>) -> Vec<Value> {
         "set_environment",
         "Replace sky, HDRI, exposure and fog.",
         schema(
-            json!({"environment":recipe::environment()}),
+            object([("environment", recipe::environment())]),
             &["environment"]
         )
     );
     add!(
         "add_light",
         "Add a uniquely named point, directional or spot source.",
-        schema(json!({"light":recipe::light()}), &["light"])
+        schema(object([("light", recipe::light())]), &["light"])
     );
     add!(
         "set_camera",
         "Create or replace a named perspective camera.",
-        schema(json!({"camera":recipe::camera()}), &["camera"])
+        schema(object([("camera", recipe::camera())]), &["camera"])
     );
-    add!("apply_decal","Add a local face or UV mural to an existing part. PNG files must be under the session root.",schema(json!({"decal":recipe::decal()}),&["decal"]));
+    add!("apply_decal","Add a local face or UV mural to an existing part. PNG files must be under the session root.",schema(object([("decal",recipe::decal())]),&["decal"]));
     add!(
         "assign_shader_graph",
         "Bind or replace a typed shader graph on one material name or part ID.",
-        schema(json!({"binding":recipe::binding()}), &["binding"])
+        schema(object([("binding", recipe::binding())]), &["binding"])
     );
     add!(
         "offset_face_uv",
@@ -690,7 +690,20 @@ fn tool_list(query: ToolQuery<'_>) -> Vec<Value> {
         "create_part",
         "Create a real primitive, optionally parent it and place it relative to an existing part.",
         schema(
-            json!({"id":string(),"label":string(),"parent":string(),"contact_role":enum_of(&["structural","parent_child","surface_attached","decal"]),"surface_attached":{"type":"boolean"},"primitive":primitive_schema(),"transform":&*transform,"material":&*material,"placement":&*placement}),
+            object([
+                ("id", string()),
+                ("label", string()),
+                ("parent", string()),
+                (
+                    "contact_role",
+                    enum_of(&["structural", "parent_child", "surface_attached", "decal"])
+                ),
+                ("surface_attached", object([("type", text("boolean"))])),
+                ("primitive", primitive_schema()),
+                ("transform", (*transform).clone()),
+                ("material", (*material).clone()),
+                ("placement", (*placement).clone())
+            ]),
             &["id", "primitive"]
         )
     );
@@ -698,7 +711,11 @@ fn tool_list(query: ToolQuery<'_>) -> Vec<Value> {
         "transform_part",
         "Set local TRS and/or solve placement against an existing part in world space.",
         schema(
-            json!({"id":string(),"transform":&*transform,"placement":&*placement}),
+            object([
+                ("id", string()),
+                ("transform", (*transform).clone()),
+                ("placement", (*placement).clone())
+            ]),
             &["id"]
         )
     );
@@ -706,7 +723,7 @@ fn tool_list(query: ToolQuery<'_>) -> Vec<Value> {
         "apply_modifier",
         "Bake a geometry operator into the selected evaluated mesh and clear its live stack.",
         schema(
-            json!({"id":string(),"modifier":modifier_schema()}),
+            object([("id", string()), ("modifier", modifier_schema())]),
             &["id", "modifier"]
         )
     );
@@ -714,7 +731,7 @@ fn tool_list(query: ToolQuery<'_>) -> Vec<Value> {
         "add_modifier",
         "Append a live stage to the evaluated mesh. Reordering or removal replays the preserved base.",
         schema(
-            json!({"id":string(),"modifier":modifier_schema()}),
+            object([("id",string()),("modifier",modifier_schema())]),
             &["id", "modifier"]
         )
     );
@@ -752,7 +769,7 @@ fn tool_list(query: ToolQuery<'_>) -> Vec<Value> {
         "set_material",
         "Assign a builtin preset or linear PBR parameters.",
         schema(
-            json!({"id":string(),"material":&*material}),
+            object([("id", string()), ("material", (*material).clone())]),
             &["id", "material"]
         )
     );
@@ -1498,10 +1515,23 @@ pub fn serve(
 }
 
 fn serve_with_root(
-    mut reader: impl BufRead,
+    reader: impl BufRead,
     mut writer: impl Write,
     session: &mut Session,
     root: Option<&Path>,
+) -> Result<()> {
+    exchange(reader, session, root, |packet| {
+        write_json(&mut writer, packet)
+    })
+}
+
+/// The doctor consumes these same responses before dropping their schema
+/// trees. A writer failure must still stop the session before the next edit.
+fn exchange(
+    mut reader: impl BufRead,
+    session: &mut Session,
+    root: Option<&Path>,
+    mut emit: impl FnMut(&Value) -> Result<()>,
 ) -> Result<()> {
     let mut line = Vec::new();
     loop {
@@ -1513,10 +1543,7 @@ fn serve_with_root(
             break;
         }
         if n > MAX_LINE {
-            write_json(
-                &mut writer,
-                &failure(Value::Null, -32600, "message exceeds size limit"),
-            )?;
+            emit(&failure(Value::Null, -32600, "message exceeds size limit"))?;
             break;
         }
         if line.iter().all(u8::is_ascii_whitespace) {
@@ -1525,19 +1552,16 @@ fn serve_with_root(
         let raw: Value = match serde_json::from_slice(&line) {
             Ok(v) => v,
             Err(_) => {
-                write_json(&mut writer, &failure(Value::Null, -32700, "parse error"))?;
+                emit(&failure(Value::Null, -32700, "parse error"))?;
                 continue;
             }
         };
         let profile_before = session.toolset_profile;
         if let Some(result) = dispatch(raw, session, root)? {
-            write_json(&mut writer, &result)?;
+            emit(&result)?;
             if session.toolset_profile != profile_before {
-                write_json(
-                    &mut writer,
-                    &json!({"jsonrpc":"2.0",
-                    "method":"notifications/tools/list_changed"}),
-                )?;
+                emit(&json!({"jsonrpc":"2.0",
+                    "method":"notifications/tools/list_changed"}))?;
             }
         }
     }
@@ -1724,47 +1748,98 @@ pub fn doctor_schema_probe() -> Result<usize> {
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n",
         "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"inspect_scene\"}}"
     );
-    let mut written = Vec::new();
-    serve_with_root(
+    // Reuse one line buffer. Serialize every response with the production
+    // framing, but validate nested schemas in the actual dispatcher output.
+    // Parsing a second owned copy of every schema doubles peak allocations.
+    let mut written = Vec::with_capacity(128 * 1024);
+    let mut response = 0u32;
+    let mut count = 0usize;
+    exchange(
         std::io::Cursor::new(requests),
-        &mut written,
         &mut session,
         None,
+        |packet| {
+            response += 1;
+            written.clear();
+            write_json(&mut written, packet)?;
+            if response == 2 {
+                count = check_tool_list(packet, &written)?;
+            } else {
+                let reply: Value =
+                    serde_json::from_slice(&written).map_err(|e| err(e.to_string()))?;
+                if reply["jsonrpc"] != "2.0" || reply["id"] != response {
+                    return Err(err("MCP response envelope mismatch"));
+                }
+                match response {
+                    1 if reply["result"]["protocolVersion"] == VERSION => {}
+                    1 => return Err(err("MCP protocol negotiation failed")),
+                    3 if reply["result"]["isError"] == false
+                        && reply["result"]["structuredContent"]["qa_diagnostics"].is_object() => {}
+                    3 => return Err(err("MCP tools/call did not return structured QA")),
+                    _ => return Err(err("unexpected MCP probe response")),
+                }
+            }
+            Ok(())
+        },
     )?;
-    let mut packets = serde_json::Deserializer::from_slice(&written).into_iter::<Value>();
-    let mut read = || {
-        packets
-            .next()
-            .ok_or_else(|| err("MCP probe response missing"))?
-            .map_err(|e| err(e.to_string()))
-    };
-    if read()?["result"]["protocolVersion"] != VERSION {
-        return Err(err("MCP protocol negotiation failed"));
+    if response != 3 {
+        return Err(err("MCP probe response missing"));
     }
-    let list = read()?;
-    let schema = list["result"]["tools"]
+    Ok(count)
+}
+
+/// Walk the full in-memory tree and cross-check the serialized list by
+/// borrowed name and top-level schema type. The deserializer still consumes
+/// the entire wire record, rejecting truncated or malformed packets.
+fn check_tool_list(packet: &Value, encoded: &[u8]) -> Result<usize> {
+    use serde::Deserialize;
+    #[derive(Deserialize)]
+    struct Envelope<'a> {
+        jsonrpc: &'a str,
+        id: u32,
+        #[serde(borrow)]
+        result: List<'a>,
+    }
+    #[derive(Deserialize)]
+    struct List<'a> {
+        #[serde(borrow)]
+        tools: Vec<Entry<'a>>,
+    }
+    #[derive(Deserialize)]
+    struct Entry<'a> {
+        name: &'a str,
+        #[serde(borrow, rename = "inputSchema")]
+        input: Kind<'a>,
+    }
+    #[derive(Deserialize)]
+    struct Kind<'a> {
+        #[serde(rename = "type")]
+        kind: &'a str,
+    }
+    let wire: Envelope<'_> = serde_json::from_slice(encoded).map_err(|e| err(e.to_string()))?;
+    let schema = packet["result"]["tools"]
         .as_array()
         .ok_or_else(|| err("MCP tools/list did not return an array"))?;
-    if schema.len() != CORE_TOOLS.len()
+    if wire.jsonrpc != "2.0"
+        || wire.id != 2
+        || schema.len() != CORE_TOOLS.len()
+        || wire.result.tools.len() != schema.len()
         || !CORE_TOOLS
             .iter()
-            .all(|name| schema.iter().any(|s| s["name"] == *name))
+            .all(|name| wire.result.tools.iter().any(|s| s.name == *name))
     {
         return Err(err(
             "MCP tool schema names do not match the registered dispatcher",
         ));
     }
-    for entry in schema {
+    for (entry, emitted) in schema.iter().zip(wire.result.tools) {
+        if entry["name"] != emitted.name {
+            return Err(err("serialized MCP tool name mismatch"));
+        }
         check_schema(&entry["inputSchema"])?;
-        if entry["inputSchema"]["type"] != "object" {
+        if entry["inputSchema"]["type"] != "object" || emitted.input.kind != "object" {
             return Err(err("top-level MCP input schema is not an object"));
         }
-    }
-    let call = read()?;
-    if call["result"]["isError"] != false
-        || !call["result"]["structuredContent"]["qa_diagnostics"].is_object()
-    {
-        return Err(err("MCP tools/call did not return structured QA"));
     }
     Ok(schema.len())
 }
@@ -1829,6 +1904,45 @@ fn check_schema(s: &Value) -> Result<()> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+    #[test]
+    fn doctor_checks_both_schema_content_and_emitted_wire() {
+        let mut packet = success(
+            json!(2),
+            object([("tools", schemas(McpToolsetProfile::Core))]),
+        );
+        let mut wire = Vec::new();
+        write_json(&mut wire, &packet).unwrap();
+        assert_eq!(check_tool_list(&packet, &wire).unwrap(), CORE_TOOLS.len());
+        assert!(check_tool_list(&packet, &wire[..wire.len() / 2]).is_err());
+        let mut changed = packet.clone();
+        changed["result"]["tools"][0]["name"] = json!("different");
+        assert!(check_tool_list(&packet, &serde_json::to_vec(&changed).unwrap()).is_err());
+        changed["result"]["tools"][0]["name"] = packet["result"]["tools"][0]["name"].clone();
+        changed["result"]["tools"][0]["inputSchema"]["type"] = json!("array");
+        assert!(check_tool_list(&packet, &serde_json::to_vec(&changed).unwrap()).is_err());
+        packet["result"]["tools"][0]["inputSchema"]["properties"]["broken"] =
+            json!({"type":"inexistent"});
+        assert!(check_tool_list(&packet, &wire).is_err());
+    }
+
+    #[test]
+    fn failed_reply_stops_the_reader_before_the_next_request() {
+        let mut session = Session::new("no partial follow-up");
+        let input = concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n"
+        );
+        let mut reader = Cursor::new(input);
+        let mut called = 0;
+        let result = exchange(&mut reader, &mut session, None, |_| {
+            called += 1;
+            Err(err("test output unavailable"))
+        });
+        assert!(result.is_err());
+        assert_eq!(called, 1);
+        assert_eq!(reader.position() as usize, input.find('\n').unwrap() + 1);
+    }
+
     #[test]
     fn schema_probe_accepts_explicit_resets_but_rejects_invalid_variants() {
         assert!(check_schema(&one_of(vec![vecn(2), json!({"type":"null"})])).is_ok());

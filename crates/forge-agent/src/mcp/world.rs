@@ -29,22 +29,22 @@ fn node_schema() -> Value {
     one_of(vec![
         tagged(
             "primitive",
-            &[("primitive", primitive_schema())],
+            [("primitive", primitive_schema())],
             &["primitive"],
         ),
         tagged(
             "transform",
-            &[("input", index()), ("transform", recipe::transform())],
+            [("input", index()), ("transform", recipe::transform())],
             &["input", "transform"],
         ),
         tagged(
             "modifier",
-            &[("input", index()), ("modifier", modifier_schema())],
+            [("input", index()), ("modifier", modifier_schema())],
             &["input", "modifier"],
         ),
         tagged(
             "boolean",
-            &[
+            [
                 ("left", index()),
                 ("right", index()),
                 (
@@ -54,10 +54,10 @@ fn node_schema() -> Value {
             ],
             &["left", "right", "op"],
         ),
-        tagged("join", &[("inputs", list(index(), 1, 256))], &["inputs"]),
+        tagged("join", [("inputs", list(index(), 1, 256))], &["inputs"]),
         tagged(
             "spline_sweep",
-            &[
+            [
                 ("profile", list(vecn(2), 3, 256)),
                 ("path", list(vecn(3), 2, u32::MAX)),
                 ("subdivisions", integer_range(1, 128)),
@@ -66,12 +66,12 @@ fn node_schema() -> Value {
         ),
         tagged(
             "loft",
-            &[("profiles", list(list(vecn(3), 3, u32::MAX), 2, u32::MAX))],
+            [("profiles", list(list(vecn(3), 3, u32::MAX), 2, u32::MAX))],
             &["profiles"],
         ),
         tagged(
             "recursive",
-            &[
+            [
                 ("input", index()),
                 ("branches", list(recipe::transform(), 1, 32)),
                 ("depth", integer_range(0, 24)),
@@ -81,7 +81,7 @@ fn node_schema() -> Value {
         ),
         tagged(
             "city",
-            &[
+            [
                 ("input", index()),
                 ("grid", pair(integer_range(1, 100_000))),
                 ("spacing", pair(positive())),
@@ -92,7 +92,7 @@ fn node_schema() -> Value {
         ),
         tagged(
             "terrain",
-            &[
+            [
                 ("size", pair(positive())),
                 ("cells", pair(integer_range(1, 512))),
                 ("amplitude", json!({"type":"number","minimum":0})),
@@ -104,7 +104,7 @@ fn node_schema() -> Value {
         ),
         tagged(
             "scatter",
-            &[
+            [
                 ("surface", index()),
                 ("instance", index()),
                 ("count", integer_range(1, 100_000)),
@@ -206,12 +206,12 @@ fn binding() -> Value {
     let modifier = one_of(vec![
         tagged(
             "cycles",
-            &[("before", flag()), ("after", flag())],
+            [("before", flag()), ("after", flag())],
             &["before", "after"],
         ),
         tagged(
             "noise",
-            &[
+            [
                 ("amplitude", json!({"type":"number","minimum":0})),
                 ("frequency_hz", positive()),
                 ("seed", integer()),

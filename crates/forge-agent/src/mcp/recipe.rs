@@ -5,7 +5,12 @@ use super::*;
 pub const YAML_EXAMPLE: &str = include_str!("example.yaml");
 
 fn vector(n: u32, item: Value) -> Value {
-    json!({"type":"array","items":item,"minItems":n,"maxItems":n})
+    object([
+        ("type", text("array")),
+        ("items", item),
+        ("minItems", n.into()),
+        ("maxItems", n.into()),
+    ])
 }
 fn unit() -> Value {
     json!({"type":"number","minimum":0,"maximum":1})
@@ -114,8 +119,8 @@ pub(super) fn decal() -> Value {
 
 fn socket(constant: Value) -> Value {
     one_of(vec![
-        schema(json!({"constant":constant}), &["constant"]),
-        schema(json!({"node":integer_range(0,255)}), &["node"]),
+        schema(object([("constant", constant)]), &["constant"]),
+        schema(object([("node", integer_range(0, 255))]), &["node"]),
     ])
 }
 fn shader_nodes() -> Value {
@@ -129,7 +134,7 @@ fn shader_nodes() -> Value {
     one_of(vec![
         tagged(
             "noise",
-            &[
+            [
                 ("scale", scale.clone()),
                 ("octaves", integer_range(1, 16)),
                 ("seed", integer_range(0, u32::MAX)),
@@ -138,7 +143,7 @@ fn shader_nodes() -> Value {
         ),
         tagged(
             "voronoi",
-            &[
+            [
                 ("scale", scale.clone()),
                 ("jitter", unit()),
                 ("seed", integer_range(0, u32::MAX)),
@@ -147,7 +152,7 @@ fn shader_nodes() -> Value {
         ),
         tagged(
             "brick",
-            &[
+            [
                 (
                     "size_m",
                     vector(2, json!({"type":"number","exclusiveMinimum":0})),
@@ -160,35 +165,43 @@ fn shader_nodes() -> Value {
             ],
             &["size_m", "mortar_m"],
         ),
-        tagged("curvature_pointiness", &[("gain", scale)], &["gain"]),
+        tagged("curvature_pointiness", [("gain", scale)], &["gain"]),
         tagged(
             "color_ramp",
-            &[
+            [
                 ("factor", scalar.clone()),
                 (
                     "stops",
-                    json!({"type":"array","items":stop,"minItems":2,"maxItems":64}),
+                    object([
+                        ("type", text("array")),
+                        ("items", stop),
+                        ("minItems", 2.into()),
+                        ("maxItems", 64.into()),
+                    ]),
                 ),
             ],
             &["factor", "stops"],
         ),
         tagged(
             "principled_bsdf",
-            &[
+            [
                 ("base_color", color),
                 ("roughness", scalar.clone()),
                 ("metallic", scalar.clone()),
                 (
                     "subsurface",
                     schema(
-                        json!({"weight":scalar,"radius_m":vector(3,scalar_limits(0.,100.))}),
+                        object([
+                            ("weight", scalar.clone()),
+                            ("radius_m", vector(3, scalar_limits(0., 100.))),
+                        ]),
                         &["weight", "radius_m"],
                     ),
                 ),
                 (
                     "transmission",
                     schema(
-                        json!({"weight":scalar,"ior":scalar_limits(1.,4.)}),
+                        object([("weight", scalar), ("ior", scalar_limits(1., 4.))]),
                         &["weight", "ior"],
                     ),
                 ),
@@ -205,21 +218,31 @@ fn shader_nodes() -> Value {
 }
 pub(super) fn binding() -> Value {
     let world = schema(
-        json!({
-            "hdri_key":name(),"lighting_strength":scalar_limits(0.,1e6),
-            "camera_backdrop":socket(vector(3,unit()))
-        }),
+        object([
+            ("hdri_key", name()),
+            ("lighting_strength", scalar_limits(0., 1e6)),
+            ("camera_backdrop", socket(vector(3, unit()))),
+        ]),
         &["hdri_key", "lighting_strength", "camera_backdrop"],
     );
     let graph = schema(
-        json!({
-            "nodes":{"type":"array","items":shader_nodes(),"minItems":1,"maxItems":256},
-            "surface":integer_range(0,255),"world":world
-        }),
+        object([
+            (
+                "nodes",
+                object([
+                    ("type", text("array")),
+                    ("items", shader_nodes()),
+                    ("minItems", 1.into()),
+                    ("maxItems", 256.into()),
+                ]),
+            ),
+            ("surface", integer_range(0, 255)),
+            ("world", world),
+        ]),
         &["nodes", "surface", "world"],
     );
     let mut b = schema(
-        json!({"part":name(),"material":name(),"graph":graph}),
+        object([("part", name()), ("material", name()), ("graph", graph)]),
         &["graph"],
     );
     b["oneOf"] = json!([{"required":["part"]},{"required":["material"]}]);
