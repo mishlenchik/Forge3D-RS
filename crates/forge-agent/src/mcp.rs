@@ -1596,7 +1596,8 @@ fn preflight_result(id: Value, args: &Value, session: &Session) -> Value {
         session
             .preflight(&args["preflight"])
             .map_err(|e| e.under("/preflight"))
-    };
+    }
+    .map_err(|e| crate::EditDiagnostic::from(e).with_patch(args));
     let structured = match &result {
         Ok(estimate) => json!({"ok":true,"result":estimate}),
         Err(e) => {
@@ -1702,7 +1703,8 @@ fn dispatch(raw: Value, session: &mut Session, root: Option<&Path>) -> Result<Op
                     None => Err(diagnostic::failed(
                         "tool is unavailable in the in-memory probe",
                     )),
-                };
+                }
+                .map_err(|e| e.with_patch(&params["arguments"]));
                 // Tool discovery has no geometry dependency. On large imported
                 // scenes switching profiles cannot allocate QA BVHs or change
                 // the geometry-derived prompt context.

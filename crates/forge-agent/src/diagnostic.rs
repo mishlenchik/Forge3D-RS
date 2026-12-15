@@ -8,6 +8,7 @@ use serde_json::Value;
 use std::fmt;
 
 mod declaration;
+mod patch;
 mod shape;
 pub(crate) use declaration::Declaration;
 
@@ -24,6 +25,10 @@ pub struct EditDiagnostic {
     /// Bounded samples and complete counts for transactional QA failures.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub qa: Option<Box<Value>>,
+    /// Optional bounded JSON Patch. Review it against the original input.
+    /// All target-value tests precede any replacement; state is never edited.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_patch: Option<Box<[Value]>>,
 }
 
 impl EditDiagnostic {
@@ -64,6 +69,7 @@ impl From<KernelDiagnostic> for EditDiagnostic {
             command: None,
             op: None,
             qa: None,
+            suggested_patch: None,
         }
     }
 }

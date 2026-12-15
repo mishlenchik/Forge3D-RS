@@ -11,7 +11,7 @@ mod live;
 pub mod mcp;
 mod placement;
 mod preflight;
-pub use preflight::read_preflight;
+pub use preflight::{read_preflight, read_preflight_detailed};
 mod sha;
 mod spatial;
 mod studio;
@@ -1227,25 +1227,28 @@ fn read_source(path: &Path) -> DiagnosticResult<(SculptDocument, Option<Arc<Auth
                 "scene JSON/YAML exceeds the 64 MiB input limit",
             ));
         }
-        let v: serde_json::Value = if ext == "json" {
-            serde_json::from_slice(&bytes).map_err(|e| {
-                diagnostic::field(
-                    "input.json",
-                    "",
-                    format!("JSON: {e}"),
-                    "Check the reported line and column.",
-                )
-            })?
-        } else {
-            serde_yaml::from_slice(&bytes).map_err(|e| {
-                diagnostic::field(
-                    "input.yaml",
-                    "",
-                    format!("YAML: {e}"),
-                    "Check indentation and quoting near the reported location.",
-                )
-            })?
+        let decode_input = || -> DiagnosticResult<serde_json::Value> {
+            if ext == "json" {
+                serde_json::from_slice(&bytes).map_err(|e| {
+                    diagnostic::field(
+                        "input.json",
+                        "",
+                        format!("JSON: {e}"),
+                        "Check the reported line and column.",
+                    )
+                })
+            } else {
+                serde_yaml::from_slice(&bytes).map_err(|e| {
+                    diagnostic::field(
+                        "input.yaml",
+                        "",
+                        format!("YAML: {e}"),
+                        "Check indentation and quoting near the reported location.",
+                    )
+                })
+            }
         };
+        let v = decode_input()?;
         if v.get("commands").is_some() {
             let recipe: Recipe = serde_json::from_value(v).map_err(|e| {
                 diagnostic::field(
@@ -1262,7 +1265,17 @@ fn read_source(path: &Path) -> DiagnosticResult<(SculptDocument, Option<Arc<Auth
                 .enumerate()
             {
                 let result = s.execute_draft(cmd, u64::MAX);
-                result.map_err(|issue| issue.at(i, &op))?;
+                result.map_err(|issue| {
+                    let issue = issue.at(i, &op);
+                    // On success and for large inputs, don't keep a duplicate
+                    // raw command tree alive during geometry evaluation.
+                    if issue.detail.suggested_values.is_some() && bytes.len() <= 4 * 1024 * 1024 {
+                        if let Ok(raw) = decode_input() {
+                            return issue.with_patch(&raw);
+                        }
+                    }
+                    issue
+                })?;
             }
             let evaluated = s.document();
             recipe_authoring = Some(s.authoring);

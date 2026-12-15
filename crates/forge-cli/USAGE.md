@@ -63,6 +63,19 @@ Run `forge3d validate --diagnostics scene.yaml` to execute and validate the enti
 
 When present, `suggested_values` maps pointers to proposed replacements. Check the change against the intended design, edit a copy, then validate or preflight again. Neither an error nor its suggested values apply an edit.
 
+For compact, explicit numeric fields, `diagnostic.suggested_patch` also provides an optional JSON Patch (RFC 6902). For example, a unit box with a 1 m bevel in the second command can produce:
+
+```json
+[
+  {"op":"test","path":"/commands/1/modifier/width","value":1},
+  {"op":"replace","path":"/commands/1/modifier/width","value":0.25}
+]
+```
+
+Review the design change first. Run the patch on a private copy of the **same parsed input** (MCP: the arguments, not the JSON-RPC envelope). All tests precede all replacements. If any test fails, discard the patch and diagnose the current input again. A replacement may be an entire face selection or JSON `null` for a curve handle; do not turn it into a deletion. The guards cover those values only, not a reordered scene or changed revision. Validate the result again or submit it with `review_only:true` and the original `if_revision`. Do not pass a patch as a command or plan token.
+
+Forge3D does not apply suggestions. Patches are omitted for missing, overlapping or unsupported targets, arrays longer than 64 numbers, more than four changes, payloads over 4 KiB, and recipe files over 4 MiB. Local fixes need not resolve the next validation error.
+
 For example, a 1 m bevel on a 1 m cube collapses the edges. A standalone modifier preflight can inspect the current faces, so `modifier.clearance` may suggest `{"/preflight/modifier/width":0.25}` **in metres**. In a procedural graph the new faces do not exist at preflight time. Use a read-only review to evaluate them: look for `graph.modifier_clearance` and a path such as `/commands/0/graph/nodes/1/modifier/width`. Apply the proposed number to a copy of that exact request only if the smaller bevel suits the design. Review it again before asking for a commit token.
 
 ### Repair a curve without replacing keyframes

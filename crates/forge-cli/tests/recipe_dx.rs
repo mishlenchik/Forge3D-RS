@@ -413,6 +413,17 @@ fn diagnostics_allow_review_and_replay_of_real_scatter_failures() {
     assert_eq!(d["command"], 1);
     assert_eq!(d["path"], "/commands/0/graph/nodes/1");
     assert_eq!(d["suggested_values"].as_object().unwrap().len(), 2);
+    let mut stale = recipe.clone();
+    let last_test = d["suggested_patch"][1]["path"].as_str().unwrap();
+    *stale.pointer_mut(last_test).unwrap() = json!([1, 2]);
+    let unchanged = stale.clone();
+    assert!(!apply_reviewed_patch(&mut stale, d));
+    assert_eq!(
+        stale, unchanged,
+        "a late stale test must not partly edit the request"
+    );
+    let mut guarded = recipe.clone();
+    assert!(apply_reviewed_patch(&mut guarded, d));
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
         recipe.to_string(),
@@ -422,6 +433,7 @@ fn diagnostics_allow_review_and_replay_of_real_scatter_failures() {
     for (pointer, value) in d["suggested_values"].as_object().unwrap() {
         *recipe.pointer_mut(pointer).unwrap() = value.clone();
     }
+    assert_eq!(guarded, recipe);
     fs::write(dir.0.join("fixed.json"), recipe.to_string()).unwrap();
     let valid = dir.json(&["validate", "--diagnostics", "fixed.json"]);
     assert_eq!(valid["telemetry"]["triangle_count"], 12);
@@ -1059,6 +1071,19 @@ fn crossing_bezier_handles_return_replayable_null_repairs_in_every_call_shape() 
         );
         assert_eq!(diagnostic["path"], format!("{head}/0/out_handle/0"));
         let patches = diagnostic["suggested_values"].as_object().unwrap();
+        let patch = diagnostic["suggested_patch"].as_array().unwrap();
+        assert_eq!(patch.len(), 4);
+        assert_eq!(
+            patch[0],
+            json!({"op":"test","path":format!("{head}/0/out_handle"),"value":[0.95,0]})
+        );
+        assert_eq!(
+            patch[1],
+            json!({"op":"test","path":format!("{head}/1/in_handle"),"value":[0.05,1]})
+        );
+        assert!(patch[2..]
+            .iter()
+            .all(|op| op["op"] == "replace" && op.get("value") == Some(&Value::Null)));
         assert_eq!(patches.len(), 2);
         assert_eq!(
             patches.get(&format!("{head}/0/out_handle")),
@@ -1761,6 +1786,113 @@ fn incremental_appends_equal_exact_replay_after_removal_and_reordering() {
     assert_eq!(session.scene().parts[0].mesh, base);
 }
 
+/// Minimal model-side interpreter for the exact RFC 6902 subset we emit.
+/// The server never accepts a patch or mutates the failing request itself.
+fn apply_reviewed_patch(source: &mut Value, issue: &Value) -> bool {
+    let patch = issue["suggested_patch"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no patch: {issue}"));
+    let count = issue["suggested_values"].as_object().unwrap().len();
+    assert_eq!(patch.len(), count * 2);
+    let (tests, replacements) = patch.split_at(count);
+    for (test, replacement) in tests.iter().zip(replacements) {
+        assert_eq!(test["op"], "test");
+        assert_eq!(replacement["op"], "replace");
+        assert_eq!(test["path"], replacement["path"]);
+        let pointer = test["path"].as_str().unwrap();
+        assert_eq!(replacement["value"], issue["suggested_values"][pointer]);
+        if source.pointer(pointer) != Some(&test["value"]) {
+            return false;
+        }
+    }
+    for replacement in replacements {
+        let pointer = replacement["path"].as_str().unwrap();
+        *source.pointer_mut(pointer).unwrap() = replacement["value"].clone();
+    }
+    true
+}
+
+#[test]
+fn guarded_extrusion_repairs_are_reusable_across_yaml_and_mcp_without_invalidating_plans() {
+    let fixtures = [
+        (
+            json!({"type":"icosphere","radius":1,"subdivisions":1}),
+            json!({"type":"extrude_faces","faces":[0,1,1],"distance":0.18}),
+            "modifier.pinched_region",
+            "faces/1",
+            "faces",
+            json!([0, 1, 1, 3]),
+        ),
+        (
+            json!({"type":"torus","major_radius":1,"minor_radius":0.4,"segments":12,"sides":6}),
+            json!({"type":"extrude_faces","faces":(0..72).collect::<Vec<_>>(),"distance":0.9}),
+            "modifier.extrusion_distance",
+            "distance",
+            "distance",
+            json!(0.45_f32),
+        ),
+    ];
+    for (primitive, modifier, code, target, replacement, expected) in fixtures {
+        let dir = Scratch::new();
+        let mut rpc = RpcClient::start(&dir);
+        let base = json!({"op":"create_part","id":"source","primitive":primitive,
+            "transform":{"translation":[0,3,0]}});
+        let op = json!({"op":"apply_modifier","id":"source","modifier":modifier});
+        let source = json!({"commands":[base,op]});
+        let yaml = format!("commands:\n  - {base}\n  - {op}\n");
+        let path = dir.0.join("draft.yaml");
+        fs::write(&path, &yaml).unwrap();
+        let bad = dir.fail(&["validate", "--diagnostics", "draft.yaml"]);
+        let failed: Value = serde_json::from_slice(&bad.stdout).unwrap();
+        let issue = &failed["diagnostic"];
+        assert_eq!(issue["code"], code, "{issue}");
+        assert_eq!(issue["path"], format!("/commands/1/modifier/{target}"));
+        let field = format!("/commands/1/modifier/{replacement}");
+        let mut fixed = source.clone();
+        assert!(apply_reviewed_patch(&mut fixed, issue));
+        assert_eq!(fixed.pointer(&field), Some(&expected));
+        assert!(
+            !apply_reviewed_patch(&mut fixed, issue),
+            "an old patch cannot be replayed"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), yaml);
+        fs::write(dir.0.join("approved.json"), fixed.to_string()).unwrap();
+        let valid = dir.json(&["validate", "--diagnostics", "approved.json"]);
+        assert_eq!(valid["ok"], true, "{valid}");
+        let plan = rpc.plan(json!({"commands":[base]}));
+        let token = json!({"planHash":plan["result"]["planHash"]});
+        let mut review = json!({"commands":[base,op],"review_only":true,"if_revision":0});
+        let refused = rpc.plan(review.clone());
+        assert_eq!(refused["read_only"], true);
+        assert_eq!(
+            refused["diagnostic"]["suggested_patch"],
+            issue["suggested_patch"]
+        );
+        assert!(apply_reviewed_patch(&mut review, &refused["diagnostic"]));
+        let replay = rpc.plan(review);
+        assert_eq!(replay["ok"], true, "{replay}");
+        assert_eq!(
+            replay["result"]["candidate"]["triangle_count"],
+            valid["telemetry"]["triangle_count"]
+        );
+        assert_eq!(
+            rpc.tool("inspect_scene", json!({"view":"summary"}))["result"]["revision"],
+            0
+        );
+        assert_eq!(rpc.plan(token)["ok"], true);
+        let mut direct = json!({"id":"source","modifier":modifier});
+        let denied = rpc.tool("apply_modifier", direct.clone());
+        assert_eq!(denied["diagnostic"]["path"], format!("/modifier/{target}"));
+        assert!(apply_reviewed_patch(&mut direct, &denied["diagnostic"]));
+        assert_eq!(direct["modifier"], fixed["commands"][1]["modifier"]);
+        assert_eq!(rpc.tool("apply_modifier", direct)["ok"], true);
+        assert_eq!(
+            rpc.tool("inspect_scene", json!({"view":"summary"}))["result"]["revision"],
+            2
+        );
+    }
+}
+
 #[test]
 fn metric_repairs_target_only_the_offending_width_and_need_explicit_replay() {
     let dir = Scratch::new();
@@ -1780,6 +1912,9 @@ fn metric_repairs_target_only_the_offending_width_and_need_explicit_replay() {
         assert_eq!(d["code"], code, "{packet}");
         assert_eq!(d["path"], path);
         assert_eq!(d["suggested_values"], json!({(path):0.25}));
+        let mut guarded = original.clone();
+        assert!(apply_reviewed_patch(&mut guarded, d));
+        assert_eq!(guarded.pointer(path), Some(&json!(0.25)));
         let width = original.pointer_mut(path).unwrap();
         assert_eq!(*width, 1);
         *width = d["suggested_values"][path].clone();
@@ -1798,6 +1933,22 @@ fn metric_repairs_target_only_the_offending_width_and_need_explicit_replay() {
     dir.run(&["validate", "--diagnostics", "copy.json"]);
     assert_eq!(rpc.tool("create_part", source)["ok"], true);
     let estimate = json!({"preflight":stage});
+    fs::write(
+        dir.0.join("block.json"),
+        json!({"commands":[fixed["commands"][0]]}).to_string(),
+    )
+    .unwrap();
+    fs::write(dir.0.join("step.json"), stage.to_string()).unwrap();
+    let failed = dir.fail(&[
+        "validate",
+        "--preflight",
+        "step.json",
+        "--scene",
+        "block.json",
+    ]);
+    let refused: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    let standalone = repair(stage.clone(), &refused, "/modifier/width");
+    assert_eq!(standalone, fixed["commands"][1]);
     let corrected = repair(
         estimate.clone(),
         &rpc.plan(estimate),

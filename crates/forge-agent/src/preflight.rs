@@ -172,6 +172,17 @@ impl Session {
 /// or a single-command recipe, as printed by 'schema --op'. Never replay a
 /// batch implicitly: callers must opt into a separate, existing base scene.
 pub fn read_preflight(path: &Path, base: Option<&Path>) -> Checked<Value> {
+    preflight_value(&read_request(path)?, base)
+}
+
+/// As above, retaining the submitted numeric values for optional JSON Patch
+/// tests on rejected requests. Never re-open the file to compose a proposal.
+pub fn read_preflight_detailed(path: &Path, base: Option<&Path>) -> DiagnosticResult<Value> {
+    let input = read_request(path)?;
+    preflight_value(&input, base).map_err(|e| EditDiagnostic::from(e).with_patch(&input))
+}
+
+fn read_request(path: &Path) -> Checked<Value> {
     const LIMIT: u64 = 4 * 1024 * 1024;
     let io_error = |e: std::io::Error| {
         problem(
@@ -226,6 +237,9 @@ pub fn read_preflight(path: &Path, base: Option<&Path>) -> Checked<Value> {
             ))
         }
     };
+    Ok(value)
+}
+fn preflight_value(value: &Value, base: Option<&Path>) -> Checked<Value> {
     let (raw, prefix) = if let Some(batch) = value.get("commands") {
         let valid = value.as_object().is_some_and(|map| {
             map.keys()
@@ -241,7 +255,7 @@ pub fn read_preflight(path: &Path, base: Option<&Path>) -> Checked<Value> {
         }
         (&batch[0], "/commands/0")
     } else {
-        (&value, "")
+        (value, "")
     };
     let session = if let Some(path) = base {
         read_source(path)

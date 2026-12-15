@@ -343,7 +343,7 @@ fn run() -> Result<()> {
                             .into(),
                     )),
                 };
-            match forge_agent::read_preflight(Path::new(arg(2)?), base) {
+            match forge_agent::read_preflight_detailed(Path::new(arg(2)?), base) {
                 Ok(estimate) => println!("{}", serde_json::json!({"ok":true,"result":estimate})),
                 Err(e) => {
                     println!(
