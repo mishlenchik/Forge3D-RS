@@ -19,12 +19,17 @@ pub fn apply_modifier(m: &Mesh, op: &Modifier) -> Result<Mesh> {
         return auto_smooth(m, *angle_degrees);
     }
     let t = HalfEdgeMesh::new(m)?;
-    apply_topological(m, &t, op)
+    apply_topological(m, &t, op, stack::ArrayLayout::prepare(m, op)?)
 }
 
 /// Apply a topology-changing modifier to the exact input used in planning.
 /// Normals and UV-only operators have their own preparation paths above.
-pub(super) fn apply_topological(m: &Mesh, t: &HalfEdgeMesh, op: &Modifier) -> Result<Mesh> {
+pub(super) fn apply_topological(
+    m: &Mesh,
+    t: &HalfEdgeMesh,
+    op: &Modifier,
+    array: Option<stack::ArrayLayout>,
+) -> Result<Mesh> {
     use Modifier::*;
     let old = &t.mesh;
     let mut new = match op {
@@ -39,13 +44,9 @@ pub(super) fn apply_topological(m: &Mesh, t: &HalfEdgeMesh, op: &Modifier) -> Re
             fill_rim,
         } => stack::solidify(t, *thickness, *fill_rim)?,
         Mirror { axis, plane, weld } => stack::mirror(old, *axis, *plane, *weld)?,
-        Array {
-            count,
-            offset,
-            axis,
-            angle_degrees,
-            center,
-        } => stack::array(m, *count, *offset, *axis, *angle_degrees, *center)?,
+        Array { .. } => array
+            .ok_or_else(|| ForgeError("missing array layout".into()))?
+            .build(m),
         WeightedNormals { .. } | AutoSmooth { .. } => unreachable!(),
         ExtrudeFaces { faces, distance } => extrude_faces(t, faces, *distance)?,
         ExtrudeEdges { edges, offset } => extrude_edges(t, edges, *offset)?,

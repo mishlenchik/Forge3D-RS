@@ -1,23 +1,30 @@
 //! A graph knows only intervals until the input mesh exists. Refine them
-//! against the welded half-edge topology once it does. Local offset checks
+//! against the welded half-edge topology once it does. Array and offset checks
 //! may construct transient positions, not a published mesh.
 mod clearance;
 use super::{At, CountBounds, Forecast, MeshEstimate, VERTICES};
 use crate::{
-    graph::TriangleLimit, operators, pair, topology, HalfEdgeMesh, KernelDiagnostic, Modifier,
+    graph::TriangleLimit, operators, pair, stack::ArrayLayout, topology, HalfEdgeMesh,
+    KernelDiagnostic, Modifier,
 };
 use forge_core::{ForgeError, Mesh};
 use std::collections::{btree_map::Entry, BTreeMap};
+
+struct Prepared {
+    top: HalfEdgeMesh,
+    counts: MeshEstimate,
+    array: Option<ArrayLayout>,
+}
 
 impl Modifier {
     /// Check a modifier against an actual, immutable source mesh. Face IDs
     /// address the input polygons and edge endpoints address render vertices.
     /// Welded UV and normal seams do not create artificial boundary edges.
-    /// Bounds describe successful results. Local edge clearances are
-    /// checked on the source topology. Global clipping and final manifold
+    /// Bounds describe successful results. Check local edge clearances and
+    /// exact array cap removal before emission. Global clipping and final manifold
     /// checks can still fail while building the mesh.
     pub fn preflight_detailed(&self, mesh: &Mesh) -> Forecast<MeshEstimate> {
-        let (top, counts) = At::Modifier.prepare(mesh, self)?;
+        let Prepared { top, counts, .. } = At::Modifier.prepare(mesh, self)?;
         At::Modifier.clearance(&top, self)?;
         Ok(counts)
     }
@@ -113,12 +120,42 @@ impl At {
         self.error("graph.modifier", field, &cause.0, hint)
     }
 
-    fn prepare(&self, mesh: &Mesh, op: &Modifier) -> Forecast<(HalfEdgeMesh, MeshEstimate)> {
+    fn prepare(&self, mesh: &Mesh, op: &Modifier) -> Forecast<Prepared> {
         let top = HalfEdgeMesh::new(mesh).map_err(|e| self.input_problem(e))?;
         let source = MeshEstimate::measured(mesh);
         let estimate = self.modifier(source, op)?;
-        let result = self.refine(&top, op, estimate)?;
-        Ok((top, self.bounded(result, "/modifier")?))
+        let array = ArrayLayout::prepare(mesh, op).map_err(|cause| {
+            let field = match op {
+                Modifier::Array {
+                    axis: Some(_),
+                    offset,
+                    ..
+                } if *offset == forge_core::Vec3::ZERO => "/modifier/angle_degrees",
+                _ => "/modifier/offset",
+            };
+            self.error(
+                "graph.array_layout",
+                field,
+                &cause.0,
+                "check the pitch, rotation center and opposite winding of shared caps",
+            )
+        })?;
+        let result = if let Some(layout) = &array {
+            if layout.uncut() && !mesh.normals.is_empty() {
+                // Uncut copies retain authored normals and original seams.
+                let copies = layout.faces / source.faces.min;
+                source.times(copies).clipped()
+            } else {
+                polygons(layout.faces, layout.corners)
+            }
+        } else {
+            self.refine(&top, op, estimate)?
+        };
+        Ok(Prepared {
+            top,
+            counts: self.bounded(result, "/modifier")?,
+            array,
+        })
     }
 
     pub(in crate::graph) fn execute_modifier(
@@ -145,11 +182,11 @@ impl At {
                 }
             });
         }
-        let (top, refined) = self.prepare(mesh, op)?;
-        limit.before(refined)?;
+        let Prepared { top, counts, array } = self.prepare(mesh, op)?;
+        limit.before(counts)?;
         // Successful builds already checked directions while placing
         // corners. Revisit only rejected edits to derive a repair.
-        operators::apply_topological(mesh, &top, op).map_err(|cause| {
+        operators::apply_topological(mesh, &top, op, array).map_err(|cause| {
             self.clearance(&top, op)
                 .err()
                 .unwrap_or_else(|| self.output_problem(op, cause))

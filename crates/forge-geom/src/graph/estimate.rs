@@ -363,6 +363,7 @@ impl At {
                 "graph.modifier_closed" => "modifier.open_mesh",
                 "graph.modifier_clearance" => "modifier.clearance",
                 "graph.array_limit" => "modifier.array_limit",
+                "graph.array_layout" => "modifier.array_layout",
                 "graph.vertex_limit" => "modifier.vertex_limit",
                 "graph.face_limit" => "modifier.face_limit",
                 "graph.corner_limit" => "modifier.corner_limit",

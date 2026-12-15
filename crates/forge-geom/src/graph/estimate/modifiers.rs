@@ -1,5 +1,5 @@
 //! Modifier estimates account for welded seams, cap removal and clipping.
-use super::{At, Forecast, MeshEstimate, FACES, VERTICES};
+use super::{At, Forecast, MeshEstimate, CORNERS, FACES, VERTICES};
 use crate::{finite, KernelDiagnostic, Modifier, NormalMode};
 use forge_core::KernelSuggestion;
 impl At {
@@ -108,7 +108,8 @@ impl At {
                 let field = "/modifier/count";
                 let cap = 10_000
                     .min(VERTICES / source.vertices.max.max(1))
-                    .min(FACES / source.faces.max.max(1));
+                    .min(FACES / source.faces.max.max(1))
+                    .min(CORNERS / source.corners.max.max(1));
                 self.require(
                     (1..=10_000).contains(&count),
                     field,
@@ -133,10 +134,14 @@ impl At {
                     "/modifier/offset",
                     "use a finite nonzero offset or a rotation axis and sweep",
                 )?;
-                // The array operator allocates before deleting coincident
-                // interior caps. Only its vertex/face limits apply here.
+                // Cap matching needs the raw placements and face keys.
+                // Never rely on unproven cancellation to fit scratch limits.
                 let copies = source.times(u64::from(count));
-                for (n, limit) in [(copies.vertices.min, VERTICES), (copies.faces.min, FACES)] {
+                for (n, limit) in [
+                    (copies.vertices.min, VERTICES),
+                    (copies.faces.min, FACES),
+                    (copies.corners.min, CORNERS),
+                ] {
                     if n > limit {
                         let issue = self
                             .error(

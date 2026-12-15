@@ -133,9 +133,9 @@ fn touching_array_is_charged_for_real_faces_not_the_uncut_maximum() {
         serde_json::from_value(json!({"type":"array","count":3,"offset":[1,0,0]})).unwrap();
     let estimate = op.preflight_detailed(&input).unwrap().triangles;
     let result = op.evaluate_detailed(&input).unwrap();
-    assert!(estimate.min < 27 && estimate.max == 36);
+    assert_eq!((estimate.min, estimate.max), (28, 28));
     assert_eq!(result.triangle_count(), 28);
-    check_limit(op.evaluate_bounded(&input, 27).unwrap_err(), 28, 27, false);
+    check_limit(op.evaluate_bounded(&input, 27).unwrap_err(), 28, 27, true);
     assert_eq!(op.evaluate_bounded(&input, 28).unwrap(), result);
     let shade = Modifier::WeightedNormals { angle_degrees: 30. };
     check_limit(
@@ -147,5 +147,22 @@ fn touching_array_is_charged_for_real_faces_not_the_uncut_maximum() {
     assert_eq!(
         shade.evaluate_bounded(&result, 28).unwrap(),
         shade.evaluate_detailed(&result).unwrap()
+    );
+}
+
+#[test]
+fn a_weighted_filter_with_no_selected_edges_uses_the_post_build_fallback() {
+    let input = Primitive::Box { size: Vec3::ONE }
+        .evaluate_detailed()
+        .unwrap();
+    let op: Modifier =
+        serde_json::from_value(json!({"type":"bevel_limited","width":0.1,"angle_degrees":180}))
+            .unwrap();
+    let estimate = op.preflight_detailed(&input).unwrap().triangles;
+    assert!(estimate.min < 11 && estimate.max > 12);
+    check_limit(op.evaluate_bounded(&input, 11).unwrap_err(), 12, 11, false);
+    assert_eq!(
+        op.evaluate_bounded(&input, 12).unwrap(),
+        op.evaluate_detailed(&input).unwrap()
     );
 }

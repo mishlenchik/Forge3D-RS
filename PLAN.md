@@ -70,8 +70,11 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   boundary. Repeated region selections are idempotent; repeated weights
   for the same welded bevel edge are an error. `evaluate_detailed(&mesh)`
   returns a new mesh or a diagnostic under the same modifier-relative path.
-  Mount these under `/modifier`. Array cap removal, mirror clipping and
-  final normal splits can leave counts as intervals rather than exact values.
+  Mount these under `/modifier`. For arrays, check the raw copy budget
+  (including six million corners) before placement. Resolve shared caps
+  using exact world coordinates and opposite winding. A real source gives
+  an exact remaining triangle count before emitting polygons. Abstract
+  graph inputs, mirror clipping and normal splits may retain intervals.
   Inset, full and weighted bevel, and solidify inspect each offset edge.
   `modifier.clearance` can suggest a smaller signed value in metres after
   a second pass over all relevant edges. It is a local clearance check;
