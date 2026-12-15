@@ -153,8 +153,11 @@ pub(crate) struct World {
     pub(crate) bounds: Aabb,
     pub(crate) atlas: Option<Arc<Atlas>>,
     part_atlases: Vec<Option<Atlas>>,
+    detail: Option<Box<Refinement>>,
+    fast: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct Atlas {
     pub(crate) maps: Arc<BakedPbr>,
     pub(crate) color_override: Option<Arc<Vec<u8>>>,
@@ -216,6 +219,7 @@ impl World {
             fast,
             Self::scene_bounds(scene)?,
             None,
+            None,
         )
     }
     pub(crate) fn scene_bounds(scene: &Scene) -> Result<Aabb> {
@@ -234,6 +238,7 @@ impl World {
         fast: bool,
         bounds: Aabb,
         cut: Option<&forge_io::ViewportCut<'_>>,
+        cache: Option<&[Vec<f32>]>,
     ) -> Result<Self> {
         let mut triangles =
             Vec::with_capacity(cut.map_or(0, |v| v.report.selected_triangles.min(262_144)));
@@ -242,10 +247,14 @@ impl World {
             let determinant = matrix.determinant();
             let normals = matrix.inverse().transpose();
             let surf = Surface::from(&p.material);
-            let curvature = if fast {
-                Vec::new()
+            let fresh;
+            let curvature: &[f32] = if fast {
+                &[]
+            } else if let Some(stored) = cache {
+                &stored[part]
             } else {
-                forge_io::surface_curvature(&p.mesh)
+                fresh = forge_io::surface_curvature(&p.mesh);
+                &fresh
             };
             let reduced = cut.and_then(|c| c.reduced_indices(part));
             let source = p
@@ -307,9 +316,70 @@ impl World {
             bounds,
             atlas,
             part_atlases: Vec::new(),
+            detail: None,
+            fast,
         })
     }
 }
+/// A transient camera cut never outlives this raster world. Every source
+/// replacement (reload, sculpt update or accepted live delta) drops its
+/// hierarchy and all vertex-domain caches together.
+struct Refinement {
+    meshlets: forge_io::ViewportMeshlets,
+    tangents: Vec<Vec<[f32; 4]>>,
+    curvature: Vec<Vec<f32>>,
+}
+
+impl World {
+    pub(crate) fn release_detail(&mut self) {
+        self.detail = None;
+    }
+
+    pub(crate) fn preview_detail(
+        &mut self,
+        scene: &Scene,
+        camera: Camera,
+        height: u32,
+        budget: usize,
+        tangents: impl FnOnce() -> Result<Vec<Vec<[f32; 4]>>>,
+    ) -> Result<(Option<Self>, forge_io::ViewportBudget)> {
+        if self.detail.is_none() {
+            let meshlets = forge_io::ViewportMeshlets::new(scene)?;
+            let tangents = tangents()?;
+            let curvature = if self.fast {
+                Vec::new()
+            } else {
+                scene
+                    .parts
+                    .iter()
+                    .map(|p| forge_io::surface_curvature(&p.mesh))
+                    .collect()
+            };
+            self.detail = Some(Box::new(Refinement {
+                meshlets,
+                tangents,
+                curvature,
+            }));
+        }
+        let source = self.detail.as_mut().expect("detail initialized above");
+        let cut = camera.select_lod(&mut source.meshlets, height, budget)?;
+        if cut.report.reduced_parts == 0 {
+            return Ok((None, cut.report));
+        }
+        let mut proxy = Self::from_cut(
+            scene,
+            Some(&source.tangents),
+            self.atlas.clone(),
+            self.fast,
+            self.bounds,
+            Some(&cut),
+            Some(&source.curvature),
+        )?;
+        proxy.part_atlases.clone_from(&self.part_atlases);
+        Ok((Some(proxy), cut.report))
+    }
+}
+
 fn edge(a: Projected, b: Projected, x: f32, y: f32) -> f32 {
     (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)
 }

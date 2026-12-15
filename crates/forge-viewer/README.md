@@ -6,6 +6,8 @@ Drag to orbit, right-drag or middle-drag to pan, and scroll to zoom. Use the top
 
 The viewport employs a bounded software rasterizer for scene shading and presents it in the native egui window using OpenGL. It is separate from the high-resolution diagnostic renderer. The in-memory viewport and egui draw tests do not require a native display.
 
+Use **Detail** to choose a triangle budget while orbiting in Beauty or Wireframe. The first reduced view builds a meshlet hierarchy, then camera moves reuse it. The status bar shows how many triangles were selected, including the complete minimum when a budget is too small. This display-only option starts off. It never replaces authored geometry. Diagnostic passes, clip playback, bone pinning and paint protection use original triangles. Reloads and accepted changes discard the old hierarchy.
+
 ## Live editing and headless passes
 
 `forge3d preview --live model.glb` opens a Studio replica over private pipes. Keep stdin open for the MCP authority. The viewport signals readiness only after native initialization; an unavailable display is an error, not a successful start. `preview --live-headless` replays the same protocol without a window. `preview --live-bench` measures delivery and application, not frame rate or display latency.

@@ -128,6 +128,7 @@ pub fn snapshot_with_budget(
         take.clip.is_some(),
         bounds,
         cut.as_ref(),
+        None,
     )?;
     world.bind_materials(&scene, &take.materials);
     let image = raster::draw(&world, lens, mode, None, 1280, 800);
@@ -367,6 +368,8 @@ struct Studio {
     watcher: Option<FileWatch>,
     #[cfg(test)]
     layer_slider: Option<egui::Rect>,
+    #[cfg(test)]
+    detail_widgets: [Option<egui::Rect>; 2],
     camera: Camera,
     bookmarks: Vec<Camera>,
     mode: Mode,
@@ -377,6 +380,8 @@ struct Studio {
     dirty: bool,
     frame_size: [usize; 2],
     quick_frame_pending: bool,
+    detail_budget: Option<usize>,
+    detail_report: Option<forge_io::ViewportBudget>,
     hot_reload: bool,
 }
 impl Studio {
@@ -414,9 +419,13 @@ impl Studio {
             dirty: true,
             frame_size: [0, 0],
             quick_frame_pending: false,
+            detail_budget: None,
+            detail_report: None,
             hot_reload: true,
             #[cfg(test)]
             layer_slider: None,
+            #[cfg(test)]
+            detail_widgets: [None; 2],
         })
     }
     fn new_take(path: PathBuf, take: Take) -> Result<Self> {
@@ -446,9 +455,13 @@ impl Studio {
             dirty: true,
             frame_size: [0, 0],
             quick_frame_pending: false,
+            detail_budget: None,
+            detail_report: None,
             hot_reload: true,
             #[cfg(test)]
             layer_slider: None,
+            #[cfg(test)]
+            detail_widgets: [None; 2],
         })
     }
     fn redraw_take(&mut self, repose: bool) {
@@ -701,6 +714,94 @@ impl Studio {
             }
         }
     }
+    fn detail_menu(&mut self, ui: &mut egui::Ui) {
+        let menu = ui.menu_button("Detail", |ui| {
+            ui.set_max_width(260.);
+            ui.label("Preview triangle budget");
+            for (value, caption) in [
+                (None, "Original geometry"),
+                (Some(8_192), "8,192 triangles"),
+                (Some(32_768), "32,768 triangles"),
+                (Some(131_072), "131,072 triangles"),
+                (Some(524_288), "524,288 triangles"),
+            ] {
+                let response = ui.selectable_value(&mut self.detail_budget, value, caption);
+                #[cfg(test)]
+                if value == Some(8192) {
+                    self.detail_widgets[1] = Some(response.rect);
+                }
+                if response.changed() {
+                    if value.is_none() {
+                        self.world.release_detail();
+                    }
+                    self.dirty = true;
+                    ui.close_menu();
+                }
+            }
+            ui.separator();
+            ui.label(
+                "Beauty and Wireframe only. Edits, clips and diagnostic passes keep full detail.",
+            );
+            if let Some(report) = self.detail_report {
+                ui.label(format!(
+                    "{} selected of {}",
+                    report.selected_triangles, report.source_triangles
+                ));
+                if !report.within_budget {
+                    ui.label(format!(
+                        "Complete minimum: {} triangles",
+                        report.minimum_triangles
+                    ));
+                }
+            }
+        });
+        #[cfg(test)]
+        {
+            self.detail_widgets[0] = Some(menu.response.rect);
+        }
+        menu.response
+            .on_hover_text("Limit preview triangles without changing the model.");
+    }
+
+    fn active_budget(&self) -> Option<usize> {
+        if !matches!(self.mode, Mode::Studio | Mode::Wire)
+            || self.take.as_ref().is_some_and(|t| t.clip.is_some())
+            || self.live.as_ref().is_some_and(|c| !c.can_use_meshlets())
+        {
+            return None;
+        }
+        self.detail_budget
+    }
+
+    fn selected_world(&mut self, height: u32) -> Option<World> {
+        self.detail_report = None;
+        let budget = self.active_budget()?;
+        let selection = self
+            .world
+            .preview_detail(&self.scene, self.camera, height, budget, || {
+                if let Some(client) = &self.live {
+                    Ok(client.asset.tangents().to_vec())
+                } else if let Some(take) = &self.take {
+                    Ok(take.geometry_source()?.1)
+                } else {
+                    Ok(Vec::new())
+                }
+            });
+        match selection {
+            Ok((world, report)) => {
+                self.detail_report = Some(report);
+                world
+            }
+            Err(e) => {
+                self.world.release_detail();
+                self.detail_budget = None;
+                self.status = format!("Using original geometry: {e}");
+                self.error = true;
+                None
+            }
+        }
+    }
+
     fn view_menu(&mut self, ui: &mut egui::Ui) {
         let mut selection = None;
         ui.menu_button("Cameras", |ui| {
@@ -807,9 +908,13 @@ impl Studio {
         };
         let playing = self.take.as_ref().is_some_and(|t| t.clock.is_some());
         let size = size_at(if quick_frame || playing { 0.61f32 } else { 1.0 });
-        if self.dirty || self.frame_size != size {
+        if self.dirty
+            || self.frame_size != size
+            || self.active_budget() != self.detail_report.map(|r| r.budget)
+        {
+            let proxy = self.selected_world(size[1] as u32);
             let image = raster::draw(
-                &self.world,
+                proxy.as_ref().unwrap_or(&self.world),
                 self.camera,
                 self.mode,
                 self.selected,
@@ -928,6 +1033,7 @@ impl Studio {
                 );
                 ui.separator();
                 self.view_menu(ui);
+                self.detail_menu(ui);
                 if ui.button("Frame all").clicked() {
                     self.frame_model();
                 }
@@ -955,11 +1061,25 @@ impl Studio {
                 );
                 ui.separator();
                 ui.label(
-                    RichText::new(format!(
-                        "{} triangles  ·  {} parts",
-                        self.scene.triangle_count(),
-                        self.scene.parts.len()
-                    ))
+                    RichText::new(if let Some(report) = self.detail_report {
+                        format!(
+                            "LOD {}/{} triangles{}  ·  {} parts",
+                            report.selected_triangles,
+                            report.source_triangles,
+                            if report.within_budget {
+                                ""
+                            } else {
+                                " (minimum)"
+                            },
+                            self.scene.parts.len()
+                        )
+                    } else {
+                        format!(
+                            "{} triangles  ·  {} parts",
+                            self.scene.triangle_count(),
+                            self.scene.parts.len()
+                        )
+                    })
                     .small()
                     .monospace(),
                 );
@@ -1084,6 +1204,146 @@ impl Studio {
 mod tests {
     use super::*;
     use forge_core::{Mesh, Part};
+    #[test]
+    fn pointer_selects_the_detail_menu_without_modifying_the_model() {
+        let scene = Scene {
+            parts: vec![Part {
+                id: "plane".into(),
+                mesh: Mesh {
+                    positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+                    faces: vec![vec![0, 1, 2]],
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut app = Studio::new(
+            PathBuf::from("camera-controls.json"),
+            SculptDocument {
+                scene: scene.clone(),
+                ..Default::default()
+            },
+            Loader::Document(forge_io::import_document),
+        )
+        .unwrap();
+        app.hot_reload = false;
+        let ctx = egui::Context::default();
+        let frame = |app: &mut Studio, events| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(1100., 674.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |c| app.paint(c),
+            );
+        };
+        frame(&mut app, vec![]);
+        for index in 0..2 {
+            let pos = app.detail_widgets[index]
+                .expect("expected visible detail control")
+                .center();
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            frame(&mut app, vec![]);
+        }
+        assert_eq!(app.detail_budget, Some(8192));
+        let report = app.detail_report.unwrap();
+        assert!(report.within_budget && report.target_met);
+        assert_eq!(report.selected_triangles, 1);
+        assert_eq!(app.scene, scene);
+    }
+
+    #[test]
+    fn studio_meshlet_navigation_is_opt_in_and_diagnostics_return_to_exact_geometry() {
+        let mut mesh = Mesh::default();
+        const N: u32 = 24;
+        for y in 0..=N {
+            for x in 0..=N {
+                let px = x as f32 / N as f32 - 0.5;
+                let py = y as f32 / N as f32 - 0.5;
+                mesh.positions.push(Vec3::new(
+                    px,
+                    py,
+                    0.02 * (px * 17.).sin() * (py * 17.).cos(),
+                ));
+                if x < N && y < N {
+                    let first = y * (N + 1) + x;
+                    mesh.faces
+                        .push(vec![first, first + 1, first + N + 2, first + N + 1]);
+                }
+            }
+        }
+        let scene = Scene {
+            parts: vec![Part {
+                id: "terrain".into(),
+                mesh,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut app = Studio::new(
+            PathBuf::from("lod-preview.json"),
+            SculptDocument {
+                scene: scene.clone(),
+                ..Default::default()
+            },
+            Loader::Document(forge_io::import_document),
+        )
+        .unwrap();
+        app.hot_reload = false;
+        assert_eq!(app.active_budget(), None);
+        app.detail_budget = Some(256);
+        let ctx = egui::Context::default();
+        let render = |app: &mut Studio| {
+            let frame = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(780., 460.))),
+                    ..Default::default()
+                },
+                |c| app.paint(c),
+            );
+            assert!(!frame.shapes.is_empty() && app.texture.is_some());
+        };
+        render(&mut app);
+        let report = app.detail_report.unwrap();
+        assert!(report.selected_triangles < report.source_triangles);
+        assert_eq!(report.source_triangles, 1152);
+        app.camera.yaw += 0.45;
+        app.mode = Mode::Wire;
+        app.dirty = true;
+        render(&mut app);
+        assert_eq!(app.detail_report.unwrap().budget, 256);
+        for mode in [Mode::Clay, Mode::Curvature, Mode::Aov(Aov::Albedo)] {
+            app.mode = mode;
+            app.dirty = true;
+            render(&mut app);
+            assert!(app.detail_report.is_none());
+        }
+        app.mode = Mode::Studio;
+        app.detail_budget = None;
+        app.dirty = true;
+        render(&mut app);
+        assert!(app.detail_report.is_none());
+        assert_eq!(app.scene, scene);
+    }
+
     #[test]
     fn egui_paints_viewport_and_reload_updates_scene() {
         let scene = Scene {

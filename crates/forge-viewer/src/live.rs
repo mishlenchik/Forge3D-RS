@@ -193,6 +193,9 @@ pub(super) struct Client {
     materials: forge_io::ViewportMaterials,
 }
 impl Client {
+    pub(super) fn can_use_meshlets(&self) -> bool {
+        self.tool == 0 && self.clock.is_none() && self.pending.is_none() && !self.conflict
+    }
     /// Playback is local-only. The authority sees no new revision and
     /// LiveAsset::scrub reevaluates the pose with every pinned override.
     fn advance(&mut self, now: Instant) -> Result<bool> {
@@ -675,6 +678,27 @@ mod interaction {
         }
         assert!(parent_rx.try_pop(&mut bytes).is_none());
     }
+    #[test]
+    fn live_orbit_can_preview_but_lock_edits_and_playback_use_original_geometry() {
+        let (mut app, _parent_tx, _parent_rx) = live_fixture();
+        app.detail_budget = Some(128);
+        app.mode = crate::Mode::Studio;
+        for tool in [1, 2] {
+            app.live.as_mut().unwrap().tool = tool;
+            assert!(app.active_budget().is_none());
+        }
+        app.live.as_mut().unwrap().tool = 0;
+        assert_eq!(app.active_budget(), Some(128));
+        let original = app.scene.clone();
+        let _preview = app.selected_world(512);
+        assert!(app.detail_report.is_some(), "{}", app.status);
+        assert_eq!(app.scene, original);
+        app.live.as_mut().unwrap().clock = Some(Instant::now());
+        assert!(app.active_budget().is_none());
+        app.live.as_mut().unwrap().clock = None;
+        assert_eq!(app.active_budget(), Some(128));
+    }
+
     #[test]
     fn synthetic_egui_brush_and_gizmo_emit_authority_checked_locks() {
         let (mut app, mut parent_tx, mut parent_rx) = live_fixture();
