@@ -65,6 +65,10 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   Concave or collinear caps require ear clipping. From 256 corners a
   double-precision spatial index and blocker notifications preserve the
   first-valid-ear order without rescanning the entire ring at every step.
+  Caps requiring clipping are limited to 4,096 points; strictly convex
+  caps and interior loft rings do not use this budget. Preflight reports
+  `primitive.clip_limit` or `graph.clip_limit` on the offending `profile`
+  or `profiles/<index>`, not on the sweep path.
   A per-profile CPU budget of 16 million broad-phase visits covers all
   rings of a single loft. This does not test distant parts of a sweep or
   different rings against each other for global self-intersection.

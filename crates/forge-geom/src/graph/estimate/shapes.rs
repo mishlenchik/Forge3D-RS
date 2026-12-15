@@ -1,6 +1,6 @@
 //! Analytic counts for ring bridges, UV spheres, sweeps and lofts.
 use super::{At, Forecast, MeshEstimate, VERTICES};
-use crate::{finite, Primitive};
+use crate::{finite, shapes, topology, Primitive};
 use forge_core::KernelSuggestion;
 
 impl Primitive {
@@ -75,6 +75,21 @@ impl At {
         Ok(())
     }
 
+    fn cap_limit(&self, field: &str, n: usize, loft: bool) -> super::KernelDiagnostic {
+        let hint = if loft {
+            "simplify all loft profiles together; preserve ring sizes and point correspondence"
+        } else {
+            "simplify the sweep profile or remove collinear points; changing path length will not help"
+        };
+        self.error(
+            "graph.clip_limit",
+            field,
+            "end cap is not strictly convex and exceeds the ear-clipping budget",
+            hint,
+        )
+        .budget(n as u64, topology::MAX_CLIP_CORNERS as u64)
+    }
+
     pub(super) fn loft(
         &self,
         profiles: &[Vec<forge_core::Vec3>],
@@ -102,6 +117,12 @@ impl At {
             ));
         }
         self.profile_check(crate::profile::loft(profiles), &path)?;
+        for i in [0, profiles.len() - 1] {
+            let p = &profiles[i];
+            if topology::exceeds_cap_budget(p.len(), i == 0, |j| p[j]) {
+                return Err(self.cap_limit(&format!("{path}/{i}"), p.len(), true));
+            }
+        }
         Ok(Self::rings(rows, cols, 0, 2).shaded())
     }
 
@@ -285,7 +306,11 @@ impl At {
                         ));
                     }
                 }
-                self.sweep(profile, path.len() as u64, "/primitive")?
+                let estimate = self.sweep(profile, path.len() as u64, "/primitive")?;
+                if shapes::exceeds_sweep_budget(profile, path) {
+                    return Err(self.cap_limit("/primitive/profile", profile.len(), false));
+                }
+                estimate
             }
             Loft { ref profiles } => self.loft(profiles, "/primitive")?,
         })

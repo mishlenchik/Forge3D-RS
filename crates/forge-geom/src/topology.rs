@@ -4,14 +4,44 @@ pub(crate) mod audit;
 mod ears;
 use std::collections::{HashMap, HashSet, VecDeque};
 
-pub(crate) fn area_vector(m: &Mesh, f: &[u32]) -> DVec3 {
-    // A translated, double precision Newell sum avoids cancellation far from origin.
-    let center = point(m, f[0]).as_dvec3();
-    f[1..]
-        .windows(2)
-        .map(|w| (point(m, w[0]).as_dvec3() - center).cross(point(m, w[1]).as_dvec3() - center))
+pub(super) const MAX_CLIP_CORNERS: usize = 4096;
+
+// A translated, double precision Newell sum avoids cancellation far from origin.
+fn newell(size: usize, sample: impl Fn(usize) -> DVec3) -> DVec3 {
+    let center = sample(0);
+    (1..size - 1)
+        .map(|i| (sample(i) - center).cross(sample(i + 1) - center))
         .sum()
 }
+pub(crate) fn area_vector(m: &Mesh, f: &[u32]) -> DVec3 {
+    newell(f.len(), |i| point(m, f[i]).as_dvec3())
+}
+
+fn strictly_convex(size: usize, sample: impl Fn(usize) -> DVec3, n: DVec3) -> bool {
+    (0..size).all(|i| {
+        let p = sample(i);
+        (sample((i + 1) % size) - p)
+            .cross(sample((i + 2) % size) - p)
+            .dot(n)
+            > 0.
+    })
+}
+
+/// Cap budgets apply to faces requiring clipping, not the whole profile.
+/// Match connect()'s reversed start cap, including the Newell sum's origin.
+pub(super) fn exceeds_cap_budget(
+    size: usize,
+    reversed: bool,
+    point: impl Fn(usize) -> Vec3,
+) -> bool {
+    if size <= MAX_CLIP_CORNERS {
+        return false;
+    }
+    let p = |i| point(if reversed { size - 1 - i } else { i }).as_dvec3();
+    let n = newell(size, p).normalize();
+    n.is_finite() && !strictly_convex(size, p, n)
+}
+
 pub(crate) fn normal(m: &Mesh, f: &[u32]) -> Vec3 {
     area_vector(m, f).normalize_or_zero().as_vec3()
 }
@@ -358,8 +388,11 @@ pub(super) fn clip_face(mesh: &Mesh, f: &mut Vec<u32>, emit: impl FnMut([u32; 3]
         let n = area_vector(mesh, f).normalize();
         let p = |i| point(mesh, i).as_dvec3();
         let turn = |a, b, c| (p(b) - p(a)).cross(p(c) - p(a)).dot(n);
-        if !(0..f.len()).all(|i| turn(f[i], f[(i + 1) % f.len()], f[(i + 2) % f.len()]) > 0.) {
-            check(f.len() <= 4096, "concave polygon exceeds clipping budget")?;
+        if !strictly_convex(f.len(), |i| p(f[i]), n) {
+            check(
+                f.len() <= MAX_CLIP_CORNERS,
+                "concave polygon exceeds clipping budget",
+            )?;
             if f.len() >= 256 {
                 return ears::clip(mesh, f, n, emit);
             }
