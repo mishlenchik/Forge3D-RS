@@ -218,3 +218,46 @@ fn brick_is_a_typed_scalar_with_metric_mortar_and_default_seed() {
     graph.world.camera_backdrop = ColorSocket::Node(ShaderNodeId(0));
     assert!(graph.validate().is_err());
 }
+
+#[test]
+fn physics_field_diagnostics_are_stable_and_match_existing_validation() {
+    let config = serde_json::to_value(PhysicsSimConfig::default()).unwrap();
+    for (path, bad) in [
+        ("/timestep_s", serde_json::json!(0)),
+        ("/substeps", serde_json::json!(65)),
+        ("/iterations", serde_json::json!(0)),
+        ("/gravity_m_s2", serde_json::json!([0, 0, 10001])),
+        ("/spring/mass_kg", serde_json::json!(0)),
+        ("/spring/stiffness_n_m", serde_json::json!(0)),
+        ("/spring/bend_stiffness_n_m", serde_json::json!(-1)),
+        ("/spring/damping_ns_m", serde_json::json!(-1)),
+        ("/spring/thickness_m", serde_json::json!(11)),
+        ("/contact/floor_z_m", serde_json::json!(-1)),
+        ("/contact/friction", serde_json::json!(1.1)),
+        ("/contact/restitution", serde_json::json!(-0.1)),
+    ] {
+        let mut wire = config.clone();
+        *wire.pointer_mut(path).unwrap() = bad;
+        let c: PhysicsSimConfig = serde_json::from_value(wire).unwrap();
+        let issue = c.validate_detailed().unwrap_err();
+        assert_eq!(issue.path, path);
+        assert_eq!(issue.code, "simulation.config");
+        assert_eq!(issue.message, c.validate().unwrap_err().0);
+        let request = issue.under("/config");
+        assert_eq!(request.path, format!("/config{path}"));
+        assert!(serde_json::to_value(request)
+            .unwrap()
+            .get("requested")
+            .is_none());
+    }
+    let mut panel = SceneBody {
+        kind: SceneBodyKind::Cloth,
+        ..SceneBody::rigid("panel")
+    };
+    for pins in [vec![2, 2], vec![0, 4]] {
+        panel.pinned_vertices = pins;
+        let issue = panel.validate_detailed(4).unwrap_err().under("/bodies/8");
+        assert_eq!(issue.path, "/bodies/8/pinned_vertices/1");
+        assert_eq!(issue.message, panel.validate(4).unwrap_err().0);
+    }
+}

@@ -1,7 +1,7 @@
 //! Authoring and simulation space: right-handed Z up, metres, seconds.
 //! Use FloorContactConstraint::{engine_to_authored,authored_to_engine} at boundaries.
-use super::{check, unit};
-use crate::{Result, Vec3};
+use super::unit;
+use crate::{ForgeError, KernelDiagnostic, Result, Vec3};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -70,28 +70,101 @@ impl Default for PhysicsSimConfig {
 }
 impl PhysicsSimConfig {
     pub fn validate(&self) -> Result<()> {
+        self.validate_detailed().map_err(|e| ForgeError(e.message))
+    }
+
+    /// Report a JSON Pointer relative to this config, with ranges in the
+    /// same units as the original request. No allocation on a valid config.
+    pub fn validate_detailed(&self) -> std::result::Result<(), KernelDiagnostic> {
+        const TIMING: &str = "invalid physics timing or gravity";
+        const SPRING: &str = "invalid spring parameters";
+        const FLOOR: &str = "invalid floor or contact parameters";
         let s = self.spring;
         let c = self.contact;
-        check(
-            (1e-6..=0.1).contains(&self.timestep_s)
-                && (1..=64).contains(&self.substeps)
-                && (1..=64).contains(&self.iterations)
-                && self.gravity_m_s2.abs().max_element() <= 1e4
-                && self.gravity_m_s2.is_finite(),
-            "invalid physics timing or gravity",
-        )?;
-        check(
-            (1e-6..=1e5).contains(&s.mass_kg)
-                && (1e-6..=1e7).contains(&s.stiffness_n_m)
-                && (0.0..=1e7).contains(&s.bend_stiffness_n_m)
-                && (0.0..=1e5).contains(&s.damping_ns_m)
-                && (0.0..=10.0).contains(&s.thickness_m),
-            "invalid spring parameters",
-        )?;
-        check(
-            (0.0..=1e6).contains(&c.floor_z_m) && unit(c.friction) && unit(c.restitution),
-            "invalid floor or contact parameters",
-        )
+        for (ok, path, section, hint) in [
+            (
+                (1e-6..=0.1).contains(&self.timestep_s),
+                "/timestep_s",
+                TIMING,
+                "use 0.000001..=0.1 seconds per step",
+            ),
+            (
+                (1..=64).contains(&self.substeps),
+                "/substeps",
+                TIMING,
+                "use 1..=64 substeps per step",
+            ),
+            (
+                (1..=64).contains(&self.iterations),
+                "/iterations",
+                TIMING,
+                "use 1..=64 iterations per substep",
+            ),
+            (
+                self.gravity_m_s2.is_finite() && self.gravity_m_s2.abs().max_element() <= 1e4,
+                "/gravity_m_s2",
+                TIMING,
+                "use finite Z-up gravity components within ±10000 m/s²",
+            ),
+            (
+                (1e-6..=1e5).contains(&s.mass_kg),
+                "/spring/mass_kg",
+                SPRING,
+                "use 0.000001..=100000 kg",
+            ),
+            (
+                (1e-6..=1e7).contains(&s.stiffness_n_m),
+                "/spring/stiffness_n_m",
+                SPRING,
+                "use 0.000001..=10000000 N/m",
+            ),
+            (
+                (0.0..=1e7).contains(&s.bend_stiffness_n_m),
+                "/spring/bend_stiffness_n_m",
+                SPRING,
+                "use 0..=10000000 N/m",
+            ),
+            (
+                (0.0..=1e5).contains(&s.damping_ns_m),
+                "/spring/damping_ns_m",
+                SPRING,
+                "use 0..=100000 N·s/m",
+            ),
+            (
+                (0.0..=10.).contains(&s.thickness_m),
+                "/spring/thickness_m",
+                SPRING,
+                "use 0..=10 metres",
+            ),
+            (
+                (0.0..=1e6).contains(&c.floor_z_m),
+                "/contact/floor_z_m",
+                FLOOR,
+                "set the authored Z floor within 0..=1000000 metres",
+            ),
+            (
+                unit(c.friction),
+                "/contact/friction",
+                FLOOR,
+                "use a friction coefficient within 0..=1",
+            ),
+            (
+                unit(c.restitution),
+                "/contact/restitution",
+                FLOOR,
+                "use a restitution coefficient within 0..=1",
+            ),
+        ] {
+            if !ok {
+                return Err(KernelDiagnostic::new(
+                    "simulation.config",
+                    path,
+                    section,
+                    hint,
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -140,25 +213,81 @@ impl SceneBody {
 
     /// Topology-specific checks (including welded pins) happen in the solver.
     pub fn validate(&self, vertex_count: usize) -> Result<()> {
-        check(
-            !self.part.trim().is_empty()
-                && self.part.len() <= 256
-                && !self.part.chars().any(char::is_control)
-                && (1e-6..=1e5).contains(&self.mass_kg)
-                && self.velocity_m_s.is_finite()
-                && self.velocity_m_s.abs().max_element() <= 1e4
-                && vertex_count > 0,
-            "invalid scene body name, mass, velocity or vertex count",
-        )?;
+        self.validate_detailed(vertex_count)
+            .map_err(|e| ForgeError(e.message))
+    }
+
+    /// Point to the first invalid body field or exact pin array index.
+    pub fn validate_detailed(
+        &self,
+        vertex_count: usize,
+    ) -> std::result::Result<(), KernelDiagnostic> {
+        const BODY: &str = "invalid scene body name, mass, velocity or vertex count";
+        const PINS: &str = "expected distinct, in-range pins on a deformable body";
+        let issue = |field: &str, message, hint: &str| {
+            KernelDiagnostic::new("simulation.body", field, message, hint)
+        };
+        if self.part.trim().is_empty()
+            || self.part.len() > 256
+            || self.part.chars().any(char::is_control)
+            || vertex_count == 0
+        {
+            return Err(issue(
+                "/part",
+                BODY,
+                "select a named part with nonempty geometry",
+            ));
+        }
+        if !(1e-6..=1e5).contains(&self.mass_kg) {
+            return Err(issue(
+                "/mass_kg",
+                BODY,
+                "use a whole-body mass in 0.000001..=100000 kg",
+            ));
+        }
+        if !self.velocity_m_s.is_finite() || self.velocity_m_s.abs().max_element() > 1e4 {
+            return Err(issue(
+                "/velocity_m_s",
+                BODY,
+                "use finite Z-up velocity components within ±10000 m/s",
+            ));
+        }
+        if self.kind == SceneBodyKind::Rigid && !self.pinned_vertices.is_empty() {
+            return Err(issue(
+                "/pinned_vertices",
+                PINS,
+                "only cloth and soft bodies can pin vertices",
+            ));
+        }
+        let limit = vertex_count.min(65_536);
+        if self.pinned_vertices.len() > limit {
+            return Err(issue(
+                "/pinned_vertices",
+                PINS,
+                "reduce the number of selected pins",
+            )
+            .budget(self.pinned_vertices.len() as u64, limit as u64));
+        }
         let mut seen = std::collections::BTreeSet::new();
-        check(
-            (self.kind != SceneBodyKind::Rigid || self.pinned_vertices.is_empty())
-                && self.pinned_vertices.len() <= vertex_count.min(65_536)
-                && self
-                    .pinned_vertices
-                    .iter()
-                    .all(|&i| (i as usize) < vertex_count && seen.insert(i)),
-            "expected distinct, in-range pins on a deformable body",
-        )
+        for (i, &pin) in self.pinned_vertices.iter().enumerate() {
+            if pin as usize >= vertex_count {
+                return Err(issue(
+                    &format!("/pinned_vertices/{i}"),
+                    PINS,
+                    &format!(
+                        "use a render vertex index from 0 through {}",
+                        vertex_count - 1
+                    ),
+                ));
+            }
+            if !seen.insert(pin) {
+                return Err(issue(
+                    &format!("/pinned_vertices/{i}"),
+                    PINS,
+                    "remove this repeated pin",
+                ));
+            }
+        }
+        Ok(())
     }
 }
