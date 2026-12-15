@@ -36,29 +36,9 @@ pub fn probe_beauty_focused(
     aspect_ratio: f32,
     focus_part: Option<&str>,
 ) -> Result<BeautyProbe> {
-    if !(0.1..=10.).contains(&aspect_ratio) {
-        return Err(ForgeError("frame aspect ratio must be in 0.1..=10".into()));
-    }
-    if scene.parts.len() > 4096 || scene.triangle_count() > 350_000 {
-        return Err(ForgeError(
-            "frame probe limited to 4096 parts and 350000 triangles".into(),
-        ));
-    }
-    let (width, height) = if aspect_ratio >= 1. {
-        (256, (256. / aspect_ratio).round() as usize)
-    } else {
-        ((256. * aspect_ratio).round() as usize, 256)
-    };
+    let (width, height) = probe_size(scene, aspect_ratio)?;
     let model = Model::new(scene)?;
-    let focus = focus_part
-        .map(|id| {
-            model
-                .parts
-                .iter()
-                .position(|p| p.id == id && !p.faces.is_empty())
-                .ok_or_else(|| ForgeError(format!("missing renderable focus part {id:?}")))
-        })
-        .transpose()?;
+    let focus = focus_part.map(|id| focus_index(&model, id)).transpose()?;
     let mut measurements = Value::Null;
     let frame = draw_internal(
         &model,
@@ -78,6 +58,96 @@ pub fn probe_beauty_focused(
         rgb: frame.rgb,
         measurements,
     })
+}
+
+fn probe_size(scene: &Scene, aspect_ratio: f32) -> Result<(usize, usize)> {
+    if !(0.1..=10.).contains(&aspect_ratio) {
+        return Err(ForgeError("frame aspect ratio must be in 0.1..=10".into()));
+    }
+    if scene.parts.len() > 4096 || scene.triangle_count() > 350_000 {
+        return Err(ForgeError(
+            "frame probe limited to 4096 parts and 350000 triangles".into(),
+        ));
+    }
+    let (width, height) = if aspect_ratio >= 1. {
+        (256, (256. / aspect_ratio).round() as usize)
+    } else {
+        ((256. * aspect_ratio).round() as usize, 256)
+    };
+    Ok((width, height))
+}
+
+fn focus_index(model: &Model, id: &str) -> Result<usize> {
+    model
+        .parts
+        .iter()
+        .position(|p| p.id == id && !p.faces.is_empty())
+        .ok_or_else(|| ForgeError(format!("missing renderable focus part {id:?}")))
+}
+
+/// Geometry-only evidence for one authored lens. The JSON in `focus`
+/// matches an explicit `probe_beauty_focused` at the same aspect ratio.
+#[derive(Debug)]
+pub struct CameraVisibility {
+    pub camera: Option<String>,
+    pub visible_pixels: usize,
+    pub projected_pixels: usize,
+    pub touches_edge: bool,
+    pub focus: Value,
+}
+
+/// Compare the baseline lens first, then other authored cameras in order.
+/// Limits: eight cameras and 1.4 million source triangles across views.
+/// This is a geometric depth test, not a light, opacity or texture measure.
+/// No materials are shaded and no image input is read.
+pub fn probe_part_cameras(
+    scene: &Scene,
+    baseline: Option<&str>,
+    aspect_ratio: f32,
+    part: &str,
+) -> Result<Vec<CameraVisibility>> {
+    let (w, h) = probe_size(scene, aspect_ratio)?;
+    scene.validate_declarative()?;
+    let model = Model::new(scene)?;
+    let index = focus_index(&model, part)?;
+    let first = match baseline {
+        Some(name) => scene
+            .cameras
+            .iter()
+            .position(|lens| lens.name == name)
+            .ok_or_else(|| ForgeError(format!("unknown camera {name:?}")))?,
+        None => 0,
+    };
+    let limit = (1_400_000usize / scene.triangle_count().max(1)).min(8);
+    let order = std::iter::once(first).chain((0..scene.cameras.len()).filter(|&i| i != first));
+    let mut samples = vec![CLEAR; w * h];
+    let mut result = Vec::with_capacity(limit);
+    for i in order.take(limit) {
+        samples.fill(CLEAR);
+        let lens = scene.cameras.get(i);
+        let cam = super::camera(&model, lens, Vec2::new(w as f32, h as f32));
+        // Same near clip, perspective depth, part order and strict front
+        // comparison as the shaded pass. No material or hit buffers needed.
+        for (idx, geometry) in model.parts.iter().enumerate() {
+            for face in &geometry.faces {
+                clip_triangle(&cam, face.map(|j| geometry.pos[j]), w, h, |pixel, _, z| {
+                    if z > samples[pixel].z {
+                        samples[pixel].z = z;
+                        samples[pixel].part = idx as u32;
+                    }
+                });
+            }
+        }
+        result.push(focus::measure_part(
+            &model,
+            index,
+            &cam,
+            [w, h],
+            &samples,
+            lens,
+        ));
+    }
+    Ok(result)
 }
 
 fn percentile(hist: &[usize; 256], total: usize, p: usize) -> usize {
@@ -104,7 +174,7 @@ pub(super) fn observe(
     let mut result = measure(&ids, size, samples, rgb);
     result["camera"] = json!(lens.map(|v| &v.name));
     if let Some(i) = index {
-        result["focus"] = focus::measure_part(model, i, cam, size, samples);
+        result["focus"] = focus::measure_part(model, i, cam, size, samples, lens).focus;
     }
     result
 }

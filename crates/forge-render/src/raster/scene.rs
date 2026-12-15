@@ -723,6 +723,56 @@ mod tests {
     }
 
     #[test]
+    fn compare_authored_cameras_matches_exact_frame_without_reading_textures() -> Result<()> {
+        let mut scene = plaque();
+        let mut cover = scene.parts[0].clone();
+        cover.id = "screen".into();
+        cover.transform.translation = Vec3::new(0., 0., 1.);
+        scene.parts.push(cover);
+        scene.cameras.push(SceneCamera {
+            name: "behind".into(),
+            position: Vec3::NEG_Z * 4.,
+            ..Default::default()
+        });
+        for aspect in [0.7, 1.6] {
+            let measures = crate::probe_part_cameras(&scene, Some("behind"), aspect, "panel")?;
+            assert_eq!(measures.len(), 3);
+            assert_eq!(measures[0].camera.as_deref(), Some("behind"));
+            assert_eq!(measures[0].focus["state"], "visible");
+            assert_eq!(measures[1].focus["state"], "occluded");
+            for m in &measures {
+                let evidence = crate::probe_beauty_focused(
+                    &scene,
+                    m.camera.as_deref(),
+                    aspect,
+                    Some("panel"),
+                )?;
+                assert_eq!(m.focus, evidence.measurements["focus"]);
+            }
+        }
+        let mut env = scene.environment.clone().unwrap();
+        env.hdri_path = Some("never-read-during-selection.hdr".into());
+        scene.environment = Some(env);
+        for i in 0..12 {
+            scene.cameras.push(SceneCamera {
+                name: format!("other-{i}"),
+                position: Vec3::X * 4.,
+                ..Default::default()
+            });
+        }
+        let bounded = crate::probe_part_cameras(&scene, Some("other-11"), 1., "panel")?;
+        assert_eq!(bounded.len(), 8);
+        assert_eq!(bounded[0].camera.as_deref(), Some("other-11"));
+        assert!(crate::probe_part_cameras(&scene, Some("missing"), 1., "panel").is_err());
+        assert!(crate::probe_part_cameras(&scene, None, 1., "missing").is_err());
+        scene.cameras.clear();
+        let auto = crate::probe_part_cameras(&scene, None, 1., "panel")?;
+        assert_eq!(auto.len(), 1);
+        assert!(auto[0].camera.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn probe_matches_beauty_pixels_and_reports_missing_subjects() -> Result<()> {
         let mut scene = plaque();
         let probe = crate::probe_beauty(&scene, Some("front"), 2.)?;

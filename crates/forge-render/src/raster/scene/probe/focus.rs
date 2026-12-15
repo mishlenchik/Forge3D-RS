@@ -63,7 +63,8 @@ pub(super) fn measure_part(
     cam: &Camera,
     size: [usize; 2],
     samples: &[Sample],
-) -> Value {
+    lens: Option<&SceneCamera>,
+) -> CameraVisibility {
     let part = &model.parts[target];
     let [w, h] = size;
     let mut isolated = vec![f32::NEG_INFINITY; w * h];
@@ -130,8 +131,15 @@ pub(super) fn measure_part(
     let touches = covered
         .bounds
         .is_some_and(|[l, t, r, b]| l == 0 || t == 0 || r + 1 == w || b + 1 == h);
-    json!({"id":part.id,"state":state,"projected_pixels":covered.pixels,"visible_pixels":visible.pixels,
+    let focus = json!({"id":part.id,"state":state,"projected_pixels":covered.pixels,"visible_pixels":visible.pixels,
            "hidden_pixels":hidden,"depth_ties":tied,"visible_fraction_in_frame":fraction,
            "projected_xywh_px":covered.xywh(),"visible_xywh_px":visible.xywh(),"touches_edge":touches,
-           "blockers":top,"blockers_omitted":blockers.len().saturating_sub(3),"hint":hint})
+           "blockers":top,"blockers_omitted":blockers.len().saturating_sub(3),"hint":hint});
+    CameraVisibility {
+        camera: lens.map(|c| c.name.clone()),
+        visible_pixels: visible.pixels,
+        projected_pixels: covered.pixels,
+        touches_edge: touches,
+        focus,
+    }
 }
