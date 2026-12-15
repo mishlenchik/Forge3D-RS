@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
 
+mod declaration;
 mod shape;
+pub(crate) use declaration::Declaration;
 
 pub type DiagnosticResult<T> = std::result::Result<T, EditDiagnostic>;
 

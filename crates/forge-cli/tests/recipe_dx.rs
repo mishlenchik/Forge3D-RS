@@ -933,3 +933,155 @@ fn crossing_bezier_handles_return_replayable_null_repairs_in_every_call_shape() 
         "expected +0.5 m at t=0.5, got min x {min_x}"
     );
 }
+
+#[test]
+fn declarative_failures_share_precise_fields_without_publishing_bad_edits() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let wall = json!({"op":"create_part","id":"wall","primitive":{"type":"box","size":[1,1,1]},
+        "material":{"name":"clay"},"transform":{"translation":[0,0.5,0]}});
+    let key = json!({"op":"add_light","light":{"name":"key"}});
+    let lens = json!({"op":"set_camera","camera":{"name":"front","fov_deg":40}});
+    for command in [&wall, &key, &lens] {
+        let reply = rpc.tool(command["op"].as_str().unwrap(), command.clone());
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+    let graph = dir.json(&["schema", "--op", "assign_shader_graph"])["examples"][0]["binding"]
+        ["graph"]
+        .clone();
+    assert!(graph.is_object());
+    let before = rpc.tool("inspect_scene", json!({}));
+    let cases = [
+        (
+            json!({"op":"set_environment","environment":{"sky_color":[0,1,-0.5]}}),
+            "environment.invalid",
+            "/environment/sky_color/2",
+        ),
+        (
+            json!({"op":"set_environment","environment":{"fog_height_falloff":-3}}),
+            "environment.invalid",
+            "/environment/fog_height_falloff",
+        ),
+        (
+            json!({"op":"set_environment","environment":{"exposure":-40}}),
+            "environment.invalid",
+            "/environment/exposure",
+        ),
+        (key.clone(), "light.duplicate", "/light/name"),
+        (
+            json!({"op":"add_light","light":{"kind":"spot","direction":[0,0,0]}}),
+            "light.invalid",
+            "/light/direction",
+        ),
+        (
+            json!({"op":"add_light","light":{"kind":"spot","inner_cone_deg":12,"outer_cone_deg":9}}),
+            "light.invalid",
+            "/light/outer_cone_deg",
+        ),
+        (
+            json!({"op":"add_light","light":{"intensity":-1}}),
+            "light.invalid",
+            "/light/intensity",
+        ),
+        (
+            json!({"op":"set_camera","camera":{"name":"front","fov_deg":180}}),
+            "camera.invalid",
+            "/camera/fov_deg",
+        ),
+        (
+            json!({"op":"set_camera","camera":{"position":[0,0,0]}}),
+            "camera.invalid",
+            "/camera/target",
+        ),
+        (
+            json!({"op":"set_camera","camera":{"focal_distance":0}}),
+            "camera.invalid",
+            "/camera/focal_distance",
+        ),
+        (
+            json!({"op":"apply_decal","decal":{"target":"wall"}}),
+            "decal.invalid",
+            "/decal/pattern",
+        ),
+        (
+            json!({"op":"apply_decal","decal":{"target":"wall","pattern":"rings","size":[1,1.2]}}),
+            "decal.invalid",
+            "/decal/size/1",
+        ),
+        (
+            json!({"op":"apply_decal","decal":{"target":"wall","pattern":"stencil","stencil":[".#","#"]}}),
+            "decal.invalid",
+            "/decal/stencil/1",
+        ),
+        (
+            json!({"op":"apply_decal","decal":{"target":"wll","pattern":"snowflakes"}}),
+            "scene.unknown_target",
+            "/decal/target",
+        ),
+        (
+            json!({"op":"assign_shader_graph","binding":{"material":"clay","part":"wall","graph":graph}}),
+            "binding.target",
+            "/binding",
+        ),
+        (
+            json!({"op":"assign_shader_graph","binding":{"material":"clya","graph":graph}}),
+            "scene.unknown_target",
+            "/binding/material",
+        ),
+        (
+            json!({"op":"transform_part","id":"wall","transform":{"rotation":[0,0,0,1],"rotation_deg":[0,90,0]}}),
+            "transform.rotation_conflict",
+            "/transform/rotation_deg",
+        ),
+        (
+            json!({"op":"geo_node_graph","id":"snow","graph":{"output":1,"nodes":[
+            {"type":"primitive","primitive":{"type":"box","size":[1,1,1]}},
+            {"type":"transform","input":0,"transform":{"rotation":[0,0,0,0]}}]}}),
+            "transform.zero_quaternion",
+            "/graph/nodes/1/transform/rotation",
+        ),
+    ];
+    for (cmd, code, path) in cases {
+        let check = |reply: &Value, prefix: &str| {
+            let issue = &reply["diagnostic"];
+            assert_eq!(issue["code"], code, "{reply}");
+            assert_eq!(issue["path"], format!("{prefix}{path}"), "{reply}");
+            let hint = issue["hint"].as_str().unwrap();
+            assert!(!hint.is_empty() && hint.len() < 300);
+            if code == "scene.unknown_target" {
+                assert!(
+                    hint.contains(if path.ends_with("material") {
+                        "clay"
+                    } else {
+                        "wall"
+                    }),
+                    "{hint}"
+                );
+            }
+        };
+        let mut args = cmd.clone();
+        let op = args.as_object_mut().unwrap().remove("op").unwrap();
+        check(&rpc.tool(op.as_str().unwrap(), args), "");
+        check(
+            &rpc.plan(json!({"commands":[cmd],"if_revision":3,"review_only":true})),
+            "/commands/0",
+        );
+        let doc = json!({"commands":[wall,key,lens,cmd]});
+        fs::write(dir.0.join("candidate.json"), doc.to_string()).unwrap();
+        let out = dir.fail(&["validate", "--diagnostics", "candidate.json"]);
+        check(&serde_json::from_slice(&out.stdout).unwrap(), "/commands/3");
+    }
+    assert_eq!(
+        rpc.tool("inspect_scene", json!({}))["result"],
+        before["result"]
+    );
+    let update = rpc.tool(
+        "set_camera",
+        json!({"camera":{"name":"front","fov_deg":55}}),
+    );
+    assert_eq!(update["ok"], true);
+    let scene = rpc.tool("inspect_scene", json!({}));
+    assert_eq!(scene["result"]["revision"], 4);
+    assert_eq!(scene["result"]["cameras"].as_array().unwrap().len(), 1);
+    assert_eq!(scene["result"]["cameras"][0]["fov_deg"], 55.);
+}

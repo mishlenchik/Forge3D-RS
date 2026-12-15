@@ -120,6 +120,26 @@ fn visit(
         raw.as_object(),
         schema.get("properties").and_then(Value::as_object),
     ) {
+        if properties.contains_key("rotation") && properties.contains_key("rotation_deg") {
+            if !raw["rotation"].is_null() && !raw["rotation_deg"].is_null() {
+                return Some(field(
+                    "transform.rotation_conflict",
+                    pointer(path, "rotation_deg"),
+                    "choose rotation or rotation_deg, not both",
+                    "Keep just the quaternion [x,y,z,w] or the three Euler angles in degrees.",
+                ));
+            }
+            if let Some(q) = raw["rotation"].as_array().filter(|q| q.len() == 4) {
+                if q.iter().all(|v| v.as_f64() == Some(0.)) {
+                    return Some(field(
+                        "transform.zero_quaternion",
+                        pointer(path, "rotation"),
+                        "a zero quaternion cannot encode an orientation",
+                        "Use [0,0,0,1] for identity or omit rotation.",
+                    ));
+                }
+            }
+        }
         if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
             for key in values.keys().take(*budget) {
                 if !properties.contains_key(key) {

@@ -523,7 +523,6 @@ impl Session {
                 let mut candidate = (*self.scene).clone();
                 let mut authoring = (*self.authoring).clone();
                 apply(&mut candidate, &mut authoring, other, &mut effect)?;
-                validate_scene(&candidate)?;
                 self.scene = Arc::new(candidate);
                 self.authoring = Arc::new(authoring);
             }
@@ -642,18 +641,31 @@ fn apply(
     command: Command,
     effect: &mut author_sculpt::EditEffect,
 ) -> diagnostic::DiagnosticResult<()> {
+    use diagnostic::Declaration;
+    let mut declared = Declaration::Other;
     match command {
-        Command::SetEnvironment { environment } => scene.environment = Some(environment),
-        Command::AddLight { light } => scene.lights.push(light),
+        Command::SetEnvironment { environment } => {
+            declared = Declaration::Environment;
+            scene.environment = Some(environment);
+        }
+        Command::AddLight { light } => {
+            declared = Declaration::Light;
+            scene.lights.push(light);
+        }
         Command::SetCamera { camera } => {
+            declared = Declaration::Camera;
             if let Some(existing) = scene.cameras.iter_mut().find(|c| c.name == camera.name) {
                 *existing = camera;
             } else {
                 scene.cameras.push(camera);
             }
         }
-        Command::ApplyDecal { decal } => scene.decals.push(decal),
+        Command::ApplyDecal { decal } => {
+            declared = Declaration::Decal;
+            scene.decals.push(decal);
+        }
         Command::AssignShaderGraph { binding } => {
+            declared = Declaration::Binding;
             if let Some(existing) = scene
                 .shader_bindings
                 .iter_mut()
@@ -987,7 +999,7 @@ fn apply(
             return Err(diagnostic::failed("snapshot commands require a session"))
         }
     }
-    Ok(())
+    validate_scene(scene).map_err(|cause| declared.explain(scene, cause))
 }
 
 fn transform_mesh(mesh: &Mesh, matrix: forge_core::Mat4) -> Mesh {
@@ -1155,8 +1167,7 @@ pub fn read_document_detailed(path: &Path) -> DiagnosticResult<SculptDocument> {
                         Arc::make_mut(&mut s.authoring),
                         cmd,
                         &mut Default::default(),
-                    )
-                    .and_then(|_| validate_scene(s.scene()).map_err(Into::into)),
+                    ),
                 };
                 result.map_err(|issue| issue.at(i, &op))?;
             }
