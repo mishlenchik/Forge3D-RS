@@ -724,3 +724,34 @@ fn estimate_nests_leaf_diagnostics_below_the_submission_object() {
         "/commands/7/bodies/0/pinned_vertices/2"
     );
 }
+
+#[test]
+fn work_budget_hints_propose_shorter_trials_only_if_one_step_can_fit() {
+    let s = scene(vec![block("cube", Vec3::Y, Vec3::ONE)]);
+    let bodies = [SceneBody::rigid("cube")];
+    let cfg = PhysicsSimConfig {
+        iterations: 64,
+        substeps: 64,
+        ..settings()
+    };
+    let error = preflight_scene_motion_detailed(&s, &bodies, 4000, &cfg, None, &[]).unwrap_err();
+    let report = serde_json::to_value(error.under("/commands/7")).unwrap();
+    let trial = report["suggested_values"]["/commands/7/steps"]
+        .as_u64()
+        .unwrap() as u32;
+    assert_eq!(trial, 984);
+    let next = preflight_scene_motion_detailed(&s, &bodies, trial, &cfg, None, &[]).unwrap();
+    assert!(next.minimum_work_units <= next.work_limit / 2);
+    let hard = preflight_scene_motion_detailed(&s, &bodies, 4097, &cfg, None, &[]).unwrap_err();
+    assert_eq!(
+        serde_json::to_value(hard).unwrap()["suggested_values"]["/steps"],
+        4096
+    );
+
+    let s = scene(vec![sheet("dense", 177, 2., 1.)]);
+    let cloth = [fabric("dense", SceneBodyKind::Cloth)];
+    let error = preflight_scene_motion_detailed(&s, &cloth, 1, &cfg, None, &[]).unwrap_err();
+    assert_eq!(error.code, "simulation.work_limit");
+    assert!(error.suggested_values.is_none());
+    assert!(error.hint.contains("even one step"));
+}

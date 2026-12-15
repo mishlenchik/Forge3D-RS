@@ -6,6 +6,7 @@ use crate::{finite, preflight::Forecast, KernelDiagnostic, LIMIT};
 use forge_core::{Mesh, Result};
 use serde::Serialize;
 mod modifiers;
+mod repeats;
 mod shapes;
 
 const VERTICES: u64 = LIMIT as u64;
@@ -21,7 +22,7 @@ pub struct CountBounds {
 }
 
 impl CountBounds {
-    const fn exact(count: u64) -> Self {
+    pub(super) const fn exact(count: u64) -> Self {
         Self {
             min: count,
             max: count,
@@ -270,10 +271,9 @@ impl GeoNodeGraph {
         let mut live = CountBounds::default();
         let mut peak = CountBounds::default();
         for (i, node) in self.nodes.iter().enumerate() {
-            let size = At(i).estimate(node, &sizes)?;
+            let size = At(i).forecast(node, &sizes, work, None)?;
             let units = size.units();
             work = work.plus(units);
-            At(i).check_work(work.min)?;
             live = live.plus(units);
             peak.min = peak.min.max(live.min);
             peak.max = peak.max.max(live.max);
@@ -389,11 +389,25 @@ impl At {
         self.bounded(size.times(n), field)
     }
 
-    pub(super) fn estimate(
+    /// Reuse the original estimate if input sizes are static. At execution
+    /// the preceding work is exact, even when earlier counts were deferred.
+    pub(super) fn forecast(
         &self,
         node: &GeoNode,
         sizes: &[MeshEstimate],
+        spent: CountBounds,
+        known: Option<MeshEstimate>,
     ) -> Forecast<MeshEstimate> {
+        known
+            .map_or_else(|| self.estimate(node, sizes), Ok)
+            .and_then(|size| {
+                self.check_work(spent.min.saturating_add(size.units().min))?;
+                Ok(size)
+            })
+            .map_err(|err| self.budget_hint(node, sizes, spent.max, err))
+    }
+
+    fn estimate(&self, node: &GeoNode, sizes: &[MeshEstimate]) -> Forecast<MeshEstimate> {
         use GeoNode::*;
         let size = match *node {
             Primitive { ref primitive } => self.primitive(primitive)?,

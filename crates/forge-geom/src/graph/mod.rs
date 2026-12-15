@@ -142,14 +142,15 @@ impl GeoNodeGraph {
             let inputs = node.inputs();
             // Refine uncertain forecasts (e.g. after CSG) with the actual
             // sizes of all inputs before expanding a join or instancer.
-            let mut forecast = sizes[i];
-            if inputs
+            let deferred = inputs
                 .iter()
-                .any(|id| summary.deferred_nodes.binary_search(id).is_ok())
-            {
-                forecast = at.estimate(node, &sizes)?;
-            }
-            at.check_work(spent + forecast.units().min)?;
+                .any(|id| summary.deferred_nodes.binary_search(id).is_ok());
+            at.forecast(
+                node,
+                &sizes,
+                CountBounds::exact(spent),
+                (!deferred).then_some(sizes[i]),
+            )?;
             let mesh = node.evaluate(&values, &at)?;
             topology::check_mesh(&mesh).map_err(|cause| node.diagnose(&at, cause))?;
             sizes[i] = MeshEstimate::measured(&mesh);
