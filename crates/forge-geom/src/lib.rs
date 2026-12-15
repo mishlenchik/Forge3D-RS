@@ -14,8 +14,8 @@ pub use graph::{
 };
 mod meshlet;
 pub use meshlet::{
-    BoundingSphere, LodNode, LodView, Meshlet, MeshletConfig, MeshletHierarchy,
-    MeshletMaterializer, NormalCone,
+    BoundingSphere, BudgetedLod, LodNode, LodView, Meshlet, MeshletConfig, MeshletHierarchy,
+    MeshletMaterializer, MeshletSelector, NormalCone,
 };
 mod motion;
 pub use motion::{auto_skin_mesh, auto_skin_parts, solve_fk, solve_ik};

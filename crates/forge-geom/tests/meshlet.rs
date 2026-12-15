@@ -368,3 +368,6 @@ fn reusable_extraction_rejects_overlapping_levels_and_recovers_after_errors() {
         );
     }
 }
+
+#[path = "meshlet/budget.rs"]
+mod budget;
