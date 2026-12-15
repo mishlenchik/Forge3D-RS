@@ -1,5 +1,6 @@
 //! Editable GLB archive: stock glTF scene/accessor/skin/animation data remains authoritative.
 //! Forge curve and layer metadata augments, rather than replaces, interoperable animation/maps.
+mod materials;
 use crate::{
     baked::{append_baked_maps, encode_png, rgba_len, validate_baked},
     error,
@@ -11,6 +12,7 @@ use crate::{
     MAX_BYTES,
 };
 use forge_core::{AuthoredCurveClip, BakedPbr, PaintLayer3D, PaintLayerBlend, Result, Scene};
+pub use materials::ViewportMaterials;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::HashSet, path::Path};

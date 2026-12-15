@@ -10,6 +10,24 @@ fn fbm(p:vec3f,count:u32)->f32{
  for(var i=0u;i<count;i++){total+=wear(v)*weight;norm+=weight;v=clamp(v*2.,vec3f(-1e8),vec3f(1e8)); weight*=0.5;}
  return clamp(0.5+total/norm,0.,1.);
 }
+fn brick(p:vec3f,normal:vec3f,size:vec2f,mortar:f32,seed:u32)->f32{
+ let n=abs(normal);
+ var plane=p.xy;
+ if n.z<max(n.x,n.y){plane=select(p.xz,p.zy,n.x>=n.y);}
+ var q=clamp(plane/size,vec2f(-1e7),vec2f(1e7));
+ let row=u32(i32(floor(q.y)));
+ q.x+=0.5*f32(row&1u);
+ let col=u32(i32(floor(q.x)));
+ var grout=1.;
+ if mortar>0.{
+  let edge=(vec2f(0.5)-abs(fract(q)-0.5))*size;
+  grout=smoothstep(0.25,0.75,min(edge.x,edge.y)/mortar);
+ }
+ var hash=seed^(col*0x9e3779b1u)^(row*0x85ebca77u);
+ hash=(hash^(hash>>16u))*0x7feb352du;
+ hash=hash^(hash>>15u);
+ return grout*(0.72+0.28*f32(hash&65535u)/65535.);
+}
 fn cell(p:vec3f,j:f32)->f32{
  var best=1.;
  for(var i=0;i<27;i++){

@@ -1015,3 +1015,108 @@ fn declarative_punctual_lights_decals_and_graph_bake_to_standard_glb() {
         .any(|p| p[0] > 250 && p[1] < 5 && p[2] < 5));
     assert!(img.rgba.as_chunks::<4>().0.iter().any(|p| p[1] > 15));
 }
+
+#[test]
+fn perspective_and_punctual_roundtrip_keeps_optics_separate_from_mesh_parts() {
+    use forge_core::{ContactRole, LightKind, SceneCamera, SceneEnvironment, SceneLight};
+    let mut s = fixture();
+    s.parts[1].contact_role = ContactRole::SurfaceAttached;
+    s.parts[1].surface_attached = true;
+    s.environment = Some(SceneEnvironment {
+        fog_base_height: 2.,
+        fog_height_falloff: 0.8,
+        fog_density: 0.15,
+        hdri_path: Some("private/never-copy.hdr".into()),
+        ..Default::default()
+    });
+    for (name, position) in [
+        ("rooftop", Vec3::new(0., 6., 0.)),
+        ("street", Vec3::new(1., 2., 4.)),
+    ] {
+        s.cameras.push(SceneCamera {
+            name: name.into(),
+            position,
+            target: Vec3::ZERO,
+            fov_deg: 39.,
+            focal_distance: Some(3.75),
+            aperture: Some(0.035),
+        });
+    }
+    s.lights.push(SceneLight {
+        name: "shop".into(),
+        kind: LightKind::Spot,
+        position: Vec3::new(1., 2., 3.),
+        direction: Vec3::new(0.2, -0.8, 0.1),
+        radius: 0.15,
+        soft_shadows: false,
+        color: [1.2, 0.4, 0.1],
+        intensity: 2.,
+        range: 8.,
+        ..Default::default()
+    });
+    let files = Fixtures::new();
+    for ext in ["glb", "gltf"] {
+        let path = files.0.join(format!("view.{ext}"));
+        export_scene(&s, &path).unwrap();
+        let raw = fs::read(&path).unwrap();
+        assert!(!String::from_utf8_lossy(&raw).contains("never-copy.hdr"));
+        let parsed = gltf::Gltf::from_slice(&raw).unwrap();
+        assert_eq!(parsed.cameras().count(), 2);
+        assert_eq!(parsed.nodes().filter(|n| n.camera().is_some()).count(), 2);
+        let view = import_scene(&path).unwrap();
+        assert_eq!(view.parts.len(), s.parts.len());
+        assert_eq!(view.parts[1].contact_role, ContactRole::SurfaceAttached);
+        assert!(view.parts[1].surface_attached);
+        let env = view.environment.as_ref().unwrap();
+        assert!(env.hdri_path.is_none());
+        assert_eq!(env.fog_height_falloff, 0.8);
+        for (c, o) in view.cameras.iter().zip(&s.cameras) {
+            assert_eq!(c.name, o.name);
+            assert!(c.target.distance(o.target) < 1e-5 && c.position.distance(o.position) < 1e-5);
+            assert!((c.fov_deg - o.fov_deg).abs() < 1e-5);
+            assert_eq!(c.aperture, o.aperture);
+            assert_eq!(c.focal_distance, o.focal_distance);
+        }
+        assert_eq!(view.cameras.len(), 2);
+        assert_eq!(view.lights.len(), 1);
+        let lamp = &view.lights[0];
+        assert_eq!(lamp.kind, LightKind::Spot);
+        assert!(lamp.direction.distance(s.lights[0].direction.normalize()) < 1e-5);
+        assert_eq!(lamp.radius, 0.15);
+        assert!(!lamp.soft_shadows);
+        for k in 0..3 {
+            assert!(
+                (lamp.intensity * lamp.color[k] - s.lights[0].intensity * s.lights[0].color[k])
+                    .abs()
+                    < 1e-5
+            );
+        }
+        let path2 = files.0.join(format!("copy.{ext}"));
+        export_scene(&view, &path2).unwrap();
+        let scene = import_scene(&path2).unwrap();
+        assert_eq!(scene.parts.len(), s.parts.len());
+        assert_eq!(scene.lights.len(), 1);
+        assert_eq!(scene.cameras.len(), 2);
+    }
+}
+
+#[test]
+fn parent_transforms_and_instanced_cameras_import_without_resolving_hdr_paths() {
+    let files = Fixtures::new();
+    let path = files.0.join("instanced.gltf");
+    let doc = serde_json::json!({
+        "asset":{"version":"2.0"},"scene":0,
+        "scenes":[{"nodes":[0],"extras":{"forge_environment":{"hdri_path":"../../private/untrusted.hdr","exposure":1.5}}}],
+        "cameras":[{"type":"perspective","name":"hero","perspective":{"yfov":1.1,"znear":0.01}}],
+        "nodes":[{"translation":[0,2,0],"rotation":[0,1,0,0],"children":[1,2]},
+                 {"translation":[1,0,-1],"camera":0},{"translation":[0,0,2],"camera":0}]
+    });
+    fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let s = import_scene(&path).unwrap();
+    assert_eq!(s.parts.len(), 1);
+    assert_eq!(s.cameras.len(), 2);
+    assert_ne!(s.cameras[0].name, s.cameras[1].name);
+    assert_eq!(s.cameras[0].position, Vec3::new(-1., 2., 1.));
+    assert_eq!(s.cameras[0].target, Vec3::new(-1., 2., 2.));
+    assert!(s.environment.unwrap().hdri_path.is_none());
+}

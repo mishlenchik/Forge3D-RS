@@ -13,4 +13,4 @@ serde.workspace = true
 serde_json.workspace = true
 base64 = "0.22"
 png.workspace = true
-gltf = { version = "1.4.1", default-features = false, features = ["utils", "names", "extras", "KHR_materials_transmission", "KHR_materials_emissive_strength"] }
+gltf = { version = "1.4.1", default-features = false, features = ["utils", "names", "extras", "KHR_lights_punctual", "KHR_materials_transmission", "KHR_materials_emissive_strength"] }

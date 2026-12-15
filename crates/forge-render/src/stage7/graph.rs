@@ -129,6 +129,14 @@ pub fn compile_wgsl(g: &ShaderNodeGraph) -> Result<String> {
                 jitter,
                 seed,
             } => format!("cell(xyz*{scale:?}+{},{jitter:?})", vec(seed_offset(*seed))),
+            Brick {
+                size_m,
+                mortar_m,
+                seed,
+            } => format!(
+                "brick(xyz,raw.normal.xyz,vec2f({:?},{:?}),{mortar_m:?},{seed}u)",
+                size_m[0], size_m[1]
+            ),
             CurvaturePointiness { gain } => format!("clamp(0.5+raw.eye.w*{gain:?},0.,1.)"),
             ColorRamp { factor, stops } => {
                 writeln!(src, "var ramp{i}={};", vec(stops[0].linear_rgb)).unwrap();
@@ -185,6 +193,34 @@ fn fbm(mut p: Vec3, count: u8) -> f32 {
         p = (p * 2.).clamp(Vec3::splat(-1e8), Vec3::splat(1e8));
     }
     (0.5 + sum / norm).clamp(0., 1.)
+}
+// Keep the dominant-axis projection, signed row parity and integer hash in
+// lockstep with nodes.wgsl. fract_gl matches WGSL fract for negative inputs.
+fn brick(p: Vec3, normal: Vec3, size: [f32; 2], mortar: f32, seed: u32) -> f32 {
+    let n = normal.abs();
+    let plane = if n.z >= n.x.max(n.y) {
+        Vec2::new(p.x, p.y)
+    } else if n.x >= n.y {
+        Vec2::new(p.z, p.y)
+    } else {
+        Vec2::new(p.x, p.z)
+    };
+    let size = Vec2::from_array(size);
+    let mut q = (plane / size).clamp(Vec2::splat(-1e7), Vec2::splat(1e7));
+    let row = q.y.floor() as i32 as u32;
+    q.x += 0.5 * (row & 1) as f32;
+    let col = q.x.floor() as i32 as u32;
+    let grout = if mortar > 0. {
+        let edge = (Vec2::splat(0.5) - (q - q.floor() - Vec2::splat(0.5)).abs()) * size;
+        let t = ((edge.min_element() / mortar - 0.25) * 2.).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    } else {
+        1.
+    };
+    let mut h = seed ^ col.wrapping_mul(0x9e3779b1) ^ row.wrapping_mul(0x85ebca77);
+    h = (h ^ (h >> 16)).wrapping_mul(0x7feb352d);
+    h ^= h >> 15;
+    grout * (0.72 + 0.28 * (h & 65535) as f32 / 65535.)
 }
 fn cell(p: Vec3, j: f32) -> f32 {
     let mut best = 1f32;
@@ -370,6 +406,11 @@ impl GraphProgram {
                     p * *scale + Vec3::from_array(seed_offset(*seed)),
                     *jitter,
                 )),
+                Brick {
+                    size_m,
+                    mortar_m,
+                    seed,
+                } => Vec3::splat(brick(p, n, *size_m, *mortar_m, *seed)),
                 CurvaturePointiness { gain } => Vec3::splat((0.5 + s[2][3] * *gain).clamp(0., 1.)),
                 ColorRamp { factor, stops } => {
                     let f = sc(*factor);

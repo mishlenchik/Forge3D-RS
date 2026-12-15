@@ -361,6 +361,7 @@ pub(crate) fn decode_frame(
     let mut parts = Vec::new();
     let mut tangents = Vec::new();
     let mut visited = HashSet::new();
+    let mut optics = crate::gltf_format::views::Views::default();
     let mut pending: Vec<_> = scene.nodes().collect();
     pending.reverse();
     let mut has_visible_skin = false;
@@ -368,6 +369,10 @@ pub(crate) fn decode_frame(
         if !visited.insert(node.index()) {
             return Err(error("repeated node in textured GLB scene"));
         }
+        optics.read(
+            &node,
+            matrices[node.index()].ok_or_else(|| error("missing camera or light matrix"))?,
+        )?;
         let children: Vec<_> = node.children().collect();
         pending.extend(children.into_iter().rev());
         let Some(mesh) = node.mesh() else {
@@ -543,6 +548,9 @@ pub(crate) fn decode_frame(
     let scene = Scene {
         name: scene.name().unwrap_or("Baked PBR").into(),
         parts,
+        cameras: optics.cameras,
+        lights: optics.lights,
+        environment: crate::gltf_format::views::Views::environment(scene)?,
         ..Default::default()
     };
     validate_scene(&scene)?;

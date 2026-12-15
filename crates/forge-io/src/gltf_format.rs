@@ -1,3 +1,4 @@
+pub(crate) mod views;
 use crate::{
     asset_directory, companion, document::Authoring, error, file_label, surface::cavity_colors,
     MAX_BYTES,
@@ -239,6 +240,12 @@ pub(crate) fn read_scene_with(
         .and_then(gltf::Scene::name)
         .map(str::to_owned)
         .unwrap_or_else(|| file_label(path));
+    let environment = selected
+        .clone()
+        .map(views::Views::environment)
+        .transpose()?
+        .flatten();
+    let mut optics = views::Views::default();
     let roots: Vec<_> = if let Some(s) = selected {
         s.nodes().collect()
     } else {
@@ -251,13 +258,22 @@ pub(crate) fn read_scene_with(
             .filter(|n| !children.contains(&n.index()))
             .collect()
     };
-    let mut pending: Vec<_> = roots.into_iter().rev().map(|n| (n, None, 0usize)).collect();
+    let mut pending: Vec<_> = roots
+        .into_iter()
+        .rev()
+        .map(|n| (n, None, 0usize, Mat4::IDENTITY))
+        .collect();
     let mut found = HashSet::new();
     let mut ids = HashSet::new();
     let mut parts = Vec::new();
-    while let Some((node, parent, depth)) = pending.pop() {
+    while let Some((node, parent, depth, base)) = pending.pop() {
         if depth > 256 || !found.insert(node.index()) {
             return Err(error("invalid or excessive glTF node hierarchy"));
+        }
+        let transform = unpack_transform(node.transform())?;
+        let world = base * transform.matrix();
+        if optics.read(&node, world)? && node.mesh().is_none() && node.children().next().is_none() {
+            continue;
         }
         let extras = node
             .extras()
@@ -277,7 +293,18 @@ pub(crate) fn read_scene_with(
             id: id.clone(),
             label: label.clone(),
             parent,
-            transform: unpack_transform(node.transform())?,
+            transform,
+            contact_role: extras
+                .as_ref()
+                .and_then(|v| v.get("forge_contact_role"))
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|e| error(format!("invalid glTF contact role: {e}")))?
+                .unwrap_or_default(),
+            surface_attached: extras
+                .as_ref()
+                .and_then(|v| v["forge_surface_attached"].as_bool())
+                .unwrap_or(false),
             ..Part::default()
         };
         let mut primitive_parts = Vec::new();
@@ -307,15 +334,18 @@ pub(crate) fn read_scene_with(
             children
                 .into_iter()
                 .rev()
-                .map(|c| (c, Some(id.clone()), depth + 1)),
+                .map(|c| (c, Some(id.clone()), depth + 1, world)),
         );
     }
-    if parts.is_empty() && parsed.nodes().count() > 0 && parsed.scenes().next().is_none() {
+    if found.is_empty() && parsed.nodes().count() > 0 && parsed.scenes().next().is_none() {
         return Err(error("glTF node graph has no roots"));
     }
     Ok(Scene {
         name,
         parts,
+        cameras: optics.cameras,
+        lights: optics.lights,
+        environment,
         ..Default::default()
     })
 }
@@ -659,6 +689,12 @@ fn encode_scene_document(
         let name = if p.label.is_empty() { &p.id } else { &p.label };
         let mut node = json!({"name":name, "extras":{"forge_id":p.id}, "translation":t.translation.to_array(),
             "rotation":t.rotation.normalize().to_array(), "scale":t.scale.to_array()});
+        if p.contact_role != forge_core::ContactRole::Structural {
+            node["extras"]["forge_contact_role"] = json!(p.contact_role);
+        }
+        if p.surface_attached {
+            node["extras"]["forge_surface_attached"] = json!(true);
+        }
         if !tree[i].is_empty() {
             node["children"] = json!(tree[i]);
         }
@@ -744,6 +780,7 @@ fn encode_scene_document(
         used.insert("KHR_lights_punctual");
         crate::declarative::lights(scene, &mut nodes, &mut roots, &mut doc);
     }
+    views::encode(scene, &mut nodes, &mut roots, &mut doc)?;
     if !roots.is_empty() {
         doc["scenes"][0]["nodes"] = json!(roots);
     }

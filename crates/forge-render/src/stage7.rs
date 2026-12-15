@@ -70,6 +70,54 @@ mod tests {
     use super::*;
     use crate::studio;
     #[test]
+    fn brick_graph_executes_both_sides_of_the_origin() -> Result<()> {
+        let mut g = gauntlet_graph();
+        g.nodes[1] = ShaderNode::Brick {
+            size_m: [0.4, 0.2],
+            mortar_m: 0.02,
+            seed: 411,
+        };
+        let src = compile_wgsl(&g)?;
+        let module = naga::front::wgsl::parse_str(&src)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+        let samples = [(0., 0.1), (-0.2, 0.1), (0.2, 0.1), (-0.2, -0.1), (0., -0.1)];
+        let packets = samples.map(|(x, y)| {
+            studio::surface(
+                &Material::default(),
+                Vec3::new(x, y, 0.),
+                Vec3::Z,
+                Vec3::Z,
+                0.,
+                1.,
+            )
+        });
+        let cpu = GraphProgram::new(g.clone(), Hdri::studio(), DevicePolicy::Cpu)?;
+        let red = packets.map(|p| cpu.evaluate_packet(&p).0[3][0]);
+        assert!(red[0] < red[1] && red[0] < red[2] && red[3] < red[4]);
+        assert_eq!(red[0], red[3]);
+        if cfg!(feature = "gpu") && std::env::var("FORGE_RENDER_BACKEND").as_deref() == Ok("wgpu") {
+            let device = GraphProgram::new(g, Hdri::studio(), DevicePolicy::RequireWgpu)?;
+            for (a, b) in cpu
+                .shade(&packets)?
+                .into_iter()
+                .zip(device.shade(&packets)?)
+            {
+                assert!(a
+                    .to_le_bytes()
+                    .into_iter()
+                    .zip(b.to_le_bytes())
+                    .all(|(x, y)| x.abs_diff(y) <= 4));
+            }
+        }
+        Ok(())
+    }
+    #[test]
     fn graph_guard_and_liveness() -> Result<()> {
         let mut g = gauntlet_graph();
         g.nodes.push(ShaderNode::Noise {
