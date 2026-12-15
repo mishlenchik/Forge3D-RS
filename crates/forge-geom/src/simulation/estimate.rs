@@ -515,7 +515,7 @@ pub(super) fn prepare(
     }
     // Fixed visits beyond the base are charged at their actual call sites.
     // Reserving the entire estimate here would double-charge those checks.
-    let budget = Budget((WORK - base * u64::from(steps)) as usize);
+    let budget = Budget::new((WORK - base * u64::from(steps)) as usize);
     Ok(Plan {
         estimate,
         ordered,

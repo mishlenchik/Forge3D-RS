@@ -6,7 +6,8 @@ mod bvh;
 mod elastic;
 mod estimate;
 mod rigid;
-use crate::{check, evaluate_fcurve, topology, HalfEdgeMesh, MeshCollider};
+mod step;
+use crate::{check, evaluate_fcurve, topology, HalfEdgeMesh, KernelDiagnostic, MeshCollider};
 use elastic::{surface::SurfaceContacts, Elastic};
 pub use estimate::{preflight_scene_motion, preflight_scene_motion_detailed, SimulationEstimate};
 use forge_core::{
@@ -17,6 +18,7 @@ use glam::{DQuat, DVec3};
 use rigid::Rigid;
 use serde::Serialize;
 use std::collections::BTreeSet;
+use step::{Solve, Stage, Step};
 
 /// Positions, linear and angular velocities are authored Z-up. The minimum
 /// height is measured from the *published* surface vertices, not the COM.
@@ -71,13 +73,26 @@ fn rotation_to_engine(q: DQuat) -> Quat {
     Quat::from_xyzw(q.x as f32, q.z as f32, -q.y as f32, q.w as f32).normalize()
 }
 
-struct Budget(usize);
+struct Budget {
+    remaining: usize,
+    overrun: usize,
+}
 
 impl Budget {
+    fn new(remaining: usize) -> Self {
+        Self {
+            remaining,
+            overrun: 0,
+        }
+    }
     fn charge(&mut self, operations: usize) -> Result<()> {
-        self.0 = self.0.checked_sub(operations).ok_or_else(|| {
-            ForgeError("simulation work budget exceeded; reduce steps or simplify geometry".into())
-        })?;
+        if operations > self.remaining {
+            self.overrun = operations - self.remaining;
+            return Err(ForgeError(
+                "simulation work budget exceeded; reduce steps or simplify geometry".into(),
+            ));
+        }
+        self.remaining -= operations;
         Ok(())
     }
 }
@@ -94,14 +109,15 @@ impl Drive {
         &self,
         time: f32,
         bindings: &[AnimationCurveBinding],
-    ) -> Result<Option<(DVec3, DQuat)>> {
+    ) -> Solve<Option<(DVec3, DQuat)>> {
         if !self.active() {
             return Ok(None);
         }
         let mut values = [0f64; 6];
         for (i, id) in self.0.iter().enumerate() {
             if let Some(j) = id {
-                values[i] = f64::from(evaluate_fcurve(&bindings[*j].curve, time)?);
+                values[i] =
+                    f64::from(Stage::Curve(*j).check(evaluate_fcurve(&bindings[*j].curve, time))?);
             }
         }
         let [x, y, z, rx, ry, rz] = values;
@@ -226,22 +242,46 @@ pub fn simulate_scene_motion(
     collider: Option<&str>,
     bindings: &[AnimationCurveBinding],
 ) -> Result<SimulationReport> {
-    let estimate::Plan {
-        estimate,
-        ordered,
-        collider,
-        mut rigid,
-        mut elastic,
-        mut budget,
-    } = estimate::prepare(scene, bodies, steps, config, collider, bindings)?;
-    let substeps = estimate.substeps;
-    let proxy = collider
+    simulate_scene_motion_detailed(scene, bodies, steps, config, collider, bindings)
+        .map_err(Into::into)
+}
+
+/// A single preparation and solve with structured diagnostics. Indices in
+/// error pointers always refer to the caller's body and binding order, not
+/// the canonical solver order. No changes are published on any failure.
+pub fn simulate_scene_motion_detailed(
+    scene: &mut Scene,
+    bodies: &[SceneBody],
+    steps: u32,
+    config: &PhysicsSimConfig,
+    collider: Option<&str>,
+    bindings: &[AnimationCurveBinding],
+) -> std::result::Result<SimulationReport, KernelDiagnostic> {
+    let mut plan = estimate::prepare(scene, bodies, steps, config, collider, bindings)?;
+    let substeps = plan.estimate.substeps;
+    let proxy = plan
+        .collider
         .map(|i| {
             world_mesh(scene, &scene.parts[i])
                 .and_then(|mesh| MeshCollider::from_engine_mesh(&mesh))
         })
-        .transpose()?;
-    let mut surfaces = SurfaceContacts::new(&elastic)?;
+        .transpose()
+        .map_err(|e| {
+            KernelDiagnostic::new(
+                "simulation.collider_mesh",
+                "/collider",
+                e.0,
+                "use a finite, nondegenerate world-space collider",
+            )
+        })?;
+    let mut surfaces = SurfaceContacts::new(&plan.elastic).map_err(|e| {
+        KernelDiagnostic::new(
+            "simulation.surface_index",
+            "/bodies",
+            e.0,
+            "simplify the deformable surfaces",
+        )
+    })?;
     let mut report = SimulationReport {
         steps,
         substeps,
@@ -250,82 +290,54 @@ pub fn simulate_scene_motion(
     };
     let dt = f64::from(config.timestep_s) / f64::from(config.substeps);
     for k in 1..=substeps {
-        let time = (f64::from(k) * dt) as f32;
-        for body in &mut rigid {
-            body.predict(
-                dt,
-                config.gravity_m_s2.as_dvec3(),
-                body.driver.sample(time, bindings)?,
-            );
-        }
-        for body in &mut elastic {
-            body.predict(dt, config, body.driver.sample(time, bindings)?);
-        }
-        surfaces.detect(&elastic, &mut budget)?;
-        Rigid::sweep_pairs(
-            &mut rigid,
+        let step = Step {
             dt,
+            time: (f64::from(k) * dt) as f32,
             config,
-            proxy.as_ref(),
-            &mut budget,
-            &mut report,
-        )?;
-        Rigid::settle_columns(&mut rigid, config, proxy.as_ref(), &mut budget, &mut report)?;
-        for _ in 0..config.iterations {
-            for body in &mut elastic {
-                body.project(dt, config)?;
-            }
-            surfaces.project(&mut elastic, &mut budget, &mut report)?;
-            for i in 0..rigid.len() {
-                let (previous, b) = rigid.split_at_mut(i);
-                for a in previous {
-                    if a.collide(&mut b[0], config, &mut budget)? {
-                        report.body_contacts += 1;
-                    }
-                }
-            }
-            for i in 0..elastic.len() {
-                let (previous, b) = elastic.split_at_mut(i);
-                for a in previous {
-                    a.couple(&mut b[0], &mut budget, &mut report)?;
-                }
-                for other in &mut rigid {
-                    b[0].rigid(other, dt, &mut budget, &mut report)?;
-                }
-                b[0].environment(config, proxy.as_ref(), &mut report)?;
-            }
-            for body in &mut rigid {
-                body.environment(config, proxy.as_ref(), &mut report)?;
-            }
-        }
-        for body in &mut rigid {
-            body.finish(f64::from(config.contact.floor_z_m))?;
-        }
-        for body in &mut elastic {
-            body.finish(dt, config)?;
-        }
+            bindings,
+            proxy: proxy.as_ref(),
+        };
+        step.advance(&mut plan, &mut surfaces, &mut report)
+            .map_err(|e| e.diagnostic(&plan, bodies, k, u32::from(config.substeps)))?;
     }
+    let estimate::Plan {
+        ordered,
+        rigid,
+        elastic,
+        ..
+    } = plan;
     let mut updates = Vec::with_capacity(bodies.len());
     for (i, selected) in ordered.iter().enumerate() {
         let spec = &bodies[selected.spec];
         let index = selected.part;
-        let mut part = scene.parts[index].clone();
-        let parent = part
-            .parent
-            .as_deref()
-            .map(|id| scene.world_matrix(id))
-            .transpose()?
-            .unwrap_or(Mat4::IDENTITY);
-        let mut result = if let Some(body) = rigid.iter().find(|body| body.slot == i) {
-            body.publish(&mut part, parent, spec)?
-        } else {
-            let body = elastic
-                .iter()
-                .find(|body| body.slot == i)
-                .ok_or_else(|| ForgeError("missing simulation body".into()))?;
-            body.publish(&mut part, parent, spec)?
+        let stage = || -> Result<(Part, BodyReport)> {
+            let mut part = scene.parts[index].clone();
+            let parent = part
+                .parent
+                .as_deref()
+                .map(|id| scene.world_matrix(id))
+                .transpose()?
+                .unwrap_or(Mat4::IDENTITY);
+            let mut result = if let Some(body) = rigid.iter().find(|body| body.slot == i) {
+                body.publish(&mut part, parent, spec)?
+            } else {
+                let body = elastic
+                    .iter()
+                    .find(|body| body.slot == i)
+                    .ok_or_else(|| ForgeError("missing simulation body".into()))?;
+                body.publish(&mut part, parent, spec)?
+            };
+            measure_floor(&mut part, parent, config.contact.floor_z_m, &mut result)?;
+            Ok((part, result))
         };
-        measure_floor(&mut part, parent, config.contact.floor_z_m, &mut result)?;
+        let (part, result) = stage().map_err(|e| {
+            KernelDiagnostic::new(
+                "simulation.publish",
+                format!("/bodies/{}/part", selected.spec),
+                e.0,
+                "check deformation, parent scale and motion per substep",
+            )
+        })?;
         report.minimum_z_m = report.minimum_z_m.min(result.minimum_z_m);
         report.max_strain = report.max_strain.max(result.max_strain);
         report.bodies.push(result);

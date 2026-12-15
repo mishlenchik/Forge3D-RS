@@ -40,7 +40,8 @@ mod secondary;
 mod simulation;
 pub use simulation::{
     preflight_scene_motion, preflight_scene_motion_detailed, simulate_scene, simulate_scene_bodies,
-    simulate_scene_motion, BodyReport, SimulationEstimate, SimulationReport,
+    simulate_scene_motion, simulate_scene_motion_detailed, BodyReport, SimulationEstimate,
+    SimulationReport,
 };
 mod shapes;
 mod sketch;

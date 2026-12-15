@@ -5,8 +5,8 @@ use forge_core::{
 };
 use forge_geom::{
     is_watertight, preflight_scene_motion, preflight_scene_motion_detailed, primitive,
-    signed_volume, simulate_scene, simulate_scene_bodies, simulate_scene_motion, spline_blocking,
-    Primitive,
+    signed_volume, simulate_scene, simulate_scene_bodies, simulate_scene_motion,
+    simulate_scene_motion_detailed, spline_blocking, Primitive,
 };
 
 fn scene(parts: Vec<Part>) -> Scene {
@@ -754,4 +754,150 @@ fn work_budget_hints_propose_shorter_trials_only_if_one_step_can_fit() {
     assert_eq!(error.code, "simulation.work_limit");
     assert!(error.suggested_values.is_none());
     assert!(error.hint.contains("even one step"));
+}
+
+#[test]
+fn detailed_motion_preserves_preflight_errors_and_the_exact_successful_result() {
+    let s = scene(vec![
+        block("z", Vec3::Y * 0.8, Vec3::ONE),
+        sheet("a", 2, 2., 1.),
+    ]);
+    let mut bad = s.clone();
+    let cfg = settings();
+    let mut specs = [SceneBody::rigid("z"), SceneBody::rigid("a")];
+    let before = preflight_scene_motion_detailed(&s, &specs, 5, &cfg, None, &[]).unwrap_err();
+    assert_eq!(
+        simulate_scene_motion_detailed(&mut bad, &specs, 5, &cfg, None, &[]).unwrap_err(),
+        before
+    );
+    assert_eq!(bad, s);
+    specs[1] = fabric("a", SceneBodyKind::Cloth);
+    let mut classic = s.clone();
+    let mut detailed = s;
+    let a = simulate_scene_motion(&mut classic, &specs, 5, &cfg, None, &[]).unwrap();
+    let b = simulate_scene_motion_detailed(&mut detailed, &specs, 5, &cfg, None, &[]).unwrap();
+    assert_eq!((a, classic), (b, detailed));
+}
+
+#[test]
+fn late_pin_floor_conflict_reports_original_body_and_substep_without_partial_publication() {
+    let mut s = scene(vec![
+        block("z", Vec3::new(5., 2., 0.), Vec3::ONE),
+        sheet("a", 1, 1., 1.),
+    ]);
+    let saved = s.clone();
+    let mut specs = [SceneBody::rigid("z"), fabric("a", SceneBodyKind::Cloth)];
+    specs[0].velocity_m_s = Vec3::X;
+    specs[1].pinned_vertices = vec![0, 1];
+    let mut cfg = fast_settings();
+    cfg.substeps = 2;
+    let mut curve = drive("a", Axis3::Y, -2.);
+    curve.curve.keys[1].time_s = cfg.timestep_s * 2.;
+    let drivers = [curve];
+    preflight_scene_motion_detailed(&s, &specs, 3, &cfg, None, &drivers).unwrap();
+    let error =
+        simulate_scene_motion_detailed(&mut s, &specs, 3, &cfg, None, &drivers).unwrap_err();
+    assert_eq!(error.code, "simulation.boundary");
+    assert_eq!(error.path, "/bodies/1/pinned_vertices");
+    assert!(error.message.contains("step 2, substep 2/2"), "{error}");
+    assert_eq!(s, saved);
+    assert_eq!(
+        simulate_scene_motion(&mut s, &specs, 3, &cfg, None, &drivers)
+            .unwrap_err()
+            .0,
+        error.to_string()
+    );
+    assert_eq!(s, saved);
+}
+
+#[test]
+fn late_curve_overflow_and_mutually_driven_sweeps_keep_original_request_indices() {
+    let mut s = scene(vec![
+        block("a", Vec3::new(-2., 2., 0.), Vec3::ONE),
+        block("b", Vec3::new(2., 2., 0.), Vec3::ONE),
+    ]);
+    let saved = s.clone();
+    let cfg = fast_settings();
+    let specs = [SceneBody::rigid("b"), SceneBody::rigid("a")];
+    let mut curves = [drive("b", Axis3::X, -4.), drive("a", Axis3::X, 4.)];
+    for drive in &mut curves {
+        drive.curve.keys[1].time_s = cfg.timestep_s;
+    }
+    let e = simulate_scene_motion_detailed(&mut s, &specs, 1, &cfg, None, &curves).unwrap_err();
+    assert_eq!(e.code, "simulation.contact_pair");
+    assert_eq!(e.path, "/bodies/0/part");
+    assert!(e.message.contains("bodies 1 and 0"), "{e}");
+    assert_eq!(s, saved);
+    let mut bindings = [drive("b", Axis3::X, 0.1), drive("a", Axis3::Y, 0.2)];
+    bindings[1]
+        .curve
+        .modifiers
+        .push(forge_core::CurveModifier::Noise {
+            amplitude: 0.01,
+            frequency_hz: f32::MAX,
+            seed: 11,
+        });
+    preflight_scene_motion_detailed(&s, &specs, 12, &cfg, None, &bindings).unwrap();
+    let e = simulate_scene_motion_detailed(&mut s, &specs, 12, &cfg, None, &bindings).unwrap_err();
+    assert_eq!(e.code, "simulation.curve_sample");
+    assert_eq!(e.path, "/bindings/1/curve");
+    assert!(e.message.contains("step 11, substep 1/1"), "{e}");
+    assert_eq!(s, saved);
+}
+
+#[test]
+fn dynamic_budget_replays_only_the_completed_prefix_not_the_overrunning_frame() {
+    let mut s = scene(vec![
+        block("lower", Vec3::Y * 0.5, Vec3::ONE),
+        block("upper", Vec3::Y * 1.5, Vec3::ONE),
+    ]);
+    let saved = s.clone();
+    let specs = [SceneBody::rigid("upper"), SceneBody::rigid("lower")];
+    let cfg = PhysicsSimConfig {
+        iterations: 39,
+        substeps: 25,
+        gravity_m_s2: Vec3::ZERO,
+        ..Default::default()
+    };
+    // 4,000 * 25 * (39 * 64 + 4) fills the fixed budget exactly, leaving
+    // no room for the dynamic SAT and resting support queries.
+    let estimate = preflight_scene_motion_detailed(&s, &specs, 4000, &cfg, None, &[]).unwrap();
+    assert_eq!(estimate.minimum_work_units, estimate.work_limit);
+    let error = simulate_scene_motion_detailed(&mut s, &specs, 4000, &cfg, None, &[]).unwrap_err();
+    assert_eq!(s, saved);
+    assert_eq!(error.code, "simulation.dynamic_work_limit");
+    assert_eq!(error.limit, Some(estimate.work_limit));
+    assert!(error.requested.unwrap() > estimate.work_limit);
+    let json = serde_json::to_value(&error).unwrap();
+    let trial = json["suggested_values"]["/steps"].as_u64().unwrap() as u32;
+    assert!(trial > 0 && trial < 4000);
+    assert!(error.message.starts_with(&format!("step {},", trial + 1)));
+    let report = simulate_scene_motion_detailed(&mut s, &specs, trial, &cfg, None, &[]).unwrap();
+    assert_eq!(report.steps, trial);
+    assert!(report.body_contacts > 0);
+}
+
+#[test]
+fn nonuniform_parent_shear_is_addressed_before_publishing_other_staged_parts() {
+    let mut parent = block("parent", Vec3::Y * 4., Vec3::ONE);
+    parent.transform.scale = Vec3::new(2., 1., 1.);
+    let mut child = block("z", Vec3::ZERO, Vec3::ONE);
+    child.parent = Some("parent".into());
+    let mut s = scene(vec![
+        parent,
+        child,
+        block("a", Vec3::new(5., 3., 0.), Vec3::ONE),
+    ]);
+    let saved = s.clone();
+    let mut specs = [SceneBody::rigid("z"), SceneBody::rigid("a")];
+    specs[1].velocity_m_s = Vec3::X;
+    let cfg = fast_settings();
+    let mut binding = drive("z", Axis3::Z, 0.5);
+    binding.channel = AnimationCurveChannel::Rotation { axis: Axis3::Z };
+    binding.curve.keys[1].time_s = cfg.timestep_s;
+    let e = simulate_scene_motion_detailed(&mut s, &specs, 1, &cfg, None, &[binding]).unwrap_err();
+    assert_eq!(e.code, "simulation.publish");
+    assert_eq!(e.path, "/bodies/0/part");
+    assert!(e.message.contains("shear"), "{e}");
+    assert_eq!(s, saved);
 }
