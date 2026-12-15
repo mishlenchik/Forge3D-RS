@@ -11,6 +11,7 @@ use forge_core::{
 use std::sync::Arc;
 mod atmosphere;
 mod glare;
+mod ibl;
 pub(crate) mod probe;
 mod shadow;
 mod transport;
@@ -209,7 +210,7 @@ struct Lighting<'a> {
     env: SceneEnvironment,
     maps: Vec<Light<'a>>,
     graphs: Vec<GraphProgram>,
-    sky: Option<Hdri>,
+    sky: Option<&'a ibl::Dome>,
     scale: f32,
     origin: Vec3,
     cam: Camera,
@@ -228,7 +229,7 @@ impl Lighting<'_> {
             q[5] = [0., self.exposure, 7., 0.];
         } else {
             let sky = if let Some(map) = &self.sky {
-                map.sample(ray)
+                map.radiance.sample(ray)
             } else {
                 let bottom = Vec3::from_array(self.env.sky_color);
                 let top = Vec3::from_array(self.env.sky_top.unwrap_or(self.env.sky_color));
@@ -285,13 +286,16 @@ impl Lighting<'_> {
         let rough = (q[0][3] + 0.068 * wear + 0.038 * grain).clamp(0.10, 1.);
         let nv = n.dot(v).clamp(0.01, 1.);
         let dome = Vec3::from_array(self.env.sky_color);
-        let reflection = self
-            .sky
-            .as_ref()
-            .map_or(dome, |m| m.sample((-v).reflect(n)));
-        let mut diffuse = self.sky.as_ref().map_or(dome, |m| m.sample(n)) * (0.36 + 0.32 * n.y);
+        let reflected = (-v).reflect(n);
+        let (mut diffuse, reflection) = if let Some(sky) = self.sky {
+            (sky.diffuse(n), sky.reflection(reflected, rough))
+        } else {
+            (dome * (0.36 + 0.32 * n.y), dome)
+        };
         let mut specular = reflection * (1. - rough * 0.7);
-        if self.maps.is_empty() {
+        // A deliberately dark environment must stay dark: add a studio
+        // fallback only when neither an HDRI nor explicit lights exist.
+        if self.maps.is_empty() && self.sky.is_none() {
             diffuse += Vec3::new(1., 0.94, 0.87) * n.dot(Vec3::new(-0.4, 0.8, 0.45)).max(0.);
         }
         for light in &self.maps {
@@ -466,7 +470,7 @@ fn draw_internal(
     let cam = camera(model, lens, Vec2::new(w as f32, h as f32));
     let env = scene.environment.clone().unwrap_or_default();
     let mut pngs = ScenePngCache::default();
-    let sky = environment(&env, &mut pngs)?;
+    let sky = environment(&env, &mut pngs)?.map(ibl::Dome::new);
     let surfaces = surfaces(model, &mut pngs)?;
     drop(pngs); // Release environment-only source pixels before frame buffers.
     let graphs = scene
@@ -475,16 +479,18 @@ fn draw_internal(
         .map(|b| {
             let mut hdr = Hdri::studio();
             if let Some(map) = &sky {
-                hdr.linear_rgb.clone_from(&map.linear_rgb);
+                hdr.linear_rgb.clone_from(&map.radiance.linear_rgb);
             }
             hdr.key = b.graph.world.hdri_key.clone();
             GraphProgram::for_scene(b.graph.clone(), hdr)
         })
         .collect::<Result<Vec<_>>>()?;
-    let area = scene.lights.len().max(1) as f32;
+    let key = sky.as_ref().and_then(|dome| dome.key.as_ref());
+    let area = (scene.lights.len() + usize::from(key.is_some())).max(1) as f32;
     let maps = scene
         .lights
         .iter()
+        .chain(key)
         .map(|l| {
             let side = if l.kind == LightKind::Directional {
                 1536
@@ -501,7 +507,7 @@ fn draw_internal(
     let lighting = Lighting {
         graphs,
         maps,
-        sky,
+        sky: sky.as_ref(),
         scale: model.scale,
         origin: model.origin,
         cam,

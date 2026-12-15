@@ -2055,6 +2055,51 @@ fn transactional_triangle_allowances_consider_prior_edits_and_replaced_geometry(
 }
 
 #[test]
+fn off_grid_hdr_light_changes_measurements_without_publishing_a_lamp() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let wall = json!({"op":"create_part","id":"wall","primitive":{"type":"box","size":[1,1,1]},
+        "transform":{"translation":[0,0.5,0]}});
+    let lens = json!({"op":"set_camera","camera":{"name":"front","position":[0,0.5,3],
+        "target":[0,0.5,0],"fov_deg":40}});
+    let mut measure = |bright: bool| {
+        let mut hdr = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 128 +X 256\n".to_vec();
+        for y in 0..128 {
+            for x in 0..256 {
+                // The previous nearest lookup only visited even coordinates.
+                let rgb = if bright && (x, y) == (177, 47) {
+                    [224, 168, 96, 141]
+                } else {
+                    [48, 60, 96, 124]
+                };
+                hdr.extend_from_slice(&rgb);
+            }
+        }
+        fs::write(dir.0.join("outside.hdr"), hdr).unwrap();
+        let sky = json!({"op":"set_environment","environment":{"hdri_path":"outside.hdr"}});
+        let assessment = rpc.plan(json!({"commands":[wall,lens,sky],"if_revision":0,
+            "frame":"metrics","camera":"front","review_only":true}));
+        assert_eq!(assessment["ok"], true, "{assessment}");
+        let result = &assessment["result"];
+        assert_eq!(result["candidate"]["lights"], 0);
+        assert_eq!(result["read_only"], true);
+        assert!(result.get("planHash").is_none());
+        result["frame"]["foreground_luma8"]["p50"].as_u64().unwrap()
+    };
+    let dark = measure(false);
+    let sunny = measure(true);
+    assert!(sunny > dark + 35, "dark={dark} sunny={sunny}");
+    assert_eq!(
+        measure(false),
+        dark,
+        "no stale map after changing the same path"
+    );
+    let summary = rpc.tool("inspect_scene", json!({"view":"summary"}));
+    assert_eq!(summary["result"]["revision"], 0);
+    assert_eq!(summary["result"]["lighting"]["lights"], 0);
+}
+
+#[test]
 fn environment_and_mural_formats_fail_early_and_support_real_radiance_files() {
     let dir = Scratch::new();
     let mut rpc = RpcClient::start(&dir);
