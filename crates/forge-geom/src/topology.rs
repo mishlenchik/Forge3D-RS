@@ -126,7 +126,10 @@ impl HalfEdgeMesh {
             seen.clear();
             for (j, (a, b)) in edges(&f).enumerate() {
                 let i = first + j;
-                check(seen.insert(a), "polygon repeats a vertex")?;
+                // After welding, adjacent render vertices can name the
+                // same position. Their reverse edge would be the not-yet-
+                // inserted half-edge itself, never a valid twin.
+                check(a != b && seen.insert(a), "polygon repeats a vertex")?;
                 check(
                     directed.insert((a, b), i).is_none(),
                     "non-manifold edge or inconsistent winding",

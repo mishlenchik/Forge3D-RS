@@ -486,3 +486,36 @@ fn csg_dense_randomized() {
         assert!(is_watertight(&m));
     }
 }
+
+#[test]
+fn consecutive_welded_positions_are_rejected_before_twin_lookup() {
+    for seam in [false, true] {
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            faces: vec![vec![0, 0, 1, 2]],
+            uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y],
+            ..Default::default()
+        };
+        if seam {
+            mesh.positions.push(Vec3::new(-0., 0., 0.));
+            mesh.uvs.push(Vec2::ONE);
+            mesh.faces[0][1] = 3;
+        }
+        for _ in 0..4 {
+            let before = mesh.clone();
+            assert_eq!(
+                HalfEdgeMesh::new(&mesh).unwrap_err().0,
+                "polygon repeats a vertex"
+            );
+            assert!(!is_manifold(&mesh));
+            assert!(!is_watertight(&mesh));
+            let op = Modifier::Subdivision { levels: 1 };
+            assert!(apply_modifier(&mesh, &op).is_err());
+            let issue = op.preflight_detailed(&mesh).unwrap_err();
+            assert_eq!((issue.code, issue.path.as_str()), ("modifier.input", ""));
+            assert_eq!(issue, op.evaluate_detailed(&mesh).unwrap_err());
+            assert_eq!(mesh, before);
+            mesh.faces[0].rotate_left(1);
+        }
+    }
+}
