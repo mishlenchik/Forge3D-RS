@@ -9,6 +9,7 @@ use forge_core::{
 };
 mod atmosphere;
 mod glare;
+pub(crate) mod probe;
 mod shadow;
 mod transport;
 use shadow::{clip_triangle, Light};
@@ -390,6 +391,28 @@ pub(crate) fn draw_sampled(
     viewport: bool,
     samples: Option<u32>,
 ) -> Result<Frame> {
+    draw_internal(
+        model,
+        [width, height],
+        studio,
+        name,
+        viewport,
+        samples,
+        None,
+    )
+}
+
+// Only the dedicated 1× full-frame CPU observation path asks for evidence.
+// Existing render passes never allocate the extra histogram or part counters.
+fn draw_internal(
+    model: &Model,
+    [width, height]: [usize; 2],
+    studio: &mut Studio,
+    name: Option<&str>,
+    viewport: bool,
+    samples: Option<u32>,
+    evidence: Option<&mut serde_json::Value>,
+) -> Result<Frame> {
     let scene = model.scene;
     scene.validate_declarative()?;
     let lens = match name {
@@ -554,6 +577,10 @@ pub(crate) fn draw_sampled(
             rgb[o..o + 3].copy_from_slice(&p[..3]);
         }
     }
+    if let Some(out) = evidence {
+        debug_assert!(!viewport && ss == 1);
+        *out = probe::observe(model, lens, [width, height], &g, &rgb);
+    }
     Ok(Frame {
         rgb,
         low: shift,
@@ -612,6 +639,36 @@ mod tests {
     fn still(s: &Scene, name: &str) -> Result<Vec<u8>> {
         let m = Model::new(s)?;
         Ok(draw(&m, 96, 64, &mut Studio::new(), Some(name), false)?.rgb)
+    }
+    #[test]
+    fn probe_matches_beauty_pixels_and_reports_missing_subjects() -> Result<()> {
+        let mut scene = plaque();
+        let probe = crate::probe_beauty(&scene, Some("front"), 2.)?;
+        assert_eq!((probe.width, probe.height), (256, 128));
+        let expected = draw_sampled(
+            &Model::new(&scene)?,
+            256,
+            128,
+            &mut Studio::cpu(),
+            Some("front"),
+            false,
+            Some(1),
+        )?;
+        assert_eq!(probe.rgb, expected.rgb);
+        assert_eq!(probe.measurements["camera"], "front");
+        assert_eq!(probe.measurements["visible_parts"], 1);
+        assert_eq!(probe.measurements["largest_visible"][0]["id"], "panel");
+        assert!(probe.measurements["geometry_pixels"].as_u64().unwrap() > 100);
+        scene.cameras[0].target = Vec3::Z * 8.;
+        let empty = crate::probe_beauty(&scene, None, 0.5)?;
+        assert_eq!((empty.width, empty.height), (128, 256));
+        assert_eq!(
+            empty.measurements["flags"],
+            serde_json::json!(["no_visible_geometry"])
+        );
+        assert!(crate::probe_beauty(&scene, None, f32::NAN).is_err());
+        assert!(crate::probe_beauty(&scene, Some("wrong"), 1.).is_err());
+        Ok(())
     }
     #[test]
     fn beauty_camera_and_surface_decal() -> Result<()> {

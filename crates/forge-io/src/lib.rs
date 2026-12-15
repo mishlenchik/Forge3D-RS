@@ -17,7 +17,7 @@ pub use animated::{
     composite_paint_layers, decode_animated_glb, export_animated_glb, import_animated_glb,
     AnimatedClipInfo, AnimatedGlb, EditablePaint, PaintLayerImage, ViewportMaterials,
 };
-pub use baked::{export_baked_pbr_glb, write_baked_png};
+pub use baked::{export_baked_pbr_glb, preview_png_base64, write_baked_png};
 pub use document::{evaluate_document_scene, export_document, import_document};
 pub use rig::export_rig;
 pub use stl::preflight as preflight_stl;

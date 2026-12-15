@@ -44,6 +44,49 @@ pub(crate) fn encode_png(width: u32, height: u32, rgba: &[u8], srgb: bool) -> Re
     Ok(data)
 }
 
+/// Encode a small, in-memory RGB8 colour preview as standard base64 PNG.
+/// This returns just the payload, not a data URI. No file is created.
+pub fn preview_png_base64(width: u32, height: u32, rgb: &[u8]) -> Result<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    if !(1..=256).contains(&width)
+        || !(1..=256).contains(&height)
+        || rgb.len() != width as usize * height as usize * 3
+    {
+        return Err(error(
+            "preview requires exact RGB8 pixels and dimensions within 1..=256",
+        ));
+    }
+    let rgba = rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|p| [p[0], p[1], p[2], 255])
+        .collect::<Vec<_>>();
+    Ok(STANDARD.encode(encode_png(width, height, &rgba, true)?))
+}
+
+#[cfg(test)]
+#[test]
+fn preview_png_roundtrips_without_a_file() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let rgb = [240, 1, 2, 1, 235, 9, 2, 8, 215, 250, 251, 252];
+    let encoded = preview_png_base64(2, 2, &rgb).unwrap();
+    let data = STANDARD.decode(&encoded).unwrap();
+    let mut reader = png::Decoder::new(std::io::Cursor::new(data))
+        .read_info()
+        .unwrap();
+    let mut out = [0u8; 16];
+    let info = reader.next_frame(&mut out).unwrap();
+    assert_eq!((info.width, info.height), (2, 2));
+    assert_eq!(
+        out,
+        [240, 1, 2, 255, 1, 235, 9, 255, 2, 8, 215, 255, 250, 251, 252, 255]
+    );
+    for (w, h) in [(0, 2), (257, 2), (2, u32::MAX), (2, 1)] {
+        assert!(preview_png_base64(w, h, &rgb).is_err());
+    }
+}
+
 /// Write one RGBA8 map, top row first. Set `srgb` only for color/albedo maps;
 /// normal, ORM and geometric diagnostic maps are data maps.
 pub fn write_baked_png(

@@ -38,6 +38,15 @@ pub struct Studio {
     strict_dispatches: Option<usize>,
 }
 impl Studio {
+    /// A deterministic scene probe must not initialize or dispatch a GPU.
+    pub(crate) fn cpu() -> Self {
+        Self {
+            #[cfg(feature = "gpu")]
+            gpu: None,
+            #[cfg(feature = "gpu")]
+            strict_dispatches: None,
+        }
+    }
     pub fn new() -> Self {
         Self {
             #[cfg(feature = "gpu")]
