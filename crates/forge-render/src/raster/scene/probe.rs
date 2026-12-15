@@ -3,6 +3,12 @@
 //! not a test for topology, framing intent, transparency or adequate exposure.
 use super::*;
 use serde_json::{json, Value};
+mod focus;
+
+pub(super) struct Evidence<'a> {
+    pub(super) result: &'a mut Value,
+    pub(super) focus: Option<usize>,
+}
 
 /// RGB8 display pixels are separate from the small JSON measurements so
 /// text-only clients never need to handle the image or a data URI.
@@ -18,6 +24,18 @@ pub struct BeautyProbe {
 /// surrogate grey-box viewer. The long side is 256 pixels. Only the selected
 /// camera is sampled; subpixel or occluded parts can be absent from this view.
 pub fn probe_beauty(scene: &Scene, camera: Option<&str>, aspect_ratio: f32) -> Result<BeautyProbe> {
+    probe_beauty_focused(scene, camera, aspect_ratio, None)
+}
+
+/// Optionally compare one part's in-frame silhouette to the full frame using
+/// the very same camera, clipping and front-depth samples. The denominator
+/// excludes out-of-frame pixels. Zero samples is not evidence of occlusion.
+pub fn probe_beauty_focused(
+    scene: &Scene,
+    camera: Option<&str>,
+    aspect_ratio: f32,
+    focus_part: Option<&str>,
+) -> Result<BeautyProbe> {
     if !(0.1..=10.).contains(&aspect_ratio) {
         return Err(ForgeError("frame aspect ratio must be in 0.1..=10".into()));
     }
@@ -32,6 +50,15 @@ pub fn probe_beauty(scene: &Scene, camera: Option<&str>, aspect_ratio: f32) -> R
         ((256. * aspect_ratio).round() as usize, 256)
     };
     let model = Model::new(scene)?;
+    let focus = focus_part
+        .map(|id| {
+            model
+                .parts
+                .iter()
+                .position(|p| p.id == id && !p.faces.is_empty())
+                .ok_or_else(|| ForgeError(format!("missing renderable focus part {id:?}")))
+        })
+        .transpose()?;
     let mut measurements = Value::Null;
     let frame = draw_internal(
         &model,
@@ -40,7 +67,10 @@ pub fn probe_beauty(scene: &Scene, camera: Option<&str>, aspect_ratio: f32) -> R
         camera,
         false,
         Some(1),
-        Some(&mut measurements),
+        Some(Evidence {
+            result: &mut measurements,
+            focus,
+        }),
     )?;
     Ok(BeautyProbe {
         width: width as u32,
@@ -67,10 +97,15 @@ pub(super) fn observe(
     size: [usize; 2],
     samples: &[Sample],
     rgb: &[u8],
+    cam: &Camera,
+    index: Option<usize>,
 ) -> Value {
     let ids = model.parts.iter().map(|v| v.id).collect::<Vec<_>>();
     let mut result = measure(&ids, size, samples, rgb);
     result["camera"] = json!(lens.map(|v| &v.name));
+    if let Some(i) = index {
+        result["focus"] = focus::measure_part(model, i, cam, size, samples);
+    }
     result
 }
 

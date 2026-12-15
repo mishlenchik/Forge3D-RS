@@ -431,7 +431,7 @@ fn draw_internal(
     name: Option<&str>,
     viewport: bool,
     samples: Option<u32>,
-    evidence: Option<&mut serde_json::Value>,
+    evidence: Option<probe::Evidence<'_>>,
 ) -> Result<Frame> {
     let scene = model.scene;
     scene.validate_declarative()?;
@@ -611,7 +611,7 @@ fn draw_internal(
     }
     if let Some(out) = evidence {
         debug_assert!(!viewport && ss == 1);
-        *out = probe::observe(model, lens, [width, height], &g, &rgb);
+        *out.result = probe::observe(model, lens, [width, height], &g, &rgb, &cam, out.focus);
     }
     Ok(Frame {
         rgb,
@@ -672,6 +672,56 @@ mod tests {
         let m = Model::new(s)?;
         Ok(draw(&m, 96, 64, &mut Studio::new(), Some(name), false)?.rgb)
     }
+    #[test]
+    fn focus_distinguishes_occlusion_crop_direction_and_exact_ties_without_altering_rgb(
+    ) -> Result<()> {
+        let mut scene = plaque();
+        let mut cover = scene.parts[0].clone();
+        cover.id = "cover".into();
+        cover.transform.translation = Vec3::new(0., 0., 0.5);
+        scene.parts.push(cover);
+        let observe = |scene: &Scene, id: &str| {
+            crate::probe_beauty_focused(scene, Some("front"), 2.0, Some(id))
+        };
+        let first = observe(&scene, "panel")?;
+        let ordinary = crate::probe_beauty(&scene, Some("front"), 2.0)?;
+        assert_eq!(first.rgb, ordinary.rgb);
+        assert!(ordinary.measurements.get("focus").is_none());
+        let hidden = &first.measurements["focus"];
+        assert_eq!(hidden["state"], "occluded", "{hidden}");
+        assert_eq!(hidden["visible_pixels"], 0);
+        assert!(hidden["projected_pixels"].as_u64().unwrap() > 100);
+        assert_eq!(hidden["blockers"][0]["id"], "cover");
+        assert_eq!(hidden["blockers"][0]["pixels"], hidden["projected_pixels"]);
+        assert!(hidden["visible_xywh_px"].is_null());
+        let front = &observe(&scene, "cover")?.measurements["focus"];
+        assert_eq!(front["state"], "visible");
+        assert_eq!(front["visible_fraction_in_frame"], 1.0);
+        scene.parts[1].transform.translation.x = 1.;
+        let partial = &observe(&scene, "panel")?.measurements["focus"];
+        assert_eq!(partial["state"], "partially_visible", "{partial}");
+        let fraction = partial["visible_fraction_in_frame"].as_f64().unwrap();
+        assert!(fraction > 0.2 && fraction < 0.8);
+        assert_eq!(
+            partial["hidden_pixels"].as_u64().unwrap()
+                + partial["visible_pixels"].as_u64().unwrap(),
+            partial["projected_pixels"].as_u64().unwrap()
+        );
+        scene.parts[1].transform.translation = Vec3::ZERO;
+        let tie = &observe(&scene, "cover")?.measurements["focus"];
+        assert_eq!(tie["state"], "depth_tie", "{tie}");
+        assert_eq!(tie["depth_ties"], tie["hidden_pixels"]);
+        scene.parts[1].transform.translation = Vec3::X * 12.;
+        let outside = &observe(&scene, "cover")?.measurements["focus"];
+        assert_eq!(outside["state"], "outside_frame");
+        assert!(outside["visible_fraction_in_frame"].is_null());
+        scene.parts[1].transform.translation = Vec3::Z * 8.;
+        let behind = &observe(&scene, "cover")?.measurements["focus"];
+        assert_eq!(behind["state"], "behind_camera");
+        assert!(observe(&scene, "unknown").is_err());
+        Ok(())
+    }
+
     #[test]
     fn probe_matches_beauty_pixels_and_reports_missing_subjects() -> Result<()> {
         let mut scene = plaque();

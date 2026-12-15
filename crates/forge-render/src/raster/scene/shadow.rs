@@ -170,6 +170,8 @@ impl<'a> Light<'a> {
     }
 }
 
+pub(super) const NEAR: f32 = 0.0001;
+
 /// Clip against the near plane with original barycentrics. These interpolate
 /// local coordinates, normals and UVs even when clipping creates a quad.
 pub(super) fn clip_triangle(
@@ -180,7 +182,7 @@ pub(super) fn clip_triangle(
     mut visit: impl FnMut(usize, Vec3, f32),
 ) {
     let d = points.map(|p| 1. - camera.perspective * camera.eye.dot(p - camera.offset));
-    let near = 0.0001;
+    let near = NEAR;
     let ref_basis = [Vec3::X, Vec3::Y, Vec3::Z];
     let mut poly = [Vec3::ZERO; 4];
     let mut count = 0;
