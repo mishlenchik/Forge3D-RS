@@ -12,6 +12,8 @@ mod rig_import;
 mod stl;
 mod surface;
 mod textured;
+mod viewport_lod;
+pub use viewport_lod::{ViewportBudget, ViewportCut, ViewportMeshlets};
 
 pub use animated::{
     composite_paint_layers, decode_animated_glb, export_animated_glb, import_animated_glb,
