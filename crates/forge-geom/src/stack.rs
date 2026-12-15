@@ -2,7 +2,8 @@
 //! order, removing a modifier or editing a parameter never edits base vertices.
 use super::*;
 use crate::topology::{normal, shade, shade_weighted};
-use forge_core::Quat;
+mod array;
+pub(crate) use array::ArrayLayout;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -197,89 +198,6 @@ pub(crate) fn mirror(m: &Mesh, axis: Axis, plane: f32, weld: f32) -> Result<Mesh
     }
     Ok(out)
 }
-pub(crate) fn array(
-    m: &Mesh,
-    count: u32,
-    offset: Vec3,
-    axis: Option<Axis>,
-    angle: f32,
-    center: Vec3,
-) -> Result<Mesh> {
-    check(
-        count > 0
-            && count <= 10000
-            && m.positions.len().saturating_mul(count as usize) <= LIMIT
-            && m.faces.len().saturating_mul(count as usize) <= LIMIT,
-        "invalid array count or exceeded mesh budget",
-    )?;
-    check(
-        angle.is_finite() && offset.is_finite() && center.is_finite(),
-        "invalid array parameters",
-    )?;
-    check(
-        count == 1 || offset != Vec3::ZERO || (axis.is_some() && angle != 0.),
-        "all array copies coincide",
-    )?;
-    let mut out = Mesh::default();
-    let step = angle.to_radians() / count as f32;
-    for i in 0..count {
-        let start = out.positions.len() as u32;
-        let q = axis
-            .map(|a| Quat::from_axis_angle(a.vector(), step * i as f32))
-            .unwrap_or(Quat::IDENTITY);
-        for &p in &m.positions {
-            let v = if axis.is_some() && i != 0 {
-                q * (p - center) + center
-            } else {
-                p
-            };
-            out.positions.push(v + i as f32 * offset)
-        }
-        out.normals.extend(m.normals.iter().map(|&n| q * n));
-        out.uvs.extend_from_slice(&m.uvs);
-        out.faces.extend(
-            m.faces
-                .iter()
-                .map(|f| f.iter().map(|v| v + start).collect()),
-        );
-    }
-    // A linear array often uses exactly one width as offset. Remove coincident
-    // internal caps only when their complete boundary and winding agree.
-    let mut pairs: HashMap<Vec<[u32; 3]>, usize> = HashMap::new();
-    let mut keep = vec![true; out.faces.len()];
-    for (i, f) in out.faces.iter().enumerate() {
-        let mut key: Vec<_> = f
-            .iter()
-            .map(|&v| {
-                point(&out, v)
-                    .to_array()
-                    .map(|x| if x == 0. { 0 } else { x.to_bits() })
-            })
-            .collect();
-        key.sort_unstable();
-        if let Some(j) = pairs.remove(&key) {
-            check(
-                normal(&out, f).dot(normal(&out, &out.faces[j])) < -0.99999,
-                "array surfaces overlap",
-            )?;
-            keep[i] = false;
-            keep[j] = false;
-        } else {
-            pairs.insert(key, i);
-        }
-    }
-    // Disjoint copies retain authored seams, weighted normals and UVs.
-    if keep.iter().all(|&v| v) {
-        return Ok(out);
-    }
-    out.normals.clear();
-    out.uvs.clear();
-    let mut it = keep.into_iter();
-    out.faces.retain(|_| it.next().unwrap());
-    super::operators::compact(&mut out);
-    Ok(out)
-}
-
 /// Per-half-edge setbacks. A zero width leaves the edge unsplit; the two
 /// incident faces share its trimmed endpoints. This permits one-edge
 /// chamfers, feature-only rims and weighted transitions without T-junctions.

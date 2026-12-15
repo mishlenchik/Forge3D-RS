@@ -128,10 +128,7 @@ fn all_operator_families_match_the_legacy_mesh_and_bound_all_counts() {
                 "{spec}: {range:?}, actual={n}"
             );
         }
-        if !matches!(
-            op,
-            Modifier::Array { .. } | Modifier::Mirror { .. } | Modifier::BevelLimited { .. }
-        ) {
+        if !matches!(op, Modifier::Mirror { .. } | Modifier::BevelLimited { .. }) {
             assert_eq!(estimate.triangles.min, estimate.triangles.max, "{spec}");
         }
     }

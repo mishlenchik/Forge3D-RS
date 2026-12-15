@@ -686,3 +686,6 @@ mod clearance;
 
 #[path = "graph/triangle_limit.rs"]
 mod triangle_limit;
+
+#[path = "graph/arrays.rs"]
+mod arrays;
