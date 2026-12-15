@@ -1,6 +1,5 @@
 //! Typed DAG in producer-first order. Indices are local to this graph.
-use super::{check, unit};
-use crate::Result;
+mod validate;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,88 +120,4 @@ pub struct ShaderNodeGraph {
     pub nodes: Vec<ShaderNode>,
     pub surface: ShaderNodeId,
     pub world: WorldLightPath,
-}
-impl ShaderNodeGraph {
-    /// Validate even disconnected nodes before WGSL generation; no recursive traversal.
-    pub fn validate(&self) -> Result<()> {
-        use ShaderNode::*;
-        check((1..=256).contains(&self.nodes.len()), "shader node budget")?;
-        let color_ok = |socket: ColorSocket, limit: usize| match socket {
-            ColorSocket::Constant(rgb) => rgb.into_iter().all(unit),
-            ColorSocket::Node(ShaderNodeId(idx)) => matches!(
-                self.nodes[..limit].get(idx as usize),
-                Some(ColorRamp { .. })
-            ),
-        };
-        for (index, node) in self.nodes.iter().enumerate() {
-            let scalar_ok = |socket: ScalarSocket| match socket {
-                ScalarSocket::Constant(x) => unit(x),
-                ScalarSocket::Node(ShaderNodeId(idx)) => matches!(
-                    self.nodes[..index].get(idx as usize),
-                    Some(Noise { .. } | Voronoi { .. } | Brick { .. } | CurvaturePointiness { .. })
-                ),
-            };
-            let scale_ok = |x: f32| (1e-6..=1e6).contains(&x);
-            let valid = match node {
-                Noise { scale, octaves, .. } => scale_ok(*scale) && (1..=16).contains(octaves),
-                Voronoi { scale, jitter, .. } => scale_ok(*scale) && unit(*jitter),
-                Brick {
-                    size_m, mortar_m, ..
-                } => {
-                    size_m.iter().all(|x| x.is_finite() && *x > 0.)
-                        && mortar_m.is_finite()
-                        && *mortar_m >= 0.
-                        && 2. * f64::from(*mortar_m) < f64::from(size_m[0].min(size_m[1]))
-                }
-                CurvaturePointiness { gain } => scale_ok(*gain),
-                ColorRamp { factor, stops } => {
-                    scalar_ok(*factor)
-                        && (2..=64).contains(&stops.len())
-                        && stops
-                            .iter()
-                            .all(|s| unit(s.at) && s.linear_rgb.into_iter().all(unit))
-                        && stops.windows(2).all(|s| s[0].at < s[1].at)
-                }
-                PrincipledBSDF {
-                    base_color,
-                    roughness,
-                    metallic,
-                    subsurface,
-                    transmission,
-                } => {
-                    color_ok(*base_color, index)
-                        && scalar_ok(*roughness)
-                        && scalar_ok(*metallic)
-                        && scalar_ok(subsurface.weight)
-                        && subsurface
-                            .radius_m
-                            .into_iter()
-                            .all(|r| (0.0..=100.0).contains(&r))
-                        && scalar_ok(transmission.weight)
-                        && (1.0..=4.0).contains(&transmission.ior)
-                }
-            };
-            if !valid {
-                return Err(crate::ForgeError(format!(
-                    "invalid shader parameters, cycle or socket type at node {index}"
-                )));
-            }
-        }
-        check(
-            matches!(
-                self.nodes.get(self.surface.0 as usize),
-                Some(PrincipledBSDF { .. })
-            ),
-            "surface must reference a PrincipledBSDF",
-        )?;
-        let w = &self.world;
-        check(
-            !w.hdri_key.trim().is_empty()
-                && w.hdri_key.len() <= 256
-                && !w.hdri_key.chars().any(char::is_control)
-                && (0.0..=1e6).contains(&w.lighting_strength)
-                && color_ok(w.camera_backdrop, self.nodes.len()),
-            "invalid world lighting or backdrop",
-        )
-    }
 }

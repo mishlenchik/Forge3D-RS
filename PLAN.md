@@ -33,6 +33,11 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   metres; zero falloff restores homogeneous fog. The brick scalar uses
   dominant-normal world projection, metric cell size and a mortar width
   strictly smaller than half the shorter side.
+  Use `ShaderNodeGraph::validate_detailed()` for literal and socket failures
+  before compiling a material. Mount its pointers under `/binding/graph`.
+  A replacement node index is suggested only when exactly one producer
+  has the required output type and is available to the consumer. Review
+  the intended look before accepting a replacement.
 - `validation_diagnostics` keeps direct joints and surface overlays connected
   without hiding sibling collisions. Shallow classification needs a separating
   translation below 5 mm, not just two nearby vertices: BVH support tests
