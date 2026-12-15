@@ -125,14 +125,14 @@ impl<'a> Recorder<'a> {
     pub(super) fn recheck_inputs(&self, scene: &Scene) -> DiagnosticResult<()> {
         self.visit_assets(scene, |_| Ok(()))
     }
-    pub(crate) fn capture(
-        &mut self,
+    fn measure(
+        &self,
         scene: &Scene,
         camera: Option<&str>,
         aspect: Option<f32>,
-        mode: Mode,
         focus_part: Option<&str>,
-    ) -> DiagnosticResult<Value> {
+        bracket: bool,
+    ) -> DiagnosticResult<forge_render::BeautyProbe> {
         validate_view(scene, camera, aspect, focus_part)?;
         if scene.triangle_count() == 0 {
             return Err(field(
@@ -151,9 +151,54 @@ impl<'a> Recorder<'a> {
             ));
         }
         self.recheck_inputs(scene)?;
-        let probe=forge_render::probe_beauty_focused(scene,camera,aspect.unwrap_or(4./3.),focus_part).map_err(|_|field(
+        let sample = if bracket {
+            forge_render::probe_exposure
+        } else {
+            forge_render::probe_beauty_focused
+        };
+        sample(scene,camera,aspect.unwrap_or(4./3.),focus_part).map_err(|_|field(
             "frame.render","","could not render this scene",
-            "Validate geometry and source images. Try an existing camera and a supported HDR or PNG asset."))?;
+            "Validate geometry and source images. Try an existing camera and a supported HDR or PNG asset."))
+    }
+
+    pub(crate) fn exposure(
+        &self,
+        scene: &Scene,
+        camera: Option<&str>,
+        aspect: Option<f32>,
+        part: Option<&str>,
+    ) -> DiagnosticResult<(Value, forge_core::SceneEnvironment)> {
+        let mut probe = self.measure(scene, camera, aspect, part, true)?;
+        let mut env = scene.environment.clone().unwrap_or_default();
+        // `measure` has already checked canonical containment. A proposed
+        // replacement must be directly replayable and never reveal the root.
+        if let Some(path) = &mut env.hdri_path {
+            let relative = self
+                .root
+                .and_then(|root| Path::new(path).strip_prefix(root).ok())
+                .and_then(Path::to_str)
+                .ok_or_else(|| {
+                    field(
+                        "frame.asset",
+                        "",
+                        "cannot express this image below the MCP root",
+                        "Choose a relative HDR or PNG under the session directory.",
+                    )
+                })?;
+            *path = relative.replace(std::path::MAIN_SEPARATOR, "/");
+        }
+        Ok((probe.measurements["exposure_bracket"].take(), env))
+    }
+
+    pub(crate) fn capture(
+        &mut self,
+        scene: &Scene,
+        camera: Option<&str>,
+        aspect: Option<f32>,
+        mode: Mode,
+        focus_part: Option<&str>,
+    ) -> DiagnosticResult<Value> {
+        let probe = self.measure(scene, camera, aspect, focus_part, false)?;
         let mut measurements = probe.measurements;
         if matches!(mode, Mode::Image) {
             let encoded = forge_io::preview_png_base64(probe.width, probe.height, &probe.rgb)

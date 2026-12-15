@@ -70,6 +70,8 @@ To see a proposal before committing it, add `"review_only":true,"frame":"image"`
 
 Ask `propose_next_action` with `{"focus":"visibility","part":"tram"}` for a better existing camera angle before moving geometry. It returns a revision-guarded inspection, not an edit.
 
+For exposure, try `propose_next_action` with `{"focus":"exposure","camera":"street","part":"tram"}`. The CPU measures the visible part and checks a bounded exposure range. The returned action previews a comparison or inspects the current image without applying edits.
+
 The [hanging sleeve example](examples/hanging_sleeve.yaml) drives two cloth pins with a Bezier curve and drops a soft body. Its intentionally open cloth is not a printable solid: use `render` or `export` rather than expecting the watertightness gate to pass.
 
 ## A GLB through the pipeline

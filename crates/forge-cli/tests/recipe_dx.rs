@@ -880,6 +880,101 @@ fn probe_mcp_review_image_matches_committed_scene_without_writing_the_png() {
 }
 
 #[test]
+fn exposure_action_replays_metered_hdr_luma_and_cannot_publish_or_cancel_a_plan() {
+    let dir = Scratch::new();
+    let path = dir.0.join("inside.hdr");
+    let mut hdr = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 1\n".to_vec();
+    hdr.extend_from_slice(&[128, 128, 128, 129]);
+    fs::write(&path, &hdr).unwrap();
+    let mut rpc = RpcClient::start(&dir);
+    let wall = json!({"id":"panel","primitive":{"type":"box","size":[1,1,1]},
+        "transform":{"translation":[0,0.5,0]}});
+    let camera = json!({"camera":{"name":"front","position":[0,0.5,3],"target":[0,0.5,0],
+        "fov_deg":40,"aperture":0.05,"focal_distance":1.8}});
+    let environment = json!({"hdri_path":"inside.hdr","exposure":-8,"fog_density":0.015625,"fog_base_height":1.25});
+    for (name, args) in [
+        ("create_part", wall),
+        ("set_camera", camera),
+        ("set_environment", json!({"environment":environment})),
+    ] {
+        let accepted = rpc.tool(name, args);
+        assert_eq!(accepted["ok"], true, "{accepted}");
+    }
+    let pending=rpc.plan(json!({"commands":[{"op":"transform_part","id":"panel","transform":{"translation":[0.125,0.5,0]}}]}));
+    let token = json!({"planHash":pending["result"]["planHash"]});
+    let before = rpc.tool("inspect_scene", json!({"view":"summary"}));
+    let revision = before["result"]["revision"].clone();
+    let args = json!({"focus":"exposure","part":"panel","camera":"front","aspect_ratio":1.6});
+    let measured = rpc.tool("propose_next_action", args.clone());
+    assert_eq!(measured["ok"], true, "{measured}");
+    assert!(!measured.to_string().contains(dir.0.to_str().unwrap()));
+    assert!(measured.to_string().len() < 2304);
+    assert!(rpc.last_image.is_none() && measured.get("telemetry").is_none());
+    let recommendation = &measured["result"];
+    let study = &recommendation["exposure"];
+    assert_eq!(study["state"], "review", "{study}");
+    assert_eq!(study["scope"], "part");
+    assert_eq!(study["tested"], 7);
+    assert_eq!(study["revision"], revision);
+    assert_eq!(recommendation["tool"], "plan_scene_edit");
+    let review = &recommendation["arguments"];
+    assert_eq!(review["if_revision"], revision);
+    assert_eq!(review["review_only"], true);
+    assert_eq!(review["focus_part"], "panel");
+    let replacement = &review["commands"][0];
+    assert_eq!(replacement["op"], "set_environment");
+    assert_eq!(replacement["environment"]["hdri_path"], "inside.hdr");
+    for key in ["fog_density", "fog_base_height"] {
+        assert_eq!(replacement["environment"][key], environment[key]);
+    }
+    assert_eq!(
+        replacement["environment"]["exposure"],
+        study["selected"]["exposure"]
+    );
+    let preview = rpc.plan(review.clone());
+    assert_eq!(preview["ok"], true, "{preview}");
+    assert!(preview["result"].get("planHash").is_none());
+    assert!(rpc.last_image.is_some());
+    assert_eq!(
+        preview["result"]["frame"]["focus_luma8"],
+        study["selected"]["luma8"]
+    );
+    let original = rpc.tool(
+        "inspect_scene",
+        json!({"view":"frame","camera":"front","focus_part":"panel","aspect_ratio":1.6}),
+    );
+    assert_eq!(
+        original["result"]["frame"]["focus_luma8"],
+        study["baseline"]["luma8"]
+    );
+    for (request, field) in [
+        (json!({"focus":"exposure","part":"missing"}), "/part"),
+        (json!({"focus":"exposure","min_wall_m":0.01}), "/min_wall_m"),
+        (json!({"focus":"exposure","camera":"unknown"}), "/camera"),
+        (
+            json!({"focus":"exposure","aspect_ratio":0.01}),
+            "/aspect_ratio",
+        ),
+    ] {
+        let error = rpc.tool("propose_next_action", request);
+        assert_eq!(error["diagnostic"]["path"], field, "{error}");
+    }
+    fs::rename(&path, dir.0.join("hold.hdr")).unwrap();
+    let denied = rpc.tool("propose_next_action", args);
+    assert_eq!(denied["diagnostic"]["code"], "frame.asset");
+    assert!(!denied.to_string().contains(dir.0.to_str().unwrap()));
+    fs::rename(dir.0.join("hold.hdr"), &path).unwrap();
+    assert_eq!(rpc.tool("inspect_scene", json!({"view":"summary"})), before);
+    assert_eq!(rpc.plan(token)["ok"], true);
+    assert_eq!(
+        rpc.plan(review.clone())["diagnostic"]["code"],
+        "transaction.stale_revision"
+    );
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    assert_eq!(fs::read(path).unwrap(), hdr);
+}
+
+#[test]
 fn visibility_action_selects_a_real_camera_and_replays_exactly_without_publishing() {
     let dir = Scratch::new();
     let mut rpc = RpcClient::start(&dir);

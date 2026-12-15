@@ -720,6 +720,101 @@ fn shape_sample(path: &str, clip: &str, source: &str, first: f32, last: f32) -> 
         .collect::<Vec<_>>();
     json!({"path":path,"clip":clip,"source":source,"times_s":times})
 }
+/// Request a real bounded CPU measurement only on the explicit exposure path.
+/// Normal action discovery and geometric critique never read textures.
+pub(crate) fn compare_exposure(
+    args: Value,
+    session: &Session,
+    recorder: &crate::mcp::frame::Recorder<'_>,
+) -> crate::DiagnosticResult<Value> {
+    use crate::diagnostic::field;
+    if args.get("min_wall_m").is_some() {
+        return Err(field(
+            "exposure.options",
+            "/min_wall_m",
+            "wall thickness is not an exposure option",
+            "Omit min_wall_m or use focus: wall_thickness separately.",
+        ));
+    }
+    let invalid = || {
+        field(
+            "exposure.request",
+            "",
+            "invalid exposure comparison",
+            "Use focus: exposure, optionally camera, part and aspect_ratio. Omit unset fields.",
+        )
+    };
+    if args
+        .as_object()
+        .is_some_and(|obj| obj.values().any(Value::is_null))
+    {
+        return Err(invalid());
+    }
+    let request: Propose = serde_json::from_value(args).map_err(|_| invalid())?;
+    let (mut study, mut env) = recorder
+        .exposure(
+            session.scene(),
+            request.camera.as_deref(),
+            request.aspect_ratio,
+            request.part.as_deref(),
+        )
+        .map_err(|mut e| {
+            if e.detail.path == "/focus_part" {
+                e.detail.path = "/part".into();
+            }
+            e
+        })?;
+    let revision = session.revision();
+    let mut call =
+        json!({"if_revision":revision,"aspect_ratio":request.aspect_ratio.unwrap_or(4./3.)});
+    if let Some(id) = request.part {
+        call["focus_part"] = id.into();
+    }
+    if let Some(camera) = request.camera {
+        call["camera"] = camera.into();
+    }
+    let (name, why) = if study["state"] == "review" {
+        let bad = || {
+            field(
+                "exposure.report",
+                "",
+                "incomplete exposure measurement",
+                "Inspect the frame before editing.",
+            )
+        };
+        let before = env.exposure;
+        let after = study["selected"]["exposure"].as_f64().ok_or_else(bad)? as f32;
+        env.exposure = after;
+        env.validate()?;
+        let mut value = json!(env);
+        value
+            .as_object_mut()
+            .ok_or_else(bad)?
+            .retain(|_, v| !v.is_null());
+        call["commands"] = json!([{"op":"set_environment","environment":value}]);
+        call["review_only"] = true.into();
+        call["frame"] = "image".into();
+        ("plan_scene_edit",format!("Compare {before} EV with {after} EV: median luma {} → {}. Review the whole image for intentional shadows and bright materials. No edit was applied.",
+            study["baseline"]["luma8"]["p50"],study["selected"]["luma8"]["p50"]))
+    } else {
+        call["view"] = "frame".into();
+        call["include_image"] = true.into();
+        let reason=match study["state"].as_str(){
+            Some("not_visible")=>"No frontmost pixels to meter. Check the view or occluders before changing exposure.",
+            Some("too_few_pixels")=>"Fewer than 32 visible pixels. Check a closer view before changing exposure.",
+            Some("no_safe_gain")=>"No tested exposure improved the target within the full-frame clipping guard. Check lighting and materials.",
+            _=>"No strong exposure warning in the measured region. Inspect the frame before changing the lighting."
+        };
+        ("inspect_scene", reason.to_string())
+    };
+    let mut result = proposal(name, call, &why)?;
+    study["revision"] = revision.into();
+    study["read_only"] = true.into();
+    study["method"]="One CPU Beauty pass; reapply AgX and lens blur at up to ±1, 2 and 4 EV. Meter frontmost pixels only. No geometry or lighting edits.".into();
+    result["exposure"] = study;
+    Ok(result)
+}
+
 /// Compare geometry only. The returned action inspects a camera; it does
 /// not move a part, replace a camera, create a pending edit or read an asset.
 pub(crate) fn compare_visibility(args: Value, session: &Session) -> crate::DiagnosticResult<Value> {
