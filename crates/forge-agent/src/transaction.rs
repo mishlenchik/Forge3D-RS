@@ -174,16 +174,26 @@ fn decode_commands(values: &[Value]) -> DiagnosticResult<Vec<Command>> {
         .collect()
 }
 
-fn candidate(session: &Session, commands: &[Value]) -> DiagnosticResult<Session> {
+enum Replay {
+    Preview,
+    Commit,
+}
+
+fn candidate(session: &Session, commands: &[Value], mode: Replay) -> DiagnosticResult<Session> {
     let mut scratch = Session::new(session.scene.name.clone());
     scratch.scene = Arc::clone(&session.scene);
     scratch.authoring = Arc::clone(&session.authoring);
     scratch.revision = session.revision;
     scratch.last_stroke = session.last_stroke.clone();
     for (i, command) in decode_commands(commands)?.into_iter().enumerate() {
-        scratch
-            .execute_report_detailed(command)
-            .map_err(|e| e.at(i, diagnostic::op(&commands[i])))?;
+        // A preview never publishes history or revision deltas. Keep just
+        // one private scene and authoring copy across the batch. Commit must
+        // replay every command through the normal delta path for live clients.
+        let step = match mode {
+            Replay::Preview => scratch.execute_draft(command),
+            Replay::Commit => scratch.execute_report_detailed(command).map(|_| ()),
+        };
+        step.map_err(|e| e.at(i, diagnostic::op(&commands[i])))?;
         if scratch.scene.triangle_count() > GEOMETRY_BUDGET {
             return Err(diagnostic::failed(
                 "transaction exceeds the triangle QA budget during editing",
@@ -301,7 +311,7 @@ pub(crate) fn execute_resolving(
             if !request.review_only {
                 session.pending_edit = None;
             }
-            let mut proposed = candidate(session, &commands)?;
+            let mut proposed = candidate(session, &commands, Replay::Preview)?;
             if request.frame.is_some() {
                 crate::mcp::frame::validate_view(
                     &proposed.scene,
@@ -332,7 +342,7 @@ pub(crate) fn execute_resolving(
                     return Err(diagnostic::failed("automatic corrections exceed the 24-command plan limit; submit a smaller batch"));
                 }
                 commands.extend(adjustments.iter().cloned());
-                proposed = candidate(session, &commands)?;
+                proposed = candidate(session, &commands, Replay::Preview)?;
             }
             if let Some(guard) = session.recovery.as_mut() {
                 // The optional benchmark guard records failures. A comparison
@@ -430,7 +440,7 @@ pub(crate) fn execute_resolving(
                 ));
             }
             let pending = session.pending_edit.take().expect("pending plan checked");
-            let proposed = candidate(session, &pending.commands)?;
+            let proposed = candidate(session, &pending.commands, Replay::Commit)?;
             if let Some(guard) = session.recovery.as_mut() {
                 guard.validate_candidate(&proposed.scene, &pending.commands)?;
             }
@@ -467,6 +477,44 @@ mod tests {
     fn box_edit(id: &str, position: [f32; 3]) -> Value {
         json!({"op":"create_part","id":id,"primitive":{"type":"box","size":[1,1,1]},
             "transform":{"translation":position}})
+    }
+
+    #[test]
+    fn preview_matches_commit_without_generating_publication_history() {
+        let mut s = Session::new("draft");
+        s.execute(diagnostic::decode(&box_edit("seed", [0., 0.5, 0.])).unwrap())
+            .unwrap();
+        let batch = vec![
+            json!({"op":"add_modifier","id":"seed","modifier":{"type":"bevel","width":0.1}}),
+            json!({"op":"add_modifier","id":"seed","modifier":{"type":"weighted_normals"}}),
+            json!({"op":"remove_modifier","id":"seed","index":1}),
+            json!({"op":"set_environment","environment":{"fog_density":0.01}}),
+            box_edit("second", [2., 0.5, 0.]),
+        ];
+        let preview = candidate(&s, &batch, Replay::Preview).unwrap();
+        let commit = candidate(&s, &batch, Replay::Commit).unwrap();
+        assert_eq!(preview.scene(), commit.scene());
+        assert_eq!(preview.modifiers("seed"), commit.modifiers("seed"));
+        assert_eq!(preview.revision(), commit.revision());
+        assert!(preview.last_delta().is_none());
+        assert!(preview.before.is_none());
+        assert_eq!(commit.changes_since(1).len(), batch.len());
+        assert_eq!(commit.before.as_ref().unwrap().parts.len(), 1);
+        assert_eq!(s.scene().triangle_count(), 12);
+        assert_eq!(s.revision(), 1);
+        assert!(s.modifiers("seed").is_empty());
+        let mut failed = batch.clone();
+        failed.push(
+            json!({"op":"add_modifier","id":"unknown","modifier":{"type":"weighted_normals"}}),
+        );
+        for mode in [Replay::Preview, Replay::Commit] {
+            let Some(failure) = candidate(&s, &failed, mode).err() else {
+                panic!("invalid draft accepted")
+            };
+            assert_eq!(failure.detail.path, "/commands/5/id");
+            assert_eq!(s.scene().triangle_count(), 12);
+            assert_eq!(s.revision(), 1);
+        }
     }
 
     #[test]

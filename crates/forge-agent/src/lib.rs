@@ -509,6 +509,26 @@ impl Session {
         self.execute_report_detailed(command).map_err(Into::into)
     }
 
+    /// The caller owns a private draft and discards it on *any* error. Keep
+    /// copy-on-write snapshots valid, but don't compute live deltas that can
+    /// never be published. A transaction commit replays normal edits instead.
+    fn execute_draft(&mut self, command: Command) -> DiagnosticResult<()> {
+        if matches!(
+            command,
+            Command::Checkpoint { .. } | Command::Rollback { .. }
+        ) {
+            return self.execute_report_detailed(command).map(|_| ());
+        }
+        apply(
+            Arc::make_mut(&mut self.scene),
+            Arc::make_mut(&mut self.authoring),
+            command,
+            &mut Default::default(),
+        )?;
+        self.revision = self.revision.saturating_add(1);
+        Ok(())
+    }
+
     /// Atomic edit with the diagnostic's path relative to the command.
     pub fn execute_report_detailed(
         &mut self,
@@ -1218,20 +1238,7 @@ fn read_source(path: &Path) -> DiagnosticResult<(SculptDocument, Option<Arc<Auth
                 .into_iter()
                 .enumerate()
             {
-                // The whole file is a private draft: an error drops it. Keep
-                // snapshot semantics, but skip clone + live volume telemetry
-                // on every offline edit of a scene with hundreds of commands.
-                let result = match cmd {
-                    Command::Checkpoint { .. } | Command::Rollback { .. } => {
-                        s.execute_report_detailed(cmd).map(|_| ())
-                    }
-                    _ => apply(
-                        Arc::make_mut(&mut s.scene),
-                        Arc::make_mut(&mut s.authoring),
-                        cmd,
-                        &mut Default::default(),
-                    ),
-                };
+                let result = s.execute_draft(cmd);
                 result.map_err(|issue| issue.at(i, &op))?;
             }
             let evaluated = s.document();
