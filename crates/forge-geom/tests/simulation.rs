@@ -4,8 +4,9 @@ use forge_core::{
     Vec3,
 };
 use forge_geom::{
-    is_watertight, primitive, signed_volume, simulate_scene, simulate_scene_bodies,
-    simulate_scene_motion, spline_blocking, Primitive,
+    is_watertight, preflight_scene_motion, preflight_scene_motion_detailed, primitive,
+    signed_volume, simulate_scene, simulate_scene_bodies, simulate_scene_motion, spline_blocking,
+    Primitive,
 };
 
 fn scene(parts: Vec<Part>) -> Scene {
@@ -545,4 +546,181 @@ fn dense_convex_pair_resolves_inside_the_default_solver_budget() {
     // These are polyhedra, not sphere proxies: the gap is slightly below a diameter.
     assert!((0.999..1.).contains(&distance), "{distance}");
     assert!((a.center_m.x + b.center_m.x - 0.98).abs() < 1e-6);
+}
+
+#[test]
+fn motion_preflight_counts_welding_fixed_work_and_pins_without_edits() {
+    let mut s = scene(vec![
+        block("solid", Vec3::new(-4., 2., 0.), Vec3::ONE),
+        sheet("cloth", 2, 2., 1.),
+        block("gel", Vec3::new(4., 2., 0.), Vec3::ONE),
+    ]);
+    let original = s.clone();
+    let mut bodies = [
+        SceneBody::rigid("solid"),
+        fabric("gel", SceneBodyKind::SoftBody),
+        fabric("cloth", SceneBodyKind::Cloth),
+    ];
+    bodies[2].pinned_vertices = vec![0, 2];
+    let drives = [drive("cloth", Axis3::X, 0.1)];
+    let cfg = PhysicsSimConfig {
+        substeps: 2,
+        iterations: 3,
+        ..settings()
+    };
+    let p = preflight_scene_motion_detailed(&s, &bodies, 2, &cfg, None, &drives).unwrap();
+    assert_eq!(s, original);
+    assert_eq!(
+        (
+            p.body_count,
+            p.rigid_count,
+            p.cloth_count,
+            p.soft_body_count,
+            p.driven_count
+        ),
+        (3, 1, 1, 1, 1)
+    );
+    assert_eq!(
+        (
+            p.render_vertices,
+            p.welded_vertices,
+            p.pinned_particles,
+            p.triangles
+        ),
+        (57, 25, 2, 32)
+    );
+    assert_eq!((p.substeps, p.solver_passes), (4, 12));
+    // 992 base units, 12*(17 particle-solid probes + 9*27+8 grid
+    // visits), 4*17 mandatory BVH root queries. Contacts cost extra.
+    assert_eq!(p.minimum_work_units, 4276);
+    assert_eq!(p.max_steps_before_contacts, 4096);
+    let json = serde_json::to_value(&p).unwrap();
+    assert_eq!(json["work_limit"], 250_000_000);
+    bodies.reverse();
+    assert_eq!(
+        preflight_scene_motion(&s, &bodies, 2, &cfg, None, &drives).unwrap(),
+        p
+    );
+    let result = simulate_scene_motion(&mut s, &bodies, 2, &cfg, None, &drives).unwrap();
+    assert_eq!(result.bodies.len(), p.body_count);
+    assert_eq!(result.substeps, p.substeps);
+}
+
+#[test]
+fn motion_preflight_limits_run_before_topology_and_refine_for_contact_work() {
+    let mut s = scene(vec![block("cube", Vec3::Y, Vec3::ONE)]);
+    s.parts[0].mesh.faces[0][0] = u32::MAX;
+    let selected = [SceneBody::rigid("cube")];
+    let cfg = PhysicsSimConfig {
+        iterations: 64,
+        substeps: 64,
+        ..settings()
+    };
+    let e = preflight_scene_motion_detailed(&s, &selected, 4000, &cfg, None, &[]).unwrap_err();
+    assert_eq!(
+        (e.code, e.path.as_str()),
+        ("simulation.work_limit", "/steps")
+    );
+    assert_eq!(
+        (e.requested, e.limit),
+        (Some(507_904_000), Some(250_000_000))
+    );
+    assert_eq!(
+        simulate_scene_bodies(&mut s, &selected, 4000, &cfg, None)
+            .unwrap_err()
+            .0,
+        e.to_string()
+    );
+    let mut s = scene(vec![sheet("a", 16, 2., 1.), sheet("b", 16, 3., 1.)]);
+    let saved = s.clone();
+    let panels = [
+        fabric("a", SceneBodyKind::Cloth),
+        fabric("b", SceneBodyKind::Cloth),
+    ];
+    let mut cfg = settings();
+    let e = preflight_scene_motion_detailed(&s, &panels, 1500, &cfg, None, &[]).unwrap_err();
+    assert_eq!(e.code, "simulation.work_limit");
+    assert_eq!(e.requested, Some(334_164_000));
+    assert!(simulate_scene_bodies(&mut s, &panels, 1500, &cfg, None).is_err());
+    assert_eq!(s, saved);
+    let short = preflight_scene_motion(&s, &panels, 1, &cfg, None, &[]).unwrap();
+    assert_eq!(
+        short.max_steps_before_contacts as u64,
+        250_000_000 / 222_776
+    );
+    cfg.spring.thickness_m = 0.;
+    let no_contact = preflight_scene_motion(&s, &panels, 1500, &cfg, None, &[]).unwrap();
+    assert_eq!(no_contact.minimum_work_units, 39_384_000);
+}
+
+#[test]
+fn motion_diagnostics_follow_request_order_and_explain_seam_pins_and_drives() {
+    let s = scene(vec![
+        block("cube", Vec3::Y, Vec3::ONE),
+        sheet("banner", 2, 2., 1.),
+    ]);
+    let cfg = settings();
+    let mut bodies = [SceneBody::rigid("cube"), SceneBody::rigid("banner")];
+    // "banner" sorts first, but the requested path must remain index 1.
+    let diagnose = |b: &[SceneBody], curves: &[AnimationCurveBinding]| {
+        preflight_scene_motion_detailed(&s, b, 1, &cfg, None, curves).unwrap_err()
+    };
+    let e = diagnose(&bodies, &[]);
+    assert_eq!(
+        (e.code, e.path.as_str()),
+        ("simulation.rigid_shape", "/bodies/1/part")
+    );
+    bodies[1].kind = SceneBodyKind::Cloth;
+    let curve = drive("banner", Axis3::X, 1.);
+    assert_eq!(
+        diagnose(&bodies, std::slice::from_ref(&curve)).code,
+        "simulation.missing_pins"
+    );
+    bodies[1].pinned_vertices = vec![0];
+    let e = diagnose(&bodies, &[curve.clone(), curve]);
+    assert_eq!(
+        (e.code, e.path.as_str()),
+        ("simulation.duplicate_drive", "/bindings/1/channel")
+    );
+    bodies[0].kind = SceneBodyKind::SoftBody;
+    let positions = &s.parts[0].mesh.positions;
+    let id = positions
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, p)| **p == positions[0])
+        .unwrap()
+        .0;
+    bodies[0].pinned_vertices = vec![0, id as u32];
+    let one = preflight_scene_motion(&s, &bodies[..1], 1, &cfg, None, &[]).unwrap();
+    assert_eq!((one.pinned_particles, one.welded_vertices), (1, 8));
+    bodies[0].pinned_vertices = (0..positions.len())
+        .filter(|&i| !positions[..i].contains(&positions[i]))
+        .map(|i| i as u32)
+        .collect();
+    assert_eq!(bodies[0].pinned_vertices.len(), 8);
+    let e = diagnose(&bodies, &[]);
+    assert_eq!(
+        (e.code, e.path.as_str()),
+        ("simulation.all_pinned", "/bodies/0/pinned_vertices")
+    );
+    assert!(e.hint.contains("welded"));
+}
+
+#[test]
+fn estimate_nests_leaf_diagnostics_below_the_submission_object() {
+    let s = scene(vec![sheet("panel", 2, 1., 1.)]);
+    let mut bodies = [fabric("panel", SceneBodyKind::Cloth)];
+    let mut cfg = settings();
+    cfg.spring.thickness_m = -1.;
+    let err = preflight_scene_motion_detailed(&s, &bodies, 1, &cfg, None, &[]).unwrap_err();
+    assert_eq!(err.path, "/config/spring/thickness_m");
+    cfg.spring.thickness_m = 0.002;
+    bodies[0].pinned_vertices = vec![0, 8, 8];
+    let err = preflight_scene_motion_detailed(&s, &bodies, 1, &cfg, None, &[]).unwrap_err();
+    assert_eq!(err.path, "/bodies/0/pinned_vertices/2");
+    assert_eq!(
+        err.under("/commands/7").path,
+        "/commands/7/bodies/0/pinned_vertices/2"
+    );
 }

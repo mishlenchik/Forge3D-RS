@@ -192,3 +192,188 @@ fn invalid_graphs_fail_with_context_before_budget_exhaustion() {
         Vec3::ONE
     );
 }
+
+fn check_estimate(g: GeoNodeGraph) -> Mesh {
+    let saved = serde_json::to_vec(&g).unwrap();
+    let report = g.preflight().unwrap();
+    assert_eq!(g.preflight_detailed().unwrap(), report);
+    assert_eq!(serde_json::to_vec(&g).unwrap(), saved);
+    let m = g.evaluate().unwrap_or_else(|e| panic!("{g:?} {e}"));
+    let size = report.output;
+    for (b, n) in [
+        (size.vertices, m.positions.len()),
+        (size.faces, m.faces.len()),
+        (size.corners, m.faces.iter().map(Vec::len).sum()),
+        (size.triangles, m.triangle_count()),
+    ] {
+        assert!(
+            (b.min..=b.max).contains(&(n as u64)),
+            "{g:?} actual {n}, estimate {b:?}"
+        );
+    }
+    assert!(report.peak_live_units.min <= report.work_units.min);
+    assert!(report.peak_live_units.max <= report.work_units.max);
+    m
+}
+
+#[test]
+fn read_only_graph_estimate_counts_shared_inputs_and_last_use_exactly() {
+    let g = graph(json!([
+        cube(),{"type":"city","input":0,"grid":[2,3],"spacing":[3,4],"floors":[1,8]},cube(),
+        {"type":"transform","input":1,"transform":{"translation":[1,1,1]}},
+        {"type":"join","inputs":[0,3,0]}
+    ]));
+    let report = g.preflight().unwrap();
+    assert_eq!(report.unused_nodes, [2]);
+    assert!(report.deferred_nodes.is_empty());
+    assert_eq!(report.output.triangles.min, 96);
+    assert_eq!(report.output.triangles.max, 96);
+    assert_eq!((report.work_units.min, report.work_units.max), (1056, 1056));
+    assert_eq!(
+        (report.peak_live_units.min, report.peak_live_units.max),
+        (720, 720)
+    );
+    let wire = serde_json::to_value(&report).unwrap();
+    assert_eq!(wire["limits"]["vertices_per_mesh"], 1_000_000);
+    assert_eq!(wire["limits"]["work_units"], 24_000_000);
+    check_estimate(g.clone());
+
+    let mut before = g;
+    before.output = 0;
+    let report = before.preflight().unwrap();
+    assert_eq!(report.unused_nodes, [1, 2, 3, 4]);
+    assert_eq!(report.work_units.min, 1056);
+    assert_eq!(check_estimate(before).triangle_count(), 12);
+}
+
+#[test]
+fn graph_estimate_brackets_generated_meshes_including_clipping_and_seams() {
+    for p in [
+        json!({"type":"box","size":[1,2,3]}),
+        json!({"type":"icosphere","radius":0.4,"subdivisions":2}),
+        json!({"type":"uv_sphere","radius":1,"segments":6,"rings":2}),
+        json!({"type":"cylinder","height":2,"radius":1,"segments":12}),
+        json!({"type":"cone","height":1,"radius":1,"top_radius":0,"segments":9}),
+        json!({"type":"cone","height":1,"radius":1,"top_radius":0.1,"segments":11}),
+        json!({"type":"torus","major_radius":2,"minor_radius":0.5,"segments":12,"sides":8}),
+        json!({"type":"lathe","profile":[[0,-1],[0.2,-0.5],[0.3,0.5],[0,1]],"segments":6}),
+        json!({"type":"lathe_open","profile":[[1,0],[0.7,1],[1,2]],"segments":12}),
+        json!({"type":"sweep","profile":[[0,0],[1,0],[0.4,0.4],[0,1]],"path":[[0,0,0],[0,1,0]]}),
+        json!({"type":"loft","profiles":[[[0,0,0],[1,0,0],[0,0,1]],[[0,2,0],[1,2,0],[0,2,1]]]}),
+    ] {
+        let g = graph(json!([{"type":"primitive","primitive":p}]));
+        let triangles = g.preflight().unwrap().output.triangles;
+        assert_eq!(triangles.min, triangles.max);
+        check_estimate(g);
+    }
+    check_estimate(graph(json!([
+        field(0.5,42),cube(),
+        {"type":"scatter","surface":0,"instance":1,"count":4,"min_distance":1},
+        {"type":"join","inputs":[0,2]}
+    ])));
+    for modifier in [
+        json!({"type":"normals","mode":"flat"}),
+        json!({"type":"weighted_normals"}),
+        json!({"type":"unwrap","mode":"box"}),
+        json!({"type":"catmull_clark","levels":2}),
+        json!({"type":"array","count":4,"offset":[1,0,0]}),
+        json!({"type":"solidify","thickness":0.03}),
+        json!({"type":"bevel","width":0.03}),
+        json!({"type":"noise","amplitude":0.01,"frequency":2}),
+        json!({"type":"inset","amount":0.03,"faces":[0]}),
+    ] {
+        check_estimate(graph(
+            json!([cube(),{"type":"modifier","input":0,"modifier":modifier}]),
+        ));
+    }
+}
+
+#[test]
+fn impossible_work_and_fanout_fail_before_running_any_producer() {
+    // A path reversal is a geometric failure. The later static budget error
+    // must win, proving that the evaluator never started the sweep.
+    let g = graph(json!([
+        {"type":"primitive","primitive":{"type":"sweep","profile":[[0,0],[1,0],[0,1]],
+          "path":[[0,0,0],[0,1,0],[0,0,0]]}},
+        cube(),{"type":"city","input":1,"grid":[256,256],"spacing":[1,1],"floors":[1,2]}
+    ]));
+    let err = g.preflight_detailed().unwrap_err();
+    assert_eq!(
+        (err.code, err.path.as_str()),
+        ("graph.vertex_limit", "/nodes/2/grid")
+    );
+    assert_eq!(
+        (err.requested, err.limit),
+        (Some(1_572_864), Some(1_000_000))
+    );
+    assert_eq!(g.evaluate().unwrap_err().0, err.to_string());
+    let mut value = json!([cube()]);
+    for _ in 0..13 {
+        value.as_array_mut().unwrap().push(json!({
+            "type":"city","input":0,"grid":[200,200],"spacing":[1,1],"floors":[1,1]
+        }));
+    }
+    let err = graph(value).preflight_detailed().unwrap_err();
+    assert_eq!(
+        (err.code, err.path.as_str()),
+        ("graph.work_limit", "/nodes/13")
+    );
+    assert_eq!(err.requested, Some(24_960_048));
+    let branches = vec![json!({}); 32];
+    let err = graph(json!([cube(),{"type":"recursive","input":0,"depth":24,"branches":branches}]))
+        .preflight_detailed()
+        .unwrap_err();
+    assert_eq!(err.requested, Some(u64::MAX));
+    assert_eq!(err.limit, Some(100_000));
+}
+
+#[test]
+fn typed_graph_errors_target_correctable_input_and_defer_real_geometry() {
+    for (nodes, path) in [
+        (
+            json!([cube(),{"type":"join","inputs":[0,1]}]),
+            "/nodes/1/inputs/1",
+        ),
+        (
+            json!([cube(),{"type":"boolean","left":0,"right":4,"op":"union"}]),
+            "/nodes/1/right",
+        ),
+        (
+            json!([cube(),{"type":"scatter","surface":0,"instance":1,"count":4,"min_distance":1}]),
+            "/nodes/1/instance",
+        ),
+        (
+            json!([cube(),{"type":"recursive","input":0,"depth":3,"branches":[{},{"scale":[0,1,0]}]}]),
+            "/nodes/1/branches/1",
+        ),
+        (
+            json!([{"type":"primitive","primitive":{"type":"icosphere","radius":1,"subdivisions":20}}]),
+            "/nodes/0/primitive/subdivisions",
+        ),
+        (
+            json!([{"type":"primitive","primitive":{"type":"uv_sphere","radius":1,"segments":1024,"rings":1024}}]),
+            "/nodes/0/primitive/rings",
+        ),
+        (
+            json!([cube(),{"type":"modifier","input":0,"modifier":{"type":"array","count":10001,"offset":[1,1,1]}}]),
+            "/nodes/1/modifier/count",
+        ),
+    ] {
+        let g = graph(nodes);
+        let error = g.preflight_detailed().unwrap_err();
+        assert_eq!(error.path, path);
+        assert!(!error.hint.is_empty());
+        assert_eq!(g.preflight().unwrap_err().0, error.to_string());
+        assert!(serde_json::to_value(&g).unwrap().pointer(path).is_some());
+    }
+    let g = graph(json!([
+        cube(),{"type":"modifier","modifier":{"type":"weighted_normals"},"input":0},
+        {"type":"city","input":1,"grid":[250,200],"spacing":[1,1],"floors":[1,1]}
+    ]));
+    assert_eq!(g.preflight().unwrap().deferred_nodes, [1, 2]);
+    let err = g.evaluate().unwrap_err().0;
+    assert!(
+        err.contains("[graph.vertex_limit] /nodes/2/grid") && err.contains("1200000"),
+        "{err}"
+    );
+}

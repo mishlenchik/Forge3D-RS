@@ -46,6 +46,13 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   reject excessive fan-out and impossible packing instead of silently truncating.
   Joining concatenates shells, not a solid union. Keep a normal or UV channel
   only if every input supplies it.
+  Call `GeoNodeGraph::preflight_detailed` to check resource bounds before
+  generating meshes. Its diagnostics carry a stable `code`, a JSON Pointer
+  relative to the graph, a repair hint, and counts for exceeded budgets.
+  Each `{min,max}` interval is exact when both ends match. Work units mean
+  vertices plus polygon corners, not bytes or milliseconds. Unused producers
+  still count. Deferred counts (CSG, clipping, normal splits) are refined as
+  inputs become available; a forecast is not a topology or packing guarantee.
 - `MeshletHierarchy` is a separate, render-only preprocessing path, not a
   replacement for editable topology. It accepts up to 8,388,608 input triangles
   subject to vertex and cluster budgets. Leaf clusters preserve fan triangles;
@@ -71,6 +78,12 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   vertices. Translation (m) and rotation (rad)
   curves drive rigid motion or pin positions about the initial center, never
   rest scale. No part is published on validation or solver failure.
+  `preflight_scene_motion_detailed` stages the same body geometry and pin
+  constraints without advancing time, creating the static collision BVH or
+  editing the scene. A diagnostic points into the original request, not the
+  solver's sorted order. `minimum_work_units` includes mandatory particle
+  probes and grid walks. `max_steps_before_contacts` is optimistic: reserve
+  headroom for actual contacts, sweep iterations and BVH traversal.
 - `auto_skin_parts` binds a selection in world space without replacing other
   assignments. `solve_ik_chains` seeds analytic/FABRIK chains and jointly
   refines up to 32 distinct effectors under joint limits. Inspect per-effector

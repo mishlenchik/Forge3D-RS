@@ -1,5 +1,7 @@
 //! Shared scene, mesh and material data for Forge3D-RS.
+mod preflight;
 pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+pub use preflight::KernelDiagnostic;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fmt};
 

@@ -5,7 +5,7 @@ use crate::topology::{convexify, shade};
 use glam::DVec3;
 use std::collections::HashMap;
 type Poly = Vec<DVec3>;
-const MAX_POLYS: usize = 100_000;
+pub(crate) const MAX_POLYS: usize = 100_000;
 const MAX_WORK: usize = 48_000_000;
 
 #[derive(Clone, Copy)]

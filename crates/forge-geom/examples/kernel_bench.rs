@@ -4,7 +4,10 @@ use forge_core::{
     Bone, BonePose, IkChain, Mesh, Part, PhysicsSimConfig, Quat, Scene, SceneBody, SceneBodyKind,
     Skeleton, Transform, Vec3,
 };
-use forge_geom::{simulate_scene_bodies, solve_ik_chains, GeoNode, GeoNodeGraph, Primitive};
+use forge_geom::{
+    preflight_scene_motion, simulate_scene_bodies, solve_ik_chains, GeoNode, GeoNodeGraph,
+    Primitive,
+};
 use std::{hint::black_box, time::Instant};
 
 fn city() -> GeoNodeGraph {
@@ -115,9 +118,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let graph = city();
     let json = serde_json::to_string(&graph)?;
     let start = Instant::now();
+    for _ in 0..1_000 {
+        black_box(black_box(&graph).preflight()?);
+    }
+    let per_forecast = start.elapsed() / 1_000;
+    let forecast = graph.preflight_detailed()?;
+    println!(
+        "forecast nodes={} triangles={}..={} peak_units={}..={} per_call={per_forecast:?}",
+        forecast.node_count,
+        forecast.output.triangles.min,
+        forecast.output.triangles.max,
+        forecast.peak_live_units.min,
+        forecast.peak_live_units.max
+    );
+    let start = Instant::now();
     let built = serde_json::from_str::<GeoNodeGraph>(&json)?.evaluate()?;
     let time = start.elapsed();
     assert_eq!(built, graph.evaluate()?);
+    assert_eq!(forecast.output.triangles.min, built.triangle_count() as u64);
+    assert_eq!(forecast.output.triangles.max, built.triangle_count() as u64);
+    let vertices = forecast.output.vertices;
+    assert!((vertices.min..=vertices.max).contains(&(built.positions.len() as u64)));
     println!(
         "graph bytes={} vertices={} triangles={} parse+evaluate={time:?} replay=identical",
         json.len(),
@@ -131,12 +152,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     cfg.spring.stiffness_n_m = 8000.;
     cfg.spring.damping_ns_m = 0.011;
     let start = Instant::now();
+    let estimate =
+        preflight_scene_motion(&scene, std::slice::from_ref(&body), 120, &cfg, None, &[])?;
+    println!(
+        "simulation forecast min_work={} limit={} substeps={} setup={:?}",
+        estimate.minimum_work_units,
+        estimate.work_limit,
+        estimate.substeps,
+        start.elapsed()
+    );
+    let start = Instant::now();
     let report = simulate_scene_bodies(&mut scene, &[body], 120, &cfg, None)?;
     let time = start.elapsed();
     for i in [0, n as usize] {
         assert_eq!(original[i], scene.parts[0].mesh.positions[i]);
     }
     assert!(report.minimum_z_m >= 0.);
+    assert_eq!(report.substeps, estimate.substeps);
     println!(
         "cloth particles={} frames={} substeps={} max_strain={:.6} total={time:?} per_frame={:?}",
         original.len(),

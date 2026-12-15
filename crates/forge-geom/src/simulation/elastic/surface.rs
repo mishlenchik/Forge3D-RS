@@ -132,7 +132,7 @@ impl SurfaceContacts {
                 continue;
             }
             check(
-                faces.len() + b.triangles.len() <= 262_144,
+                faces.len() + b.triangles.len() <= crate::simulation::estimate::SURFACE_TRIANGLES,
                 "deformable face budget exceeded",
             )?;
             faces.extend(b.triangles.iter().map(|&ids| Facet {

@@ -4,8 +4,12 @@
 use forge_core::{ForgeError, Mesh, Result, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 mod atlas;
+mod preflight;
+pub use preflight::KernelDiagnostic;
 mod graph;
-pub use graph::{GeoNode, GeoNodeGraph};
+pub use graph::{
+    CountBounds, GeoGraphEstimate, GeoGraphLimits, GeoNode, GeoNodeGraph, MeshEstimate,
+};
 mod meshlet;
 pub use meshlet::{
     BoundingSphere, LodNode, LodView, Meshlet, MeshletConfig, MeshletHierarchy, NormalCone,
@@ -34,7 +38,8 @@ mod repair;
 mod secondary;
 mod simulation;
 pub use simulation::{
-    simulate_scene, simulate_scene_bodies, simulate_scene_motion, BodyReport, SimulationReport,
+    preflight_scene_motion, preflight_scene_motion_detailed, simulate_scene, simulate_scene_bodies,
+    simulate_scene_motion, BodyReport, SimulationEstimate, SimulationReport,
 };
 mod shapes;
 mod sketch;

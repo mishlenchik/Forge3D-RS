@@ -4,17 +4,19 @@
 //! entire source scene unmodified.
 mod bvh;
 mod elastic;
+mod estimate;
 mod rigid;
 use crate::{check, evaluate_fcurve, topology, HalfEdgeMesh, MeshCollider};
 use elastic::{surface::SurfaceContacts, Elastic};
+pub use estimate::{preflight_scene_motion, preflight_scene_motion_detailed, SimulationEstimate};
 use forge_core::{
-    AnimationCurveBinding, AnimationCurveChannel, FloorContactConstraint as Frame, ForgeError,
-    Mat4, Mesh, Part, PhysicsSimConfig, Quat, Result, Scene, SceneBody, SceneBodyKind, Vec3,
+    AnimationCurveBinding, FloorContactConstraint as Frame, ForgeError, Mat4, Mesh, Part,
+    PhysicsSimConfig, Quat, Result, Scene, SceneBody, SceneBodyKind, Vec3,
 };
 use glam::{DQuat, DVec3};
 use rigid::Rigid;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// Positions, linear and angular velocities are authored Z-up. The minimum
 /// height is measured from the *published* surface vertices, not the COM.
@@ -88,27 +90,6 @@ impl Drive {
         self.0.iter().any(Option::is_some)
     }
 
-    fn bind(&mut self, index: usize, binding: &AnimationCurveBinding) -> Result<()> {
-        let channel = match binding.channel {
-            AnimationCurveChannel::Translation { axis } => axis.vector().max_position(),
-            AnimationCurveChannel::Rotation { axis } => axis.vector().max_position() + 3,
-            AnimationCurveChannel::Scale { .. } => {
-                return Err(ForgeError(
-                    "simulation drives cannot change rest scale".into(),
-                ))
-            }
-        };
-        check(
-            self.0[channel].replace(index).is_none(),
-            "duplicate simulation drive channel",
-        )?;
-        check(
-            (1..=4096).contains(&binding.curve.keys.len()) && binding.curve.modifiers.len() <= 64,
-            "simulation curve budget exceeded",
-        )?;
-        binding.curve.validate()
-    }
-
     fn sample(
         &self,
         time: f32,
@@ -141,22 +122,30 @@ fn world_mesh(scene: &Scene, part: &Part) -> Result<Mesh> {
         world.is_finite() && world.inverse().is_finite(),
         "singular simulation transform",
     )?;
-    let mut mesh = part.mesh.clone();
-    for p in &mut mesh.positions {
-        *p = world.transform_point3(*p);
-    }
+    let mut mesh = Mesh {
+        positions: part
+            .mesh
+            .positions
+            .iter()
+            .map(|&p| world.transform_point3(p))
+            .collect(),
+        faces: part.mesh.faces.clone(),
+        ..Default::default()
+    };
     if world.determinant() < 0. {
         for f in &mut mesh.faces {
             f[1..].reverse();
         }
     }
-    mesh.normals.clear();
-    mesh.uvs.clear();
     Ok(mesh)
 }
 
 fn check_hierarchy(scene: &Scene, part: &Part, selected: &BTreeSet<&str>) -> Result<()> {
-    scene.world_matrix(&part.id)?;
+    let world = scene.world_matrix(&part.id)?;
+    check(
+        world.is_finite() && world.inverse().is_finite(),
+        "singular simulation transform",
+    )?;
     let mut parent = part.parent.as_deref();
     while let Some(id) = parent {
         check(
@@ -237,90 +226,21 @@ pub fn simulate_scene_motion(
     collider: Option<&str>,
     bindings: &[AnimationCurveBinding],
 ) -> Result<SimulationReport> {
-    config.validate()?;
-    check(
-        (1..=64).contains(&bodies.len()) && (1..=4096).contains(&steps) && bindings.len() <= 384,
-        "expected 1..=64 bodies, 1..=4096 steps and at most 384 drives",
-    )?;
-    check(
-        !config.contact.use_mesh_proxy || collider.is_some(),
-        "missing required mesh collider",
-    )?;
-    let scene_index: BTreeMap<_, _> = scene
-        .parts
-        .iter()
-        .enumerate()
-        .map(|(i, p)| (p.id.as_str(), i))
-        .collect();
-    check(
-        scene_index.len() == scene.parts.len(),
-        "duplicate scene part identifier",
-    )?;
-    let selected: BTreeSet<_> = bodies.iter().map(|b| b.part.as_str()).collect();
-    check(selected.len() == bodies.len(), "duplicate simulation part")?;
-    let part_index = |name: &str| {
-        scene_index
-            .get(name)
-            .copied()
-            .ok_or_else(|| ForgeError(format!("unknown simulation part {name}")))
-    };
-    let substeps = steps * u32::from(config.substeps);
-    let passes = (substeps as usize).saturating_mul(usize::from(config.iterations));
-    let mut budget = Budget(250_000_000);
-    budget.charge(passes.saturating_mul(bodies.len() * bodies.len()))?;
-    let mut drives = BTreeMap::<&str, Drive>::new();
-    for (i, b) in bindings.iter().enumerate() {
-        check(
-            selected.contains(b.target.as_str()),
-            "drive must reference a selected body",
-        )?;
-        drives.entry(&b.target).or_default().bind(i, b)?;
-        budget.charge(
-            (substeps as usize).saturating_mul(b.curve.keys.len() + b.curve.modifiers.len()),
-        )?;
-    }
-    let proxy = if let Some(id) = collider {
-        check(
-            !selected.contains(id),
-            "collider cannot also be a simulated part",
-        )?;
-        let part = &scene.parts[part_index(id)?];
-        check_hierarchy(scene, part, &selected)?;
-        Some(MeshCollider::from_engine_mesh(&world_mesh(scene, part)?)?)
-    } else {
-        None
-    };
-    let mut ordered: Vec<_> = bodies.iter().collect();
-    ordered.sort_unstable_by_key(|b| &b.part);
-    let mut rigid = vec![];
-    let mut elastic = vec![];
-    let mut count = 0;
-    for (slot, &spec) in ordered.iter().enumerate() {
-        let part = &scene.parts[part_index(&spec.part)?];
-        let n = part.mesh.positions.len();
-        spec.validate(n)?;
-        check(
-            n <= 65_536
-                && part.mesh.faces.len() <= 131_072
-                && part.mesh.triangle_count() <= 131_072,
-            "body mesh exceeds particle budget",
-        )?;
-        count += n;
-        check(count <= 131_072, "simulation vertex budget exceeded")?;
-        budget.charge(passes.saturating_mul(n + part.mesh.faces.len()))?;
-        check_hierarchy(scene, part, &selected)?;
-        let mut mesh = world_mesh(scene, part)?;
-        for p in &mut mesh.positions {
-            *p = Frame::engine_to_authored(*p);
-        }
-        let top = HalfEdgeMesh::new(&mesh)?;
-        let driver = drives.get(spec.part.as_str()).copied().unwrap_or_default();
-        if spec.kind == SceneBodyKind::Rigid {
-            rigid.push(Rigid::new(slot, spec, &top, driver)?);
-        } else {
-            elastic.push(Elastic::new(slot, spec, top, driver, config)?);
-        }
-    }
+    let estimate::Plan {
+        estimate,
+        ordered,
+        collider,
+        mut rigid,
+        mut elastic,
+        mut budget,
+    } = estimate::prepare(scene, bodies, steps, config, collider, bindings)?;
+    let substeps = estimate.substeps;
+    let proxy = collider
+        .map(|i| {
+            world_mesh(scene, &scene.parts[i])
+                .and_then(|mesh| MeshCollider::from_engine_mesh(&mesh))
+        })
+        .transpose()?;
     let mut surfaces = SurfaceContacts::new(&elastic)?;
     let mut report = SimulationReport {
         steps,
@@ -386,8 +306,9 @@ pub fn simulate_scene_motion(
         }
     }
     let mut updates = Vec::with_capacity(bodies.len());
-    for (i, &spec) in ordered.iter().enumerate() {
-        let index = part_index(&spec.part)?;
+    for (i, selected) in ordered.iter().enumerate() {
+        let spec = &bodies[selected.spec];
+        let index = selected.part;
         let mut part = scene.parts[index].clone();
         let parent = part
             .parent
