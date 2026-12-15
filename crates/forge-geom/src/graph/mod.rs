@@ -7,6 +7,8 @@ use crate::{
 use forge_core::{ForgeError, Mat4, Mesh, Result, Sketch3DStroke, Transform, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
+mod estimate;
+pub use estimate::{CountBounds, GeoGraphEstimate, GeoGraphLimits, MeshEstimate};
 mod world;
 
 const MAX_NODES: usize = 256;
@@ -116,55 +118,41 @@ pub struct GeoNodeGraph {
 }
 
 impl GeoNodeGraph {
-    /// Validate the entire dependency graph, including disconnected nodes,
-    /// before running a producer. Geometry-dependent checks run during evaluation.
-    fn consumers(&self) -> Result<Vec<usize>> {
-        check(
-            (1..=MAX_NODES).contains(&self.nodes.len()) && self.output < self.nodes.len(),
-            "invalid geometry node count or output",
-        )?;
-        let mut uses = vec![0; self.nodes.len()];
-        uses[self.output] = 1;
-        for (i, node) in self.nodes.iter().enumerate() {
-            if let GeoNode::Join { inputs } = node {
-                check(
-                    (1..=MAX_NODES).contains(&inputs.len()),
-                    "invalid join input count",
-                )?;
-            }
-            for id in node.inputs() {
-                if id >= i {
-                    return Err(ForgeError(format!(
-                        "geometry node {i}: node {id} must be an earlier producer"
-                    )));
-                }
-                uses[id] += 1;
-            }
-        }
-        Ok(uses)
-    }
-
     /// Deterministic, non-destructive evaluation. Release each intermediate
     /// immediately after its last consumer; bound total work as well as
     /// per-node geometry so a long DAG cannot retain unbounded meshes.
     pub fn evaluate(&self) -> Result<Mesh> {
-        let mut uses = self.consumers()?;
+        let estimate::Plan {
+            mut uses,
+            summary,
+            mut sizes,
+        } = self.plan()?;
         let mut values = Vec::with_capacity(self.nodes.len());
-        let mut remaining = MAX_WORK;
+        let mut spent = 0u64;
         for (i, node) in self.nodes.iter().enumerate() {
+            let at = estimate::At(i);
+            let inputs = node.inputs();
+            // Refine uncertain forecasts (e.g. after CSG) with the actual
+            // sizes of all inputs before expanding a join or instancer.
+            let mut forecast = sizes[i];
+            if inputs
+                .iter()
+                .any(|id| summary.deferred_nodes.binary_search(id).is_ok())
+            {
+                forecast = at.estimate(node, &sizes)?;
+            }
+            at.check_work(spent + forecast.units().min)?;
             let mesh = node
                 .evaluate(&values)
                 .and_then(|mesh| {
                     topology::check_mesh(&mesh)?;
-                    let size =
-                        mesh.positions.len() + mesh.faces.iter().map(Vec::len).sum::<usize>();
-                    remaining = remaining
-                        .checked_sub(size)
-                        .ok_or_else(|| ForgeError("geometry graph work budget exceeded".into()))?;
                     Ok(mesh)
                 })
                 .map_err(|e| ForgeError(format!("geometry node {i}: {e}")))?;
-            for id in node.inputs() {
+            sizes[i] = MeshEstimate::measured(&mesh);
+            spent += sizes[i].units().min;
+            at.check_work(spent)?;
+            for id in inputs {
                 uses[id] -= 1;
                 if uses[id] == 0 {
                     values[id] = None;
@@ -379,18 +367,28 @@ fn instances(source: &Mesh, transforms: &[Mat4]) -> Result<Mesh> {
     Ok(out)
 }
 
+fn grammar_size(branches: usize, depth: u8, intermediate: bool) -> u64 {
+    let mut n = 1u64;
+    let mut total = 1u64;
+    for _ in 0..depth {
+        n = n.saturating_mul(branches as u64);
+        total = total.saturating_add(n);
+    }
+    if intermediate {
+        total
+    } else {
+        n
+    }
+}
+
 fn recursive(source: &Mesh, branches: &[Transform], depth: u8, intermediate: bool) -> Result<Mesh> {
     check(
         (1..=32).contains(&branches.len()) && depth <= 24,
         "invalid grammar size or depth",
     )?;
-    let mut n = 1usize;
-    let mut total = 1usize;
-    for _ in 0..depth {
-        n = n.saturating_mul(branches.len());
-        total = total.saturating_add(n);
-    }
-    Budget::default().add(source, if intermediate { total } else { n })?;
+    let n = grammar_size(branches.len(), depth, intermediate);
+    let count = usize::try_from(n).map_err(|_| ForgeError("invalid instance count".into()))?;
+    Budget::default().add(source, count)?;
     let transforms = branches
         .iter()
         .copied()

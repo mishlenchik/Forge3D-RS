@@ -115,9 +115,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let graph = city();
     let json = serde_json::to_string(&graph)?;
     let start = Instant::now();
+    for _ in 0..1_000 {
+        black_box(black_box(&graph).preflight()?);
+    }
+    let per_forecast = start.elapsed() / 1_000;
+    let forecast = graph.preflight_detailed()?;
+    println!(
+        "forecast nodes={} triangles={}..={} peak_units={}..={} per_call={per_forecast:?}",
+        forecast.node_count,
+        forecast.output.triangles.min,
+        forecast.output.triangles.max,
+        forecast.peak_live_units.min,
+        forecast.peak_live_units.max
+    );
+    let start = Instant::now();
     let built = serde_json::from_str::<GeoNodeGraph>(&json)?.evaluate()?;
     let time = start.elapsed();
     assert_eq!(built, graph.evaluate()?);
+    assert_eq!(forecast.output.triangles.min, built.triangle_count() as u64);
+    assert_eq!(forecast.output.triangles.max, built.triangle_count() as u64);
+    let vertices = forecast.output.vertices;
+    assert!((vertices.min..=vertices.max).contains(&(built.positions.len() as u64)));
     println!(
         "graph bytes={} vertices={} triangles={} parse+evaluate={time:?} replay=identical",
         json.len(),

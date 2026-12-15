@@ -46,6 +46,13 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   reject excessive fan-out and impossible packing instead of silently truncating.
   Joining concatenates shells, not a solid union. Keep a normal or UV channel
   only if every input supplies it.
+  Call `GeoNodeGraph::preflight_detailed` to check resource bounds before
+  generating meshes. Its diagnostics carry a stable `code`, a JSON Pointer
+  relative to the graph, a repair hint, and counts for exceeded budgets.
+  Each `{min,max}` interval is exact when both ends match. Work units mean
+  vertices plus polygon corners, not bytes or milliseconds. Unused producers
+  still count. Deferred counts (CSG, clipping, normal splits) are refined as
+  inputs become available; a forecast is not a topology or packing guarantee.
 - `MeshletHierarchy` is a separate, render-only preprocessing path, not a
   replacement for editable topology. It accepts up to 8,388,608 input triangles
   subject to vertex and cluster budgets. Leaf clusters preserve fan triangles;
