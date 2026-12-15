@@ -52,7 +52,9 @@ pub(super) fn environment() -> Value {
     let mut e = schema(
         json!({
             "sky_color":vector(3,nonnegative()),"sky_top":vector(3,nonnegative()),
-            "hdri_preset":name(),"hdri_path":name(),
+            "hdri_preset":{"type":"string","enum":crate::assets::SKY_PRESETS},
+            "hdri_path":{"type":"string","maxLength":256,"pattern":"[.]([hH][dD][rR]|[pP][nN][gG])$",
+                "description":"Relative path to a lat-long Radiance HDR or still PNG image."},
             "exposure":scalar_limits(-32.,32.),"fog_density":nonnegative(),
             "fog_height_falloff":nonnegative(),"fog_base_height":number(),
             "fog_color":vector(3,nonnegative()),"world_light_path":{"type":"boolean"}

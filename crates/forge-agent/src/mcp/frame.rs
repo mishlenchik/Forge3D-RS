@@ -53,7 +53,8 @@ impl<'a> Recorder<'a> {
         scene: &'s Scene,
         mut visit: impl FnMut(&'s str) -> DiagnosticResult<()>,
     ) -> DiagnosticResult<()> {
-        let mut check = |raw: &'s str, extensions: &[&str]| {
+        use crate::assets::Image;
+        let mut check = |raw: &'s str, kind: Image| {
             let reject = || {
                 field("frame.asset","","image asset is missing or outside this session",
                 "Supply a regular image under this session directory and update the decal or environment.")
@@ -65,7 +66,7 @@ impl<'a> Recorder<'a> {
                 .ok()
                 .and_then(|p| p.to_str())
                 .ok_or_else(reject)?;
-            let current = crate::asset_path(root, relative, extensions).map_err(|_| reject())?;
+            let current = kind.resolve(root, relative, "").map_err(|_| reject())?;
             if Path::new(&current) != file {
                 return Err(reject());
             }
@@ -76,10 +77,10 @@ impl<'a> Recorder<'a> {
             .as_ref()
             .and_then(|env| env.hdri_path.as_deref())
         {
-            check(path, &["hdr", "exr", "png"])?;
+            check(path, Image::Sky)?;
         }
         for path in scene.decals.iter().filter_map(|d| d.image.as_deref()) {
-            check(path, &["png"])?;
+            check(path, Image::Mural)?;
         }
         Ok(())
     }

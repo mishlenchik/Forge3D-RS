@@ -1734,3 +1734,82 @@ fn transactional_triangle_allowances_consider_prior_edits_and_replaced_geometry(
     assert_eq!(unchanged["result"]["parts"][1]["triangle_count"], 512);
     assert_eq!(unchanged["result"]["parts"][1]["modifiers"], json!([]));
 }
+
+#[test]
+fn environment_and_mural_formats_fail_early_and_support_real_radiance_files() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let wall = json!({"op":"create_part","id":"wall","primitive":{"type":"box","size":[1,1,1]},"transform":{"translation":[0,0.5,0]}});
+    assert_eq!(rpc.tool("create_part", wall.clone())["ok"], true);
+    for (command, location, code) in [
+        (
+            json!({"op":"set_environment","environment":{"hdri_path":"sky.exr"}}),
+            "/environment/hdri_path",
+            "asset.format",
+        ),
+        (
+            json!({"op":"set_environment","environment":{"hdri_preset":"unavailable"}}),
+            "/environment/hdri_preset",
+            "environment.invalid",
+        ),
+        (
+            json!({"op":"apply_decal","decal":{"target":"wall","image":"poster.jpg"}}),
+            "/decal/image",
+            "asset.format",
+        ),
+    ] {
+        let direct = rpc.tool(command["op"].as_str().unwrap(), command.clone());
+        let plan = rpc.plan(json!({"commands":[command],"review_only":true}));
+        let doc = json!({"commands":[wall,command]});
+        fs::write(dir.0.join("bad.json"), doc.to_string()).unwrap();
+        let result = dir.fail(&["validate", "--diagnostics", "bad.json"]);
+        let cli: Value = serde_json::from_slice(&result.stdout).unwrap();
+        for (packet, prefix) in [(direct, ""), (plan, "/commands/0"), (cli, "/commands/1")] {
+            let issue = &packet["diagnostic"];
+            assert_eq!(issue["code"], code, "{packet}");
+            assert_eq!(issue["path"], format!("{prefix}{location}"));
+            let hint = issue["hint"].as_str().unwrap();
+            assert!(hint.contains("PNG") || hint.contains("studio7"), "{packet}");
+        }
+    }
+    assert_eq!(
+        rpc.tool("inspect_scene", json!({}))["result"]["revision"],
+        1
+    );
+    let mut hdr = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\n".to_vec();
+    hdr.extend_from_slice(&[240, 180, 90, 128, 80, 100, 160, 129]);
+    fs::write(dir.0.join("sky.HdR"), &hdr).unwrap();
+    let cmd = json!({"op":"set_environment","environment":{"hdri_path":"sky.HdR"}});
+    let pending = rpc.plan(json!({"commands":[cmd],"frame":"image"}));
+    assert_eq!(pending["ok"], true, "{pending}");
+    assert_eq!(pending["result"]["checked_assets"]["bytes"], hdr.len());
+    let frame = rpc.last_image.take().unwrap();
+    assert_eq!(
+        rpc.plan(json!({"planHash":pending["result"]["planHash"]}))["ok"],
+        true
+    );
+    assert_eq!(
+        rpc.tool(
+            "inspect_scene",
+            json!({"view":"frame","include_image":true})
+        )["ok"],
+        true
+    );
+    assert_eq!(rpc.last_image.take().unwrap(), frame);
+    fs::write(
+        dir.0.join("sky.json"),
+        json!({"commands":[wall,cmd]}).to_string(),
+    )
+    .unwrap();
+    dir.run(&[
+        "render",
+        "sky.json",
+        "sky-frame.png",
+        "640",
+        "480",
+        "--beauty",
+        "--samples",
+        "1",
+    ]);
+    assert!(fs::metadata(dir.0.join("sky-frame.png")).unwrap().len() > 1024);
+}

@@ -1,4 +1,6 @@
 //! Deterministic, transactional scene editing and MCP stdio control.
+mod assets;
+use assets::resolve_scene_assets;
 mod author_sculpt;
 pub mod autopilot;
 mod critique;
@@ -709,6 +711,7 @@ fn apply(
     let mut declared = Declaration::Other;
     match command {
         Command::SetEnvironment { environment } => {
+            assets::environment(&environment)?;
             declared = Declaration::Environment;
             scene.environment = Some(environment);
         }
@@ -725,6 +728,9 @@ fn apply(
             }
         }
         Command::ApplyDecal { decal } => {
+            if let Some(path) = decal.image.as_deref() {
+                assets::Image::Mural.check(path, "/decal/image")?;
+            }
             declared = Declaration::Decal;
             scene.decals.push(decal);
         }
@@ -1280,7 +1286,7 @@ fn read_source(path: &Path) -> DiagnosticResult<(SculptDocument, Option<Arc<Auth
             .scene
             .environment
             .as_ref()
-            .is_some_and(|env| env.hdri_path.is_some())
+            .is_some_and(|env| env.hdri_path.is_some() || env.hdri_preset.is_some())
     {
         let base = path.canonicalize()?;
         resolve_scene_assets(
@@ -1294,32 +1300,6 @@ fn read_source(path: &Path) -> DiagnosticResult<(SculptDocument, Option<Arc<Auth
     }
     validate_scene(&doc.scene)?;
     Ok((doc, recipe_authoring))
-}
-
-/// Resolve untrusted authoring paths once, relative to their containing recipe or MCP root.
-/// Reuse the MCP extension and symlink checks; assets must already be regular files.
-fn asset_path(base: &Path, input: &str, extensions: &[&str]) -> Result<String> {
-    let asset = mcp::output_path(base, input, extensions)?;
-    if !asset.is_file() {
-        return Err(err(format!("missing scene asset: {input}")));
-    }
-    asset
-        .into_os_string()
-        .into_string()
-        .map_err(|_| err("scene asset path must be UTF-8"))
-}
-fn resolve_scene_assets(scene: &mut Scene, base: &Path) -> Result<()> {
-    for image in scene.decals.iter_mut().filter_map(|d| d.image.as_mut()) {
-        *image = asset_path(base, image, &["png"])?;
-    }
-    if let Some(path) = scene
-        .environment
-        .as_mut()
-        .and_then(|e| e.hdri_path.as_mut())
-    {
-        *path = asset_path(base, path, &["hdr", "exr", "png"])?;
-    }
-    Ok(())
 }
 
 pub fn read_scene(path: &Path) -> Result<Scene> {

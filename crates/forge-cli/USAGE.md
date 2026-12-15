@@ -108,6 +108,7 @@ Always inspect a full-resolution render before delivery.
 ## Lights, effects and output
 
 - Use `set_environment` for sky, relative HDRI and height fog. Fog density is specified at `fog_base_height` and falls exponentially with `fog_height_falloff` per metre above it. `add_light` supports point, directional and spot lights. `set_camera` uses a named perspective camera.
+- `set_environment` accepts one source: `hdri_preset: studio7` (alias: `studio`) or `hdri_path` pointing to a local lat-long Radiance HDR (`.hdr`) or still PNG. Convert OpenEXR before using it. Paths resolve under the recipe directory or MCP root.
 - `apply_decal` projects an image or a built-in pattern without a second coplanar mesh. Use `assign_shader_graph` for procedural material graphs. A `brick` node samples the dominant world-normal projection and outputs zero at mortar joints.
 - Reuse a PNG path across decals. One render or glTF bake shares its decoded pixels, and the next job reloads it. Still PNGs only, up to 4096×4096 and 64 MiB each. Per job: 128 distinct PNGs, 128 MiB of PNG input and 128 MiB of decoded RGBA. A PNG sky counts toward the render budget.
 - `render --beauty --samples 4` supersamples at twice each dimension (up to 3 MP output); `--samples 1` requests a single sample. For the default diagnostic sheet use `--label-page N` (one-based) and read `label_pages` from the result. In MCP, set `beauty: true` with `samples: 4` or pass `label_page` to `render_preview`.

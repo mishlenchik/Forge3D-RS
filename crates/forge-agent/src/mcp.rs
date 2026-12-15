@@ -948,21 +948,13 @@ fn skinning_arg(args: &Value) -> Result<Option<SkinningMode>> {
         .transpose()
 }
 fn resolve_assets(command: &mut Value, root: &Path) -> DiagnosticResult<()> {
-    for (path, extensions) in [
-        ("/decal/image", &["png"][..]),
-        ("/environment/hdri_path", &["hdr", "exr", "png"][..]),
+    use crate::assets::Image;
+    for (path, kind) in [
+        ("/decal/image", Image::Mural),
+        ("/environment/hdri_path", Image::Sky),
     ] {
         if let Some(value) = command.pointer_mut(path).filter(|v| v.is_string()) {
-            *value = crate::asset_path(root, value.as_str().unwrap(), extensions)
-                .map_err(|cause| {
-                    diagnostic::field(
-                        "asset.path",
-                        path,
-                        cause.to_string(),
-                        "Use an existing regular image under the MCP root; no links or traversal.",
-                    )
-                })?
-                .into();
+            *value = kind.resolve(root, value.as_str().unwrap(), path)?.into();
         }
     }
     Ok(())
