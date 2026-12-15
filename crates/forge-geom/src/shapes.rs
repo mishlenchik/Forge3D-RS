@@ -318,6 +318,45 @@ fn sweep(profile: &[Vec2], path: &[Vec3], width: Option<Vec3>) -> Result<Mesh> {
         "invalid sweep profile or path",
     )?;
     budget(profile.len(), path.len())?;
+    let mut rings = Vec::with_capacity(path.len());
+    sweep_frames(path, width, |_, frame| {
+        rings.push(profile.iter().map(|&q| frame.at(q)).collect());
+    })?;
+    loft(&rings)
+}
+
+struct SweepFrame {
+    center: Vec3,
+    u: Vec3,
+    v: Vec3,
+}
+impl SweepFrame {
+    fn at(&self, q: Vec2) -> Vec3 {
+        self.center + q.x * self.u + q.y * self.v
+    }
+}
+
+/// Only an end cap can exceed the ear-clipping limit. Check the actual
+/// transported f32 cross-section, not just its authored 2D outline.
+pub(super) fn exceeds_sweep_budget(profile: &[Vec2], path: &[Vec3]) -> bool {
+    if profile.len() <= topology::MAX_CLIP_CORNERS || path.len() < 2 {
+        return false;
+    }
+    let mut over = false;
+    let valid = sweep_frames(path, None, |i, frame| {
+        if i == 0 || i + 1 == path.len() {
+            over |= topology::exceeds_cap_budget(profile.len(), i == 0, |j| frame.at(profile[j]));
+        }
+    });
+    // A reversal is still a path failure, not a cap diagnosis.
+    valid.is_ok() && over
+}
+
+fn sweep_frames(
+    path: &[Vec3],
+    width: Option<Vec3>,
+    mut visit: impl FnMut(usize, SweepFrame),
+) -> Result<()> {
     let directions: Vec<_> = path
         .windows(2)
         .map(|p| (p[1] - p[0]).normalize_or_zero())
@@ -337,7 +376,6 @@ fn sweep(profile: &[Vec2], path: &[Vec3], width: Option<Vec3>) -> Result<Mesh> {
             .try_normalize()
             .ok_or_else(|| ForgeError("ribbon width axis parallel to tangent".into()))?;
     }
-    let mut rings = Vec::new();
     // Parallel transport avoids arbitrary profile flips near vertical tangents.
     for (i, &p) in path.iter().enumerate() {
         let d = (directions[i.saturating_sub(1)] + directions[i.min(directions.len() - 1)])
@@ -346,10 +384,10 @@ fn sweep(profile: &[Vec2], path: &[Vec3], width: Option<Vec3>) -> Result<Mesh> {
         u = Quat::from_rotation_arc(last, d) * u;
         u = (u - u.dot(d) * d).normalize();
         let v = d.cross(u);
-        rings.push(profile.iter().map(|q| p + q.x * u + q.y * v).collect());
+        visit(i, SweepFrame { center: p, u, v });
         last = d;
     }
-    loft(&rings)
+    Ok(())
 }
 fn ico(radius: f32, subdivisions: u32) -> Result<Mesh> {
     check(

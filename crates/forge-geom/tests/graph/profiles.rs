@@ -141,3 +141,84 @@ fn angled_concave_sections_keep_volume_and_implicit_closure() {
         }
     }
 }
+
+fn cap_points(n: usize, cog: bool) -> Vec<forge_core::Vec2> {
+    (0..n)
+        .map(|i| {
+            let angle = std::f64::consts::TAU * i as f64 / n as f64;
+            let r = if cog && i % 4 < 2 { 0.9 } else { 1.0 };
+            forge_core::Vec2::new((r * angle.cos()) as f32, (r * angle.sin()) as f32)
+        })
+        .collect()
+}
+
+#[test]
+fn only_oversized_clipped_sweep_caps_consume_the_ear_budget() {
+    use forge_core::Vec3;
+    let path = vec![Vec3::ZERO, Vec3::new(0.1, 3., 1.), Vec3::new(0.2, 6., 3.)];
+    let shape = Primitive::Sweep {
+        profile: cap_points(4100, true),
+        path: path.clone(),
+    };
+    let issue = shape.preflight_detailed().unwrap_err();
+    assert_eq!(issue, shape.evaluate_detailed().unwrap_err());
+    assert_eq!(
+        (issue.code, issue.path.as_str()),
+        ("primitive.clip_limit", "/profile")
+    );
+    assert_eq!((issue.requested, issue.limit), (Some(4100), Some(4096)));
+    let graph = GeoNodeGraph {
+        nodes: vec![forge_geom::GeoNode::Primitive { primitive: shape }],
+        output: 0,
+    };
+    let err = graph.preflight_detailed().unwrap_err();
+    assert_eq!(
+        (err.code, err.path.as_str()),
+        ("graph.clip_limit", "/nodes/0/primitive/profile")
+    );
+    let exact = Primitive::Sweep {
+        profile: cap_points(4096, true),
+        path,
+    };
+    exact.preflight_detailed().unwrap();
+    let longer = Primitive::Sweep {
+        profile: cap_points(4100, false),
+        path: vec![Vec3::ZERO, Vec3::Z],
+    };
+    let estimate = longer.preflight_detailed().unwrap();
+    let result = longer.evaluate_detailed().unwrap();
+    assert_eq!(estimate.triangles.min, result.triangle_count() as u64);
+    assert!(is_watertight(&result));
+}
+
+#[test]
+fn loft_reports_the_offending_end_not_an_unclipped_middle_ring() {
+    let ring = |height, cog| {
+        cap_points(4100, cog)
+            .into_iter()
+            .map(|v| v.extend(height))
+            .collect::<Vec<_>>()
+    };
+    let profiles = vec![ring(0., false), ring(1., true), ring(2., false)];
+    Primitive::Loft {
+        profiles: profiles.clone(),
+    }
+    .preflight_detailed()
+    .unwrap();
+    for end in [0, 2] {
+        let mut p = profiles.clone();
+        p[end] = ring(end as f32, true);
+        let shape = Primitive::Loft {
+            profiles: p.clone(),
+        };
+        let issue = shape.preflight_detailed().unwrap_err();
+        assert_eq!(issue.path, format!("/profiles/{end}"));
+        let graph = GeoNodeGraph {
+            nodes: vec![forge_geom::GeoNode::Loft { profiles: p }],
+            output: 0,
+        };
+        let err = graph.preflight_detailed().unwrap_err();
+        assert_eq!(err.code, "graph.clip_limit");
+        assert_eq!(err.path, format!("/nodes/0/profiles/{end}"));
+    }
+}

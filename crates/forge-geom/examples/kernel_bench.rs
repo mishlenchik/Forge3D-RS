@@ -3,7 +3,7 @@
 use forge_core::{
     AnimationCurve, AnimationCurveBinding, AnimationCurveChannel, Axis3, Bone, BonePose,
     CurveInterpolation, CurveKey, IkChain, Mesh, Part, PhysicsSimConfig, Quat, Scene, SceneBody,
-    SceneBodyKind, Skeleton, Transform, Vec3,
+    SceneBodyKind, Skeleton, Transform, Vec2, Vec3,
 };
 use forge_geom::{
     diagnostics, evaluate_fcurve, preflight_scene_motion, primitive, simulate_scene_bodies,
@@ -236,8 +236,35 @@ fn audit() -> forge_core::Result<()> {
     run("empty-streets", &scene, 24_576)
 }
 
+fn cap() -> Result<(), Box<dyn std::error::Error>> {
+    const POINTS: usize = 4096;
+    let profile = (0..POINTS)
+        .map(|i| {
+            let a = std::f64::consts::TAU * i as f64 / POINTS as f64;
+            let radius = if i % 4 < 2 { 1.0 } else { 0.9 };
+            Vec2::new((radius * a.cos()) as f32, (radius * a.sin()) as f32)
+        })
+        .collect();
+    let p = Primitive::Sweep {
+        profile,
+        path: vec![Vec3::ZERO, Vec3::Z],
+    };
+    let start = Instant::now();
+    let m = p.evaluate_detailed()?;
+    let ms = start.elapsed().as_secs_f64() * 1000.;
+    assert_eq!(m.triangle_count(), 4 * POINTS - 4);
+    assert!(forge_geom::is_watertight(&m));
+    assert_eq!(m, p.evaluate_detailed()?);
+    println!(
+        "sweep samples={POINTS} triangles={} build_ms={ms:.3} replay=exact",
+        m.triangle_count()
+    );
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     audit()?;
+    cap()?;
     let graph = city();
     let json = serde_json::to_string(&graph)?;
     let start = Instant::now();

@@ -62,6 +62,13 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   open. Reject crossings, reversals along the same edge and duplicate
   samples before building faces; a topologically closed star can still
   self-intersect. Check finite edges in 3D, not just their projection.
+  Concave or collinear caps require ear clipping. From 256 corners a
+  double-precision spatial index and blocker notifications preserve the
+  first-valid-ear order without rescanning the entire ring at every step.
+  Caps requiring clipping are limited to 4,096 points; strictly convex
+  caps and interior loft rings do not use this budget. Preflight reports
+  `primitive.clip_limit` or `graph.clip_limit` on the offending `profile`
+  or `profiles/<index>`, not on the sweep path.
   A per-profile CPU budget of 16 million broad-phase visits covers all
   rings of a single loft. This does not test distant parts of a sweep or
   different rings against each other for global self-intersection.
@@ -194,8 +201,8 @@ cargo run --release --locked -p forge-geom --example kernel_bench
 cargo run --release --locked -p forge-geom --example meshlet_bench -- 1024
 ```
 
-The first example measures graph replay, pinned cloth, 4,096-key playback
-and shared-joint IK.
+The first example measures contact diagnostics, a 4,096-point cog sweep,
+graph replay, pinned cloth, 4,096-key playback and shared-joint IK.
 The second builds 2,097,152 terrain triangles and measures preprocessing and
 cut selection separately. Neither measures drawing, GPU frame rate, export,
 or CLI cold start. Record those separately on the target machine.

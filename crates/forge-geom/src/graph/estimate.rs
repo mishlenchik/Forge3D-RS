@@ -345,6 +345,7 @@ impl At {
                 "graph.profile_vertex" => "primitive.profile_vertex",
                 "graph.profile_budget" => "primitive.profile_budget",
                 "graph.profile_limit" => "primitive.profile_limit",
+                "graph.clip_limit" => "primitive.clip_limit",
                 "graph.vertex_limit" => "primitive.vertex_limit",
                 "graph.face_limit" => "primitive.face_limit",
                 "graph.corner_limit" => "primitive.corner_limit",
