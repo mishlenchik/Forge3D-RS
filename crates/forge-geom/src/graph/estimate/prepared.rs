@@ -3,7 +3,9 @@
 //! may construct transient positions, not a published mesh.
 mod clearance;
 use super::{At, CountBounds, Forecast, MeshEstimate, VERTICES};
-use crate::{operators, pair, topology, HalfEdgeMesh, KernelDiagnostic, Modifier};
+use crate::{
+    graph::TriangleLimit, operators, pair, topology, HalfEdgeMesh, KernelDiagnostic, Modifier,
+};
 use forge_core::{ForgeError, Mesh};
 use std::collections::{btree_map::Entry, BTreeMap};
 
@@ -23,7 +25,15 @@ impl Modifier {
     /// Build a new mesh and locate errors relative to this modifier. The
     /// empty pointer denotes the whole operation (e.g. unsuitable input).
     pub fn evaluate_detailed(&self, mesh: &Mesh) -> Forecast<Mesh> {
-        At::Modifier.execute_modifier(mesh, self)
+        self.evaluate_bounded(mesh, u64::MAX)
+    }
+
+    /// Enforce an inclusive result limit. The input does not count toward
+    /// this allowance. Check the topology-refined minimum before building
+    /// the result and verify its triangle count after clipping and welding.
+    pub fn evaluate_bounded(&self, mesh: &Mesh, max_triangles: u64) -> Forecast<Mesh> {
+        let limit = TriangleLimit(max_triangles);
+        limit.finish(At::Modifier.execute_modifier(mesh, self, limit)?)
     }
 }
 
@@ -111,7 +121,12 @@ impl At {
         Ok((top, self.bounded(result, "/modifier")?))
     }
 
-    pub(in crate::graph) fn execute_modifier(&self, mesh: &Mesh, op: &Modifier) -> Forecast<Mesh> {
+    pub(in crate::graph) fn execute_modifier(
+        &self,
+        mesh: &Mesh,
+        op: &Modifier,
+        limit: TriangleLimit,
+    ) -> Forecast<Mesh> {
         use Modifier::*;
         if matches!(
             op,
@@ -121,7 +136,7 @@ impl At {
             // Don't build a second topology for a successful command.
             topology::check_mesh(mesh).map_err(|e| self.input_problem(e))?;
             let output = self.modifier(MeshEstimate::measured(mesh), op)?;
-            self.bounded(output, "/modifier")?;
+            limit.before(self.bounded(output, "/modifier")?)?;
             return operators::apply_modifier(mesh, op).map_err(|cause| {
                 if let Err(e) = HalfEdgeMesh::new(mesh) {
                     self.input_problem(e)
@@ -130,7 +145,8 @@ impl At {
                 }
             });
         }
-        let (top, _) = self.prepare(mesh, op)?;
+        let (top, refined) = self.prepare(mesh, op)?;
+        limit.before(refined)?;
         // Successful builds already checked directions while placing
         // corners. Revisit only rejected edits to derive a repair.
         operators::apply_topological(mesh, &top, op).map_err(|cause| {
