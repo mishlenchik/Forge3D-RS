@@ -539,6 +539,8 @@ pub enum McpToolsetProfile {
     Paint,
     RigAnim,
     RenderQa,
+    /// Opt-in, low-context discovery; existing clients still start in Core.
+    Compact,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -563,6 +565,32 @@ pub struct NextActionProposal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_toolset_is_explicit_and_keeps_existing_wire_names() {
+        use McpToolsetProfile::*;
+        assert_eq!(McpToolsetProfile::default(), Core);
+        for (profile, name) in [
+            (Core, "core"),
+            (Sculpt, "sculpt"),
+            (Paint, "paint"),
+            (RigAnim, "rig_anim"),
+            (RenderQa, "render_qa"),
+            (Compact, "compact"),
+        ] {
+            let json = serde_json::to_string(&profile).unwrap();
+            assert_eq!(json, format!("\"{name}\""));
+            assert_eq!(
+                serde_json::from_str::<McpToolsetProfile>(&json).unwrap(),
+                profile
+            );
+            assert_eq!(
+                serde_yaml::from_str::<McpToolsetProfile>(name).unwrap(),
+                profile
+            );
+        }
+        assert!(serde_json::from_str::<McpToolsetProfile>(r#""unknown""#).is_err());
+    }
 
     #[test]
     fn all_stage6_contracts_have_owned_serde_schemas() {
