@@ -459,7 +459,7 @@ fn skinning_schema() -> Value {
     enum_of(&["linear_blend", "dual_quaternion"])
 }
 
-fn integer_range(lo: u32, hi: u32) -> Value {
+pub(crate) fn integer_range(lo: u32, hi: u32) -> Value {
     object([
         ("type", text("integer")),
         ("minimum", lo.into()),
@@ -1072,6 +1072,17 @@ fn run_recording(
             None => json!({"operation":name}),
         });
     }
+    if matches!(name, "render_painted_preview" | "render_animation_strip") {
+        for key in ["width", "height"] {
+            preview::number_option(&args, key).map_err(|issue| issue.operation(name))?;
+        }
+        return if name == "render_painted_preview" {
+            crate::studio::render_paint(args, &mut session.studio, root)
+        } else {
+            crate::studio::strip(args, session, root)
+        }
+        .map_err(|issue| issue.operation(name));
+    }
     if matches!(name, "render_preview" | "render_closeup") {
         return preview::run(name == "render_closeup", args, session, root, recorder)
             .map_err(|e| e.operation(name));
@@ -1110,10 +1121,8 @@ fn run_other(name: &str, args: Value, session: &mut Session, root: &Path) -> Res
         | "auto_retopology"
         | "paint_stroke_3d"
         | "set_paint_layer"
-        | "render_painted_preview"
         | "export_painted_glb"
-        | "set_animation_curves"
-        | "render_animation_strip" => crate::studio::run(name, args, session, root),
+        | "set_animation_curves" => crate::studio::run(name, args, session, root),
         "uv_unwrap" => crate::uv::unwrap(args, session, root),
         "bake_pbr_maps" => crate::uv::bake(args, session, root),
         "rig_auto_bind" => {

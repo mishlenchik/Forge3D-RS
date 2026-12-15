@@ -1,15 +1,17 @@
 //! Lazy studio tool definitions, actual native GLB state, and deterministic
 //! next calls. A separate editable archive preserves glTF channels and weights.
 use crate::{
+    diagnostic::{field, DiagnosticResult},
     err,
-    mcp::{enum_of, output_path, schema, string, tool, visible_tool},
-    qa, transaction, uv, validate_dimensions, Session,
+    mcp::{enum_of, integer_range, output_path, schema, string, tool, visible_tool},
+    qa, transaction, uv, Session,
 };
 use forge_core::{
     AuthoredCurveClip, BakedPbr, CurveInterpolation, FloorContactConstraint, McpToolsetProfile,
     NextActionProposal, PaintLayer3D, PaintStroke3D, Result, RetopoConfig, Scene, Vec3,
 };
 use forge_io::{AnimatedGlb, EditablePaint, PaintLayerImage, TexturedPbrGlb, TexturedPbrPose};
+use forge_render::RenderOptions;
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 use std::{path::Path, sync::Arc};
@@ -56,8 +58,9 @@ fn box_schema() -> Value {
     json!({"type":"object","properties":{},"required":[],"additionalProperties":true})
 }
 
-fn dimensions() -> Value {
-    json!({"type":"integer","minimum":64,"maximum":1600})
+fn strip_size() -> Value {
+    let [min, max] = RenderOptions::STRIP_SIDE;
+    integer_range(min, max)
 }
 
 pub(crate) fn append_schemas(profile: McpToolsetProfile, items: &mut Vec<Value>) {
@@ -82,9 +85,11 @@ pub(crate) fn append_schemas(profile: McpToolsetProfile, items: &mut Vec<Value>)
     }),&["layer"]);
     add!(
         "render_painted_preview",
-        "Render the actual composited PBR map with optional clip/time posing, no screen or window.",
+        "Render the composited PBR map at ≥640×480, maximum 4096 per side / 12 MP. Optional clip and time in seconds.",
         json!({
-            "path":string(),"pose":box_schema(),"width":dimensions(),"height":dimensions(),"strict_rtx":{"type":"boolean"}
+            "path":string(),"pose":schema(json!({"clip":string(),"time_seconds":{"type":"number","minimum":0}}),&["clip","time_seconds"]),
+            "width":integer_range(RenderOptions::SHEET_MIN_SIZE[0],RenderOptions::PREVIEW_MAX_SIDE),
+            "height":integer_range(RenderOptions::SHEET_MIN_SIZE[1],RenderOptions::PREVIEW_MAX_SIDE),"strict_rtx":{"type":"boolean"}
         }),
         &["path"]
     );
@@ -92,10 +97,11 @@ pub(crate) fn append_schemas(profile: McpToolsetProfile, items: &mut Vec<Value>)
     add!("set_animation_curves","Store a typed curve clip and optional Z-up floor contacts. Each target must exist in the active rig. Render a Stepped strip before Bezier edits.",json!({
         "clip":box_schema(),"contacts":{"type":"array","maxItems":16,"items":box_schema()}
     }),&["clip"]);
-    add!("render_animation_strip","Sample a real imported or newly authored clip at 2–12 ordered times, then render an AgX diagnostic contact sheet. Optional frame sequence.",json!({
+    let [min_samples, max_samples] = RenderOptions::STRIP_FRAMES;
+    add!("render_animation_strip","2–12 strictly increasing clip times in seconds. Each frame is 96–1600 px per side; total at most 30 MP. Optional PNG sequence.",json!({
         "path":string(),"clip":string(),"source":enum_of(&["imported","authored"]),
-        "times_s":{"type":"array","minItems":2,"maxItems":12,"items":{"type":"number"}},
-        "width":dimensions(),"height":dimensions(),"include_frames":{"type":"boolean"},"strict_rtx":{"type":"boolean"}
+        "times_s":{"type":"array","minItems":min_samples,"maxItems":max_samples,"uniqueItems":true,"items":{"type":"number","minimum":0}},
+        "width":strip_size(),"height":strip_size(),"include_frames":{"type":"boolean"},"strict_rtx":{"type":"boolean"}
     }),&["path","times_s"]);
 }
 
@@ -387,12 +393,27 @@ struct PaintedPreview {
     #[serde(default)]
     strict_rtx: bool,
 }
-fn render_paint(args: Value, s: &mut StudioState, root: &Path) -> Result<Value> {
+pub(crate) fn render_paint(
+    args: Value,
+    s: &mut StudioState,
+    root: &Path,
+) -> DiagnosticResult<Value> {
     let p: PaintedPreview = data(args)?;
-    let dest = uv::checked_new_output(root, &p.path, "png")?;
     let width = p.width.unwrap_or(1024);
     let height = p.height.unwrap_or(768);
-    validate_dimensions(width, height)?;
+    RenderOptions { width, height }.preview_samples(false, None)?;
+    if p.pose
+        .as_ref()
+        .is_some_and(|pose| !pose.time_seconds.is_finite() || pose.time_seconds < 0.)
+    {
+        return Err(field(
+            "render.pose_time",
+            "/pose/time_seconds",
+            "invalid clip time",
+            "Use finite, nonnegative seconds inside the selected clip.",
+        ));
+    }
+    let dest = uv::checked_new_output(root, &p.path, "png")?;
     let asset = active_archive(s)?;
     let (scene, tangents) = asset.viewport_frame(p.pose.as_ref())?;
     let state = prepare_paint(s)?;
@@ -514,24 +535,46 @@ struct StripArgs {
     #[serde(default)]
     strict_rtx: bool,
 }
-fn strip(args: Value, session: &mut Session, root: &Path) -> Result<Value> {
-    let p: StripArgs = data(args)?;
-    if !(2..=12).contains(&p.times_s.len())
-        || p.times_s.iter().any(|v| !v.is_finite() || *v < 0.)
-        || p.times_s.windows(2).any(|w| w[0] >= w[1])
+fn frame_interval(times: &[f32], start: f32, end: f32) -> DiagnosticResult<()> {
+    if let Some((index, _)) = times
+        .iter()
+        .enumerate()
+        .find(|(_, t)| !(start..=end).contains(*t))
     {
-        return Err(err(
-            "supply 2–12 strictly increasing finite nonnegative frame times",
+        return Err(field(
+            "render.clip_time",
+            format!("/times_s/{index}"),
+            format!("sample lies outside the selected clip ({start}..={end} s)"),
+            "Use ordered times within this interval. No poses were sampled.",
         ));
+    }
+    Ok(())
+}
+
+pub(crate) fn strip(args: Value, session: &mut Session, root: &Path) -> DiagnosticResult<Value> {
+    let p: StripArgs = data(args)?;
+    let size = (p.width.unwrap_or(512), p.height.unwrap_or(384));
+    RenderOptions {
+        width: size.0,
+        height: size.1,
+    }
+    .preview_strip(p.times_s.len())?;
+    for (index, &time) in p.times_s.iter().enumerate() {
+        if !time.is_finite() || time < 0. || (index > 0 && p.times_s[index - 1] >= time) {
+            return Err(field("render.strip_time",format!("/times_s/{index}"),
+                "strip times must be finite, nonnegative and strictly increasing",
+                "Use seconds, not frame numbers. Adjacent times must remain distinct at f32 precision."));
+        }
     }
     let dest = uv::checked_new_output(root, &p.path, "png")?;
     let frame_dir = dest.with_extension("frames");
     if p.include_frames && frame_dir.symlink_metadata().is_ok() {
-        return Err(err("choose an unused output frame sequence name"));
-    }
-    let size = (p.width.unwrap_or(512), p.height.unwrap_or(384));
-    if !(96..=1600).contains(&size.0) || !(96..=1600).contains(&size.1) {
-        return Err(err("per-frame dimensions must be 96–1600 pixels"));
+        return Err(field(
+            "render.frame_directory",
+            "/path",
+            "frame sequence name is already used",
+            "Choose an unused output base name, or omit include_frames.",
+        ));
     }
     let (clip, frames) = match p.source {
         StripSource::Authored => {
@@ -540,13 +583,15 @@ fn strip(args: Value, session: &mut Session, root: &Path) -> Result<Value> {
                 .authored
                 .as_ref()
                 .ok_or_else(|| err("call set_animation_curves first"))?;
-            if p.clip.as_ref().is_some_and(|n| n != &auth.clip.name)
-                || p.times_s.iter().any(|t| *t > auth.clip.duration_s)
-            {
-                return Err(err(
-                    "name the current authored clip and sample within its duration",
+            if p.clip.as_ref().is_some_and(|n| n != &auth.clip.name) {
+                return Err(field(
+                    "render.clip_name",
+                    "/clip",
+                    "unknown authored clip",
+                    "Omit clip to sample the current authored clip.",
                 ));
             }
+            frame_interval(&p.times_s, 0., auth.clip.duration_s)?;
             (
                 auth.clip.name.clone(),
                 with_rig(session, |doc| {
@@ -577,15 +622,15 @@ fn strip(args: Value, session: &mut Session, root: &Path) -> Result<Value> {
                         None
                     }
                 })
-                .ok_or_else(|| err("name a known imported clip"))?;
-            if p.times_s
-                .iter()
-                .any(|t| *t < clip.start_seconds || *t > clip.end_seconds)
-            {
-                return Err(err(
-                    "sample within the imported clip's verified time interval",
-                ));
-            }
+                .ok_or_else(|| {
+                    field(
+                        "render.clip_name",
+                        "/clip",
+                        "unknown imported clip",
+                        "Name an existing imported clip or omit clip to use the first.",
+                    )
+                })?;
+            frame_interval(&p.times_s, clip.start_seconds, clip.end_seconds)?;
             let scenes = p
                 .times_s
                 .iter()
@@ -601,6 +646,10 @@ fn strip(args: Value, session: &mut Session, root: &Path) -> Result<Value> {
             (clip.name.clone(), scenes)
         }
     };
+    let floor_minima_m = frames
+        .iter()
+        .map(|f| transaction::ground_minima(f).map(|m| m.values().copied().reduce(f32::min)))
+        .collect::<Result<Vec<_>>>()?;
     let stage = uv::OutputStage::new(root)?;
     let staged = stage.0.join("strip.png");
     let report =
@@ -620,15 +669,11 @@ fn strip(args: Value, session: &mut Session, root: &Path) -> Result<Value> {
         if p.include_frames {
             let _ = std::fs::remove_dir(&frame_dir);
         }
-        return Err(e);
+        return Err(e.into());
     }
     session.studio.last_strip = Some(clip.clone());
-    let floor_minima_m = frames
-        .iter()
-        .map(|f| transaction::ground_minima(f).map(|m| m.values().copied().reduce(f32::min)))
-        .collect::<Result<Vec<_>>>()?;
     Ok(
-        json!({"path":p.path,"clip":clip,"times_s":p.times_s,"frame_count":frames.len(),
+        json!({"path":p.path,"clip":clip,"times_s":p.times_s,"frame_count":frames.len(),"frame":[size.0,size.1],
         "adapter":report.adapter,"frame_ms":report.frame_ms,"total_ms":report.total_ms,
         "floor_minimum_engine_y_m":floor_minima_m,"sequence_written":p.include_frames}),
     )
@@ -681,10 +726,8 @@ pub(crate) fn run(name: &str, args: Value, session: &mut Session, root: &Path) -
                 p.strict_rtx,
             )
         }
-        "render_painted_preview" => render_paint(args, &mut session.studio, root),
         "export_painted_glb" => export(args, &session.studio, root),
         "set_animation_curves" => set_curves(args, session),
-        "render_animation_strip" => strip(args, session, root),
         _ => Err(err("unknown studio command")),
     }
 }

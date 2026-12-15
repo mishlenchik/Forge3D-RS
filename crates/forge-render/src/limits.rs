@@ -103,6 +103,68 @@ impl RenderOptions {
         } else {
             return Ok(target);
         };
+        Err(self.fit(issue, [min_w, min_h], max_side, budget))
+    }
+
+    /// Allowed per-frame extent and sample count of an MCP motion strip.
+    pub const STRIP_SIDE: [u32; 2] = [96, 1600];
+    pub const STRIP_FRAMES: [usize; 2] = [2, 12];
+
+    /// Check a whole motion request before evaluating any poses.
+    pub fn preview_strip(self, frames: usize) -> Result<(), KernelDiagnostic> {
+        self.strip_bounds(frames, Self::STRIP_FRAMES, Self::STRIP_SIDE[1])
+    }
+
+    pub(super) fn strip_bounds(
+        self,
+        frames: usize,
+        [min_frames, max_frames]: [usize; 2],
+        max_side: u32,
+    ) -> Result<(), KernelDiagnostic> {
+        const STRIP_PIXELS: u64 = 30_000_000;
+        if !(min_frames..=max_frames).contains(&frames) {
+            return Err(KernelDiagnostic::new(
+                "render.strip_count",
+                "/times_s",
+                format!("expected {min_frames}..={max_frames} strip frames, got {frames}"),
+                "Use ordered, nonnegative sample times within the clip.",
+            ));
+        }
+        let min = Self::STRIP_SIDE[0];
+        let pixels = u64::from(self.width) * u64::from(self.height);
+        let requested = pixels.saturating_mul(frames as u64);
+        let issue = if let Some((key, n)) = [("width", self.width), ("height", self.height)]
+            .into_iter()
+            .find(|(_, n)| !(min..=max_side).contains(n))
+        {
+            KernelDiagnostic::new(
+                "render.dimension",
+                format!("/{key}"),
+                format!("strip {key} {n} is outside {min}..={max_side} pixels"),
+                "Limit the area of all frames combined to 30 MP.",
+            )
+        } else if requested > STRIP_PIXELS {
+            KernelDiagnostic::new(
+                "render.strip_budget",
+                "",
+                format!("{frames} frames exceed the shared 30 MP strip budget"),
+                "Reduce both frame dimensions or sample fewer times.",
+            )
+            .budget(requested, STRIP_PIXELS)
+        } else {
+            return Ok(());
+        };
+        Err(self.fit(issue, [min; 2], max_side, STRIP_PIXELS / frames as u64))
+    }
+
+    fn fit(
+        self,
+        issue: KernelDiagnostic,
+        [min_w, min_h]: [u32; 2],
+        max_side: u32,
+        budget: u64,
+    ) -> KernelDiagnostic {
+        let [w, h] = [self.width, self.height];
         // A single suggestion must clear both axis and area limits. Clamp
         // impossible axes before computing the largest proportional fit.
         let mut x = w.clamp(min_w, max_side);
@@ -126,7 +188,7 @@ impl RenderOptions {
         if y != h {
             adjusted = adjusted.suggest("/height", Integer(y as u64));
         }
-        Err(adjusted)
+        adjusted
     }
 }
 
@@ -135,6 +197,65 @@ mod tests {
     use super::*;
     fn dims(width: u32, height: u32) -> RenderOptions {
         RenderOptions { width, height }
+    }
+    #[test]
+    fn strips_share_one_pixel_budget_and_suggestions_keep_the_sample_count() {
+        assert_eq!(dims(96, 96).preview_strip(2), Ok(()));
+        assert_eq!(dims(1600, 1600).preview_strip(11), Ok(()));
+        let issue = dims(1600, 1600).preview_strip(12).unwrap_err();
+        assert_eq!(issue.code, "render.strip_budget");
+        assert_eq!(
+            (issue.requested, issue.limit),
+            (Some(30_720_000), Some(30_000_000))
+        );
+        assert_eq!(
+            dims(1600, 1600).preview_strip(13).unwrap_err().path,
+            "/times_s"
+        );
+        assert_eq!(dims(96, 96).preview_strip(0).unwrap_err().path, "/times_s");
+        let inputs = [
+            0,
+            1,
+            95,
+            96,
+            101,
+            384,
+            512,
+            1152,
+            1576,
+            1582,
+            1600,
+            1601,
+            2048,
+            u32::MAX,
+        ];
+        for n in [2, 11, 12] {
+            for width in inputs {
+                for height in inputs {
+                    let allowed = (96..=1600).contains(&width)
+                        && (96..=1600).contains(&height)
+                        && width * height * n as u32 <= 30_000_000;
+                    let result = dims(width, height).preview_strip(n);
+                    assert_eq!(result.is_ok(), allowed);
+                    if let Err(issue) = result {
+                        let mut corrected = dims(width, height);
+                        for (path, value) in *issue.suggested_values.unwrap() {
+                            let Integer(k) = value else {
+                                panic!("bad recovery type")
+                            };
+                            match path.as_str() {
+                                "/width" => corrected.width = k as u32,
+                                "/height" => corrected.height = k as u32,
+                                _ => panic!("only resolution may change"),
+                            }
+                        }
+                        assert_eq!(corrected.preview_strip(n), Ok(()));
+                    }
+                }
+            }
+        }
+        assert_eq!(dims(2048, 2048).strip_bounds(7, [1, 48], 2048), Ok(()));
+        assert!(dims(2048, 2048).strip_bounds(8, [1, 48], 2048).is_err());
     }
     #[test]
     fn beauty_and_sheet_extents_are_different_and_never_expand_existing_upper_bounds() {

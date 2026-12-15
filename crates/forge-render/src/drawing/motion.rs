@@ -24,15 +24,9 @@ pub fn render_animation_strip(
     strict_rtx: bool,
 ) -> Result<StripReport> {
     let start = Instant::now();
-    if !(1..=48).contains(&frames.len())
-        || !(96..=2048).contains(&width)
-        || !(96..=2048).contains(&height)
-        || width * height * frames.len() as u32 > 30_000_000
-    {
-        return Err(ForgeError(
-            "strip requires 1..48 samples of 96..2048px, 30 megapixels maximum".into(),
-        ));
-    }
+    RenderOptions { width, height }
+        .strip_bounds(frames.len(), [1, 48], 2048)
+        .map_err(|issue| ForgeError(issue.to_string()))?;
     let bounds = frames
         .iter()
         .map(|f| f.bounds()?.ok_or_else(|| ForgeError("empty pose".into())))
@@ -95,14 +89,26 @@ pub fn render_animation_strip(
     } else {
         "MOTION    /    SEQUENCE"
     };
-    let text = canvas.fit(title, 32. * u, canvas.width as f32 * 0.6);
-    canvas.label(Vec2::new(26., 53.) * u, &text, 32. * u, WHITE);
-    if canvas.width as f32 > 900. * u {
-        let note = if proof {
-            "STEPPED    /    BEZIER                      24 FPS       +       SOLE TRACK"
-        } else {
-            "SHARED CAMERA       /       LOWER BOUND TRACK"
-        };
+    // Shorten the heading, never the frame numbers. Narrow strips should
+    // not end up with a stranded slash or an ellipsis for every panel.
+    let full = canvas.measure(title, 32. * u);
+    let title = if full + 50. * u <= canvas.width as f32 {
+        title
+    } else if proof {
+        "KESTREL"
+    } else {
+        "MOTION"
+    };
+    canvas.label(Vec2::new(26., 53.) * u, title, 32. * u, WHITE);
+    let note = if proof {
+        "STEPPED    /    BEZIER                      24 FPS       +       SOLE TRACK"
+    } else {
+        "SHARED CAMERA       /       LOWER BOUND TRACK"
+    };
+    if canvas.width as f32 > 900. * u
+        && canvas.measure(title, 32. * u) + canvas.measure(note, 20. * u) + 74. * u
+            <= canvas.width as f32
+    {
         canvas.label(
             Vec2::new(
                 canvas.width as f32 - canvas.measure(note, 20. * u) - 24. * u,
@@ -191,19 +197,20 @@ pub fn render_animation_strip(
         let strip = origin + Vec2::Y * h as f32;
         canvas.rect(strip, Vec2::new(w as f32, label as f32), [28, 35, 45]);
         canvas.rect(strip, Vec2::new(5. * u, label as f32), ink);
-        let note = if planted && proof {
-            "LOCK   0 mm".to_string()
-        } else {
-            format!("+{:.0} mm", lift * 1000.)
-        };
-        let heading = if proof {
-            scene.name.trim_start_matches("KESTREL / ").to_string()
-        } else {
-            format!("FRAME   {:02}", i + 1)
-        };
+        let (heading, note) = caption(
+            &canvas,
+            w as f32,
+            u,
+            if proof {
+                Some(scene.name.trim_start_matches("KESTREL / "))
+            } else {
+                None
+            },
+            i + 1,
+            lift,
+        );
         let note_w = canvas.measure(&note, 20. * u);
-        let trimmed = canvas.fit(&heading, 22. * u, w as f32 - note_w - u * 60.);
-        canvas.label(strip + Vec2::new(20., 32.) * u, &trimmed, 22. * u, WHITE);
+        canvas.label(strip + Vec2::new(20., 32.) * u, &heading, 22. * u, WHITE);
         canvas.label(
             strip + Vec2::new(w as f32 - 16. * u - note_w, 32. * u),
             &note,
@@ -224,4 +231,67 @@ pub fn render_animation_strip(
         frame_ms: times,
         total_ms: start.elapsed().as_secs_f64() * 1000.,
     })
+}
+
+fn caption(
+    canvas: &Canvas,
+    w: f32,
+    u: f32,
+    pose: Option<&str>,
+    number: usize,
+    lift: f32,
+) -> (String, String) {
+    let mut note = if pose.is_some() && lift.abs() < 1e-4 {
+        "LOCK   0 mm".to_owned()
+    } else {
+        format!("+{:.0} mm", lift * 1000.)
+    };
+    let mut heading = pose.map_or_else(
+        || format!("FRAME   {number:02}"),
+        |name| canvas.fit(name, 22. * u, w),
+    );
+    let fits = |left: &str, right: &str| {
+        canvas.measure(left, 22. * u) + canvas.measure(right, 20. * u) + 60. * u <= w
+    };
+    if !fits(&heading, &note) || heading.ends_with('…') {
+        heading = format!("#{number:02}");
+        if !fits(&heading, &note) {
+            note = if lift.abs() < 1e-4 {
+                "+0 mm".to_owned()
+            } else {
+                format!("+{lift:.0e} m")
+            };
+        }
+    }
+    (heading, note)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiny_strips_identify_each_frame_even_when_lift_needs_a_compact_unit() {
+        let canvas = Canvas {
+            font: FontRef::try_from_slice(include_bytes!("../../assets/LiberationSans-Bold.ttf"))
+                .unwrap(),
+            width: 96,
+            height: 96,
+            pixels: vec![],
+        };
+        for n in 1..=48 {
+            for lift in [0., 0.001, 0.5, 1.024, 30., 1600., 1e12] {
+                let (left, right) = caption(&canvas, 96., 0.55, None, n, lift);
+                assert!(left.ends_with(&format!("{n:02}")));
+                assert!(!left.contains('…'));
+                assert!(
+                    canvas.measure(&left, 22. * 0.55)
+                        + canvas.measure(&right, 20. * 0.55)
+                        + 46. * 0.55
+                        <= 96.,
+                    "{left} {right}"
+                );
+            }
+        }
+    }
 }

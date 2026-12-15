@@ -41,7 +41,7 @@ pub(super) fn closeup_schema() -> Value {
         &["path", "target"],
     )
 }
-fn number_option(args: &Value, key: &str) -> DiagnosticResult<Option<u32>> {
+pub(super) fn number_option(args: &Value, key: &str) -> DiagnosticResult<Option<u32>> {
     args.get(key)
         .map(|v| {
             v.as_u64()

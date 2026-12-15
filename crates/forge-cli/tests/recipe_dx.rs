@@ -770,7 +770,18 @@ impl RpcClient {
         writer.flush().unwrap();
         let mut line = String::new();
         assert_ne!(self.output.read_line(&mut line).unwrap(), 0);
-        let reply: Value = serde_json::from_str(&line).unwrap();
+        let mut reply: Value = serde_json::from_str(&line).unwrap();
+        // load_toolset acknowledges its request and then notifies clients.
+        // An unsolicited message is never the next tools/call result.
+        if reply.get("id").is_none() {
+            assert_eq!(
+                reply["method"], "notifications/tools/list_changed",
+                "{reply}"
+            );
+            line.clear();
+            assert_ne!(self.output.read_line(&mut line).unwrap(), 0);
+            reply = serde_json::from_str(&line).unwrap();
+        }
         assert_eq!(reply["id"], self.id);
         let result = &reply["result"];
         let structured = &result["structuredContent"];
@@ -2513,6 +2524,105 @@ fn label_part_finds_the_same_sheet_and_never_maps_a_hidden_instance_to_a_sibling
         "left",
     ]);
     assert_eq!(fs::read(&png).unwrap(), original);
+}
+
+#[test]
+fn studio_limits_and_times_fail_before_missing_assets_or_output_claims() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let result = rpc.tool("load_toolset", json!({"profile":"render_qa"}));
+    assert_eq!(result["ok"], true, "{result}");
+    let paint = "render_painted_preview";
+    let strip = "render_animation_strip";
+    fs::write(dir.0.join("reserved.png"), b"original").unwrap();
+    for (tool, args, code, pointer) in [
+        (
+            paint,
+            json!({"width":639,"height":479}),
+            "render.dimension",
+            "/width",
+        ),
+        (
+            paint,
+            json!({"width":640,"height":479}),
+            "render.dimension",
+            "/height",
+        ),
+        (
+            paint,
+            json!({"width":4096,"height":4096}),
+            "render.pixel_budget",
+            "",
+        ),
+        (
+            paint,
+            json!({"pose":{"clip":"walk","time_seconds":-1}}),
+            "render.pose_time",
+            "/pose/time_seconds",
+        ),
+        (
+            strip,
+            json!({"times_s":[0]}),
+            "render.strip_count",
+            "/times_s",
+        ),
+        (
+            strip,
+            json!({"times_s":[0,-1]}),
+            "render.strip_time",
+            "/times_s/1",
+        ),
+        (
+            strip,
+            json!({"times_s":[0,1,1.00000001]}),
+            "render.strip_time",
+            "/times_s/2",
+        ),
+        (
+            strip,
+            json!({"times_s":[0,1],"height":95}),
+            "render.dimension",
+            "/height",
+        ),
+        (
+            strip,
+            json!({"times_s":[0,1],"width":1601}),
+            "render.dimension",
+            "/width",
+        ),
+        (
+            strip,
+            json!({"times_s":[0,1,2,3,4,5,6,7,8,9,10,11],"width":1600,"height":1600}),
+            "render.strip_budget",
+            "",
+        ),
+    ] {
+        let mut request = args;
+        request["path"] = "reserved.png".into();
+        let result = rpc.tool(tool, request.clone());
+        let issue = &result["diagnostic"];
+        assert_eq!(result["ok"], false, "{result}");
+        assert_eq!(issue["op"], tool, "{result}");
+        assert_eq!(issue["code"], code, "{result}");
+        assert_eq!(issue["path"], pointer, "{result}");
+        if code == "render.strip_budget" {
+            assert_eq!(issue["requested"], 30720000);
+            assert_eq!(issue["limit"], 30000000);
+            let suggested = &issue["suggested_values"];
+            assert_eq!(suggested, &json!({"/width":1581,"/height":1581}));
+            request["width"] = suggested["/width"].clone();
+            request["height"] = suggested["/height"].clone();
+            let retry = rpc.tool(tool, request);
+            assert_eq!(retry["ok"], false);
+            assert_ne!(retry["diagnostic"]["code"], "render.strip_budget");
+        }
+    }
+    assert_eq!(fs::read(dir.0.join("reserved.png")).unwrap(), b"original");
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    assert_eq!(
+        rpc.tool("inspect_scene", json!({"view":"summary"}))["result"]["revision"],
+        0
+    );
 }
 
 #[test]
