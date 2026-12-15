@@ -1,10 +1,8 @@
 //! MCP JSON-RPC 2.0 over newline-delimited stdio.
-use crate::{diagnostic, err, rig, validate_dimensions, DiagnosticResult, Session};
+use crate::{diagnostic, err, rig, DiagnosticResult, Session};
 use forge_core::{
-    Aabb, BonePose, ForgeError, McpToolsetProfile, Result, RigDocument, SculptOverlays,
-    SculptRenderStyle, SkinningMode, SpatialQuery,
+    Aabb, BonePose, ForgeError, McpToolsetProfile, Result, RigDocument, SkinningMode, SpatialQuery,
 };
-use forge_render::RenderOptions;
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, Read, Write},
@@ -14,6 +12,7 @@ use std::{
 pub(crate) mod catalog;
 pub(crate) mod frame;
 mod inspect;
+mod preview;
 mod recipe;
 mod world;
 pub use catalog::{command_catalog, command_requests, command_schema, command_yaml};
@@ -797,11 +796,8 @@ fn tool_list(query: ToolQuery<'_>) -> Vec<Value> {
     );
     add!(
         "render_preview",
-        "Four-panel PNG with one-based label_page, or beauty=true with optional samples 1 or 4 (4x up to 3 MP). Overlays use the default diagnostic view.",
-        schema(
-            json!({"path":string(),"beauty":{"type":"boolean"},"camera":string(),"width":integer(),"height":integer(),"label_page":integer_range(1,u32::MAX),"samples":{"type":"integer","enum":[1,4]},"overlays":overlays_schema(),"use_last_section":{"type":"boolean"},"posed_rig":{"type":"boolean"}}),
-            &["path"]
-        )
+        "PNG, up to 4096 per side / 12 MP. Sheet ≥640×480 with one-based label_page; beauty=true ≥64×64 (samples 1 or 4, 4× up to 3 MP). Overlays require the default diagnostic view.",
+        preview::preview_schema(),&["path"]
     );
     add!(
         "export_model",
@@ -861,7 +857,7 @@ fn tool_list(query: ToolQuery<'_>) -> Vec<Value> {
         "Return recent geometry state deltas without making an edit.",
         schema(json!({"revision":integer()}), &["revision"])
     );
-    add!("render_closeup","Frame a part, region, joint, or last stroke; optionally compare against pre-edit geometry using exactly one camera.",schema(json!({"path":string(),"target":target_schema(),"style":style_schema(),"compare_before":{"type":"boolean"},"width":integer(),"height":integer()}),&["path","target"]));
+    add!("render_closeup","Frame a part, region, joint, or last stroke; compare using the same camera. PNG ≥640×480, up to 4096 per side / 12 MP.",preview::closeup_schema(),&["path","target"]);
     if matches!(query, ToolQuery::Profile(McpToolsetProfile::Paint)) {
         items.extend(uv_tools());
     }
@@ -961,15 +957,6 @@ fn check_destination(path: &Path) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.into()),
     }
-}
-fn opt_dim(v: &Value, k: &str, default: u32) -> Result<u32> {
-    if let Some(v) = v.get(k) {
-        return v
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .ok_or_else(|| err(format!("{k} must be an integer within u32 range")));
-    }
-    Ok(default)
 }
 fn arg_string<'a>(args: &'a Value, k: &str) -> Result<&'a str> {
     args.get(k)
@@ -1074,23 +1061,8 @@ fn run_recording(
         });
     }
     if matches!(name, "render_preview" | "render_closeup") {
-        let dest = output_path(root, arg_string(&args, "path")?, &["png"])?;
-        crate::validate_preview_destination(session.scene(), &dest)?;
-        if let Some(active) = session.active_rig.as_ref() {
-            crate::validate_preview_destination(&active.document.scene, &dest)?;
-        }
-        if name == "render_preview" {
-            let scene = if args["posed_rig"] == true {
-                &session
-                    .active_rig
-                    .as_ref()
-                    .ok_or_else(|| err("run rig_auto_bind first"))?
-                    .posed
-            } else {
-                session.scene()
-            };
-            recorder.recheck_inputs(scene)?;
-        }
+        return preview::run(name == "render_closeup", args, session, root, recorder)
+            .map_err(|e| e.operation(name));
     }
     if name == "export_model" {
         let dest = Path::new(arg_string(&args, "path")?);
@@ -1249,101 +1221,6 @@ fn run_other(name: &str, args: Value, session: &mut Session, root: &Path) -> Res
                 "shader_bindings":session.scene().shader_bindings}),
             )
         }
-        "render_preview" => {
-            let path = arg_string(&args, "path")?;
-            let dest = output_path(root, path, &["png"])?;
-            let mut cfg = RenderOptions::default();
-            cfg.width = opt_dim(&args, "width", cfg.width)?;
-            cfg.height = opt_dim(&args, "height", cfg.height)?;
-            validate_dimensions(cfg.width, cfg.height)?;
-            let mut overlays: SculptOverlays = args
-                .get("overlays")
-                .cloned()
-                .map(|v| {
-                    serde_json::from_value(v).map_err(|e| err(format!("invalid overlays: {e}")))
-                })
-                .transpose()?
-                .unwrap_or_default();
-            if args.get("use_last_section").and_then(Value::as_bool) == Some(true) {
-                overlays
-                    .cross_sections
-                    .extend_from_slice(session.section_polylines());
-            }
-            if overlays.cross_sections.len() > 256
-                || overlays.cross_sections.iter().map(Vec::len).sum::<usize>() > 60000
-                || !overlays.symmetry_offset.is_finite()
-                || overlays
-                    .cross_sections
-                    .iter()
-                    .flatten()
-                    .any(|p| !p.is_finite())
-            {
-                return Err(err("nonfinite or oversized diagnostic overlays"));
-            }
-            let posed_rig = args.get("posed_rig").and_then(Value::as_bool) == Some(true);
-            let target = if posed_rig {
-                &session
-                    .active_rig
-                    .as_ref()
-                    .ok_or_else(|| err("run rig_auto_bind first"))?
-                    .posed
-            } else {
-                session.scene()
-            };
-            let beauty = match args.get("beauty") {
-                None => false,
-                Some(v) => v.as_bool().ok_or_else(|| err("beauty must be a boolean"))?,
-            };
-            let camera = args
-                .get("camera")
-                .map(|_| arg_string(&args, "camera"))
-                .transpose()?;
-            let has_overlay = args.get("overlays").is_some() || args["use_last_section"] == true;
-            let page = args
-                .get("label_page")
-                .map(|v| {
-                    v.as_u64()
-                        .filter(|n| (1..=u64::from(u32::MAX)).contains(n))
-                        .map(|n| n as usize)
-                        .ok_or_else(|| err("label_page must be a positive integer"))
-                })
-                .transpose()?;
-            let samples = args
-                .get("samples")
-                .map(|v| {
-                    v.as_u64()
-                        .filter(|n| matches!(n, 1 | 4))
-                        .map(|n| n as u32)
-                        .ok_or_else(|| err("samples must be 1 or 4"))
-                })
-                .transpose()?;
-            if has_overlay && (beauty || camera.is_some() || page.is_some()) {
-                return Err(err("overlays require the default diagnostic view"));
-            }
-            if beauty && page.is_some() {
-                return Err(err("label_page requires a diagnostic sheet"));
-            }
-            if !beauty && samples.is_some() {
-                return Err(err("samples requires beauty=true"));
-            }
-            let mut report = json!({"path":path,"beauty":beauty,"camera":camera,"width":cfg.width,"height":cfg.height,"section_overlays":overlays.cross_sections.len()});
-            if beauty {
-                let (_, used) =
-                    forge_render::render_beauty_sampled(target, &dest, &cfg, camera, samples)?;
-                report["samples"] = used.into();
-            } else if has_overlay {
-                forge_render::render_diagnostic_sheet_with_overlays(
-                    target, &dest, &cfg, &overlays,
-                )?;
-            } else {
-                let page = page.unwrap_or(1);
-                let (_, pages) =
-                    forge_render::render_diagnostic_page(target, &dest, &cfg, camera, page)?;
-                report["label_page"] = page.into();
-                report["label_pages"] = pages.into();
-            }
-            Ok(report)
-        }
         "export_model" => {
             let path = arg_string(&args, "path")?;
             let rig = args.get("rig").and_then(Value::as_bool) == Some(true);
@@ -1399,35 +1276,6 @@ fn run_other(name: &str, args: Value, session: &mut Session, root: &Path) -> Res
             }
             Ok(
                 json!({"current_revision":session.revision(),"oldest_retained_revision":session.oldest_retained_revision(),"history_truncated":rev.saturating_add(1)<session.oldest_retained_revision(),"changes":session.changes_since(rev)}),
-            )
-        }
-        "render_closeup" => {
-            let path = arg_string(&args, "path")?;
-            let dest = output_path(root, path, &["png"])?;
-            let target: CloseTarget = serde_json::from_value(
-                args.get("target")
-                    .cloned()
-                    .ok_or_else(|| err("target missing"))?,
-            )
-            .map_err(|e| err(format!("invalid target: {e}")))?;
-            let style: SculptRenderStyle = args
-                .get("style")
-                .cloned()
-                .map(|v| serde_json::from_value(v).map_err(|e| err(format!("invalid style: {e}"))))
-                .transpose()?
-                .unwrap_or_default();
-            let compare = args
-                .get("compare_before")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let (aabb, before) = closeup_target(session, target, compare)?;
-            let mut cfg = RenderOptions::default();
-            cfg.width = opt_dim(&args, "width", cfg.width)?;
-            cfg.height = opt_dim(&args, "height", cfg.height)?;
-            validate_dimensions(cfg.width, cfg.height)?;
-            forge_render::render_closeup(session.scene(), before, aabb, style, &dest, &cfg)?;
-            Ok(
-                json!({"path":path,"style":style,"aabb_world_m":aabb,"compared":before.is_some(),"width":cfg.width,"height":cfg.height}),
             )
         }
         _ => Err(err(format!(

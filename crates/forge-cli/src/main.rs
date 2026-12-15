@@ -35,7 +35,7 @@ USAGE
   forge3d eval autopilot [--seed <u64>] [--trace <new.jsonl>]
   forge3d bench --help
 
-Default render: four diagnostic panels. Use --beauty for a clean frame.
+Default render: four diagnostic panels (min 640×480). Use --beauty for a clean frame (min 64×64).
 Version: forge3d --version
 ";
 
@@ -596,7 +596,20 @@ fn render(args: &[String]) -> Result<()> {
     } else if paths.len() != 2 {
         return Err(ForgeError("usage: forge3d render <scene> <output.png> [width height] [--beauty [--samples 1|4]|--diagnostic [--label-page N]] [--camera <name>]".into()));
     }
-    forge_agent::validate_dimensions(options.width, options.height)?;
+    let beauty = mode == Some("--beauty");
+    if samples.is_some() && (!beauty || native) {
+        return Err(ForgeError(
+            "--samples requires --beauty without --require-rtx4060".into(),
+        ));
+    }
+    if beauty && label_page.is_some() {
+        return Err(ForgeError(
+            "--label-page only applies to diagnostic sheets".into(),
+        ));
+    }
+    options
+        .preview_samples(beauty, samples)
+        .map_err(|issue| ForgeError(issue.to_string()))?;
     let input = Path::new(paths[0]);
     let output = Path::new(paths[1]);
     if !surface::path_is_png(output) {
@@ -610,17 +623,6 @@ fn render(args: &[String]) -> Result<()> {
         if !scene.cameras.iter().any(|c| c.name == requested) {
             return Err(ForgeError(format!("unknown camera {requested:?}")));
         }
-    }
-    let beauty = mode == Some("--beauty");
-    if samples.is_some() && (!beauty || native) {
-        return Err(ForgeError(
-            "--samples requires --beauty without --require-rtx4060".into(),
-        ));
-    }
-    if beauty && label_page.is_some() {
-        return Err(ForgeError(
-            "--label-page only applies to diagnostic sheets".into(),
-        ));
     }
     let mut report = serde_json::json!({
         "input":input, "output":output, "camera":camera, "width":options.width, "height":options.height,

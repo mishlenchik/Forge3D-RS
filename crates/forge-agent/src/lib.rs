@@ -1363,13 +1363,16 @@ pub fn write_scene_json(scene: &Scene, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Validate dimensions for legacy sheets and painted previews. For a Beauty
+/// still use `forge_render::RenderOptions::preview_samples` with beauty=true.
 pub fn validate_dimensions(w: u32, h: u32) -> Result<()> {
-    if w < 640 || h < 480 || w > 4096 || h > 4096 || w.saturating_mul(h) > 12_000_000 {
-        return Err(err(
-            "diagnostic must be at least 640×480 and at most 4096 per dimension / 12 megapixels",
-        ));
+    forge_render::RenderOptions {
+        width: w,
+        height: h,
     }
-    Ok(())
+    .preview_samples(false, None)
+    .map(|_| ())
+    .map_err(|e| err(e.to_string()))
 }
 
 #[cfg(test)]

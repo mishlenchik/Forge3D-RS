@@ -2384,6 +2384,191 @@ fn environment_and_mural_formats_fail_early_and_support_real_radiance_files() {
 }
 
 #[test]
+fn beauty_thumbnails_match_mcp_and_diagnostics_refuse_invalid_extents_without_writes() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let panel = json!({"id":"panel","primitive":{"type":"box","size":[1,1,1]},
+        "transform":{"translation":[0,0.5,0]}});
+    assert_eq!(rpc.tool("create_part", panel.clone())["ok"], true);
+    let mut command = panel;
+    command["op"] = "create_part".into();
+    let recipe = json!({"name":"Thumbnail","commands":[command]});
+    fs::write(
+        dir.0.join("small.yaml"),
+        serde_json::to_vec(&recipe).unwrap(),
+    )
+    .unwrap();
+    let info = rpc.tool("inspect_scene", json!({"view":"summary"}));
+    let sentinel = dir.0.join("original.png");
+    fs::write(&sentinel, b"preserve").unwrap();
+    let invalid = dir.fail(&["render", "missing.yaml", "original.png", "640", "400"]);
+    let stderr = String::from_utf8_lossy(&invalid.stderr);
+    assert!(
+        stderr.contains("render.dimension") && stderr.contains("/height") && stderr.contains("480"),
+        "{stderr}"
+    );
+    let invalid = dir.fail(&[
+        "render",
+        "missing.yaml",
+        "original.png",
+        "63",
+        "64",
+        "--beauty",
+    ]);
+    let stderr = String::from_utf8_lossy(&invalid.stderr);
+    assert!(
+        stderr.contains("beauty") && stderr.contains("/width") && !stderr.contains("diagnostic"),
+        "{stderr}"
+    );
+    let invalid = dir.fail(&[
+        "render",
+        "missing.yaml",
+        "original.png",
+        "2001",
+        "1500",
+        "--beauty",
+        "--samples",
+        "4",
+    ]);
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("render.sample_budget"));
+
+    for (name, mut args, code, pointer) in [
+        (
+            "render_preview",
+            json!({"height":400}),
+            "render.dimension",
+            "/height",
+        ),
+        (
+            "render_preview",
+            json!({"width":0,"beauty":true}),
+            "render.dimension",
+            "/width",
+        ),
+        (
+            "render_preview",
+            json!({"beauty":true,"width":2001,"height":1500,"samples":4}),
+            "render.sample_budget",
+            "/samples",
+        ),
+        (
+            "render_preview",
+            json!({"beauty":true,"width":4096,"height":4096}),
+            "render.pixel_budget",
+            "",
+        ),
+        (
+            "render_preview",
+            json!({"beauty":true,"width":1.25}),
+            "render.integer",
+            "/width",
+        ),
+        (
+            "render_preview",
+            json!({"beauty":true,"samples":2}),
+            "render.samples",
+            "/samples",
+        ),
+        (
+            "render_preview",
+            json!({"beauty":true,"label_page":1}),
+            "render.page",
+            "/label_page",
+        ),
+        (
+            "render_preview",
+            json!({"beauty":true,"overlays":{}}),
+            "render.overlay_mode",
+            "/overlays",
+        ),
+        (
+            "render_preview",
+            json!({"beauty":true,"camera":"elsewhere"}),
+            "render.camera",
+            "/camera",
+        ),
+        (
+            "render_preview",
+            json!({"use_last_section":"false"}),
+            "render.flag",
+            "/use_last_section",
+        ),
+        (
+            "render_preview",
+            json!({"widht":320}),
+            "render.unknown_field",
+            "/widht",
+        ),
+        (
+            "render_closeup",
+            json!({"target":{"type":"part","id":"panel"},"height":128}),
+            "render.dimension",
+            "/height",
+        ),
+    ] {
+        args["path"] = "original.png".into();
+        let refused = rpc.tool(name, args.clone());
+        let issue = &refused["diagnostic"];
+        assert_eq!(issue["code"], code, "{refused}");
+        assert_eq!(issue["path"], pointer, "{refused}");
+        assert_eq!(issue["op"], name, "{refused}");
+        if issue.get("suggested_values").is_some() {
+            assert!(apply_reviewed_patch(&mut args, issue));
+            if code == "render.sample_budget" {
+                assert_eq!(args["samples"], 1);
+                assert_eq!(issue["requested"], 3_001_500);
+                assert_eq!(issue["limit"], 3_000_000);
+            }
+        }
+        assert_eq!(fs::read(&sentinel).unwrap(), b"preserve");
+    }
+
+    for (w, h, n) in [(64u32, 64u32, 1), (96, 192, 4), (640, 400, 1)] {
+        let cli = dir.json(&[
+            "render",
+            "small.yaml",
+            "thumb.png",
+            &w.to_string(),
+            &h.to_string(),
+            "--beauty",
+            "--samples",
+            &n.to_string(),
+        ]);
+        let mcp = rpc.tool(
+            "render_preview",
+            json!({"path":"mcp.png","width":w,"height":h,"beauty":true,"samples":n}),
+        );
+        assert_eq!(mcp["ok"], true, "{mcp}");
+        assert!(mcp["result"]["backend"].is_string());
+        for field in ["width", "height", "samples"] {
+            assert_eq!(mcp["result"][field], cli[field]);
+        }
+        let png = fs::read(dir.0.join("mcp.png")).unwrap();
+        assert_eq!(&png[16..20], &w.to_be_bytes());
+        assert_eq!(&png[20..24], &h.to_be_bytes());
+        if cli["backend"] == "Cpu" && mcp["result"]["backend"] == "Cpu" {
+            assert_eq!(png, fs::read(dir.0.join("thumb.png")).unwrap());
+        }
+    }
+    for (name, args) in [
+        (
+            "render_preview",
+            json!({"path":"sheet.png","width":640,"height":480,"overlays":{}}),
+        ),
+        (
+            "render_closeup",
+            json!({"path":"close.png","width":640,"height":480,"target":{"type":"part","id":"panel"}}),
+        ),
+    ] {
+        let result = rpc.tool(name, args);
+        assert_eq!(result["ok"], true, "{result}");
+        assert!(result["result"]["backend"].is_string());
+    }
+    assert_eq!(rpc.tool("inspect_scene", json!({"view":"summary"})), info);
+    assert_eq!(fs::read(&sentinel).unwrap(), b"preserve");
+}
+
+#[test]
 fn rendering_preserves_source_pngs_and_rechecks_scene_inputs_before_export() {
     let dir = Scratch::new();
     let mut rpc = RpcClient::start(&dir);
