@@ -11,6 +11,16 @@ pub struct Obb {
 impl Obb {
     /// Refit actual transformed vertices, including non-uniform parent scale/shear.
     pub fn from_mesh(m: &Mesh, world: Mat4) -> Result<Self> {
+        Self::from_world_points(
+            world,
+            m.positions.iter().map(|&p| world.transform_point3(p)),
+        )
+    }
+
+    pub(crate) fn from_world_points(
+        world: Mat4,
+        points: impl Iterator<Item = Vec3>,
+    ) -> Result<Self> {
         let x = world
             .x_axis
             .truncate()
@@ -21,11 +31,8 @@ impl Obb {
             .try_normalize()
             .ok_or_else(|| ForgeError("singular transform".into()))?;
         let y = z.cross(x);
-        let a = Aabb::from_points(m.positions.iter().map(|&p| {
-            let v = world.transform_point3(p);
-            Vec3::new(v.dot(x), v.dot(y), v.dot(z))
-        }))
-        .ok_or_else(|| ForgeError("empty or invalid bounds".into()))?;
+        let a = Aabb::from_points(points.map(|v| Vec3::new(v.dot(x), v.dot(y), v.dot(z))))
+            .ok_or_else(|| ForgeError("empty or invalid bounds".into()))?;
         let c = a.center();
         Ok(Self {
             center: c.x * x + c.y * y + c.z * z,
@@ -76,17 +83,7 @@ pub struct SpatialReport {
 }
 /// Sweep-and-prune AABBs followed by OBB separating-axis tests.
 pub fn spatial_report(scene: &Scene, tolerance: f32) -> Result<SpatialReport> {
-    report_with(scene, tolerance, |_, _, d| Some(d > tolerance))
-}
-pub(crate) fn report_with(
-    scene: &Scene,
-    tolerance: f32,
-    mut narrow: impl FnMut(&str, &str, f32) -> Option<bool>,
-) -> Result<SpatialReport> {
-    check(
-        tolerance >= 0. && tolerance.is_finite(),
-        "expected nonnegative finite tolerance",
-    )?;
+    valid_tolerance(tolerance)?;
     let mut entries = vec![];
     for p in &scene.parts {
         if p.mesh.positions.is_empty() {
@@ -98,6 +95,21 @@ pub(crate) fn report_with(
             .ok_or_else(|| ForgeError("nonfinite bounds".into()))?;
         entries.push((p.id.as_str(), bounds, obb));
     }
+    report_with(entries, tolerance, |_, _, d| Some(d > tolerance))
+}
+
+pub(crate) fn valid_tolerance(tolerance: f32) -> Result<()> {
+    check(
+        tolerance >= 0. && tolerance.is_finite(),
+        "expected nonnegative finite tolerance",
+    )
+}
+
+pub(crate) fn report_with(
+    mut entries: Vec<(&str, Aabb, Obb)>,
+    tolerance: f32,
+    mut narrow: impl FnMut(&str, &str, f32) -> Option<bool>,
+) -> Result<SpatialReport> {
     entries.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x).then(a.0.cmp(b.0)));
     let mut report = SpatialReport::default();
     let mut adjacent = vec![vec![]; entries.len()];
