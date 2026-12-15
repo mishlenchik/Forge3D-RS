@@ -174,6 +174,24 @@ fn decode_commands(values: &[Value]) -> DiagnosticResult<Vec<Command>> {
         .collect()
 }
 
+/// A modifier replaces its input mesh; a creation retains every part.
+/// Recompute after each edit, including any adjustments added by the planner.
+/// Unrelated operations remain covered by the scene-wide check below.
+fn output_allowance(scene: &Scene, command: &Command) -> u64 {
+    let replaced = match command {
+        Command::ApplyModifier { id, .. } | Command::AddModifier { id, .. } => Some(id),
+        Command::CreatePart { .. } | Command::GeoNodeGraph { .. } => None,
+        _ => return u64::MAX,
+    };
+    let retained = scene
+        .parts
+        .iter()
+        .filter(|p| Some(&p.id) != replaced)
+        .map(|p| p.mesh.triangle_count())
+        .sum();
+    GEOMETRY_BUDGET.saturating_sub(retained) as u64
+}
+
 enum Replay {
     Preview,
     Commit,
@@ -189,15 +207,21 @@ fn candidate(session: &Session, commands: &[Value], mode: Replay) -> DiagnosticR
         // A preview never publishes history or revision deltas. Keep just
         // one private scene and authoring copy across the batch. Commit must
         // replay every command through the normal delta path for live clients.
+        let output_limit = output_allowance(&scratch.scene, &command);
         let step = match mode {
-            Replay::Preview => scratch.execute_draft(command),
-            Replay::Commit => scratch.execute_report_detailed(command).map(|_| ()),
+            Replay::Preview => scratch.execute_draft(command, output_limit),
+            Replay::Commit => scratch.execute_bounded(command, output_limit).map(|_| ()),
         };
-        step.map_err(|e| e.at(i, diagnostic::op(&commands[i])))?;
-        if scratch.scene.triangle_count() > GEOMETRY_BUDGET {
-            return Err(diagnostic::failed(
-                "transaction exceeds the triangle QA budget during editing",
-            ));
+        let op = diagnostic::op(&commands[i]);
+        step.map_err(|e| e.at(i, op))?;
+        let actual = scratch.scene.triangle_count();
+        if actual > GEOMETRY_BUDGET {
+            let problem = forge_core::KernelDiagnostic::new(
+                "transaction.triangle_limit", "",
+                format!("scene has {actual} triangles after this command"),
+                "Simplify the affected mesh or reduce the detail of earlier parts before submitting a new plan.",
+            ).budget(actual as u64, GEOMETRY_BUDGET as u64);
+            return Err(crate::EditDiagnostic::from(problem).at(i, op));
         }
     }
     validate_scene(&scratch.scene)?;

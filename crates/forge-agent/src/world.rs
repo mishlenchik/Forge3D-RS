@@ -165,11 +165,12 @@ pub(super) fn modify(
     id: String,
     modifier: Modifier,
     append: bool,
+    output_limit: u64,
 ) -> DiagnosticResult<()> {
     let target = ModifierTarget::select(scene, authoring, &id, append)?;
     let part = &mut scene.parts[target.index];
     let output = modifier
-        .evaluate_detailed(&part.mesh)
+        .evaluate_bounded(&part.mesh, output_limit)
         .map_err(|e| e.under("/modifier"))?;
     let input = std::mem::replace(&mut part.mesh, output);
     if append {

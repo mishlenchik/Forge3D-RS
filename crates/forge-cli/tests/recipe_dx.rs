@@ -1672,3 +1672,65 @@ fn metric_repairs_target_only_the_offending_width_and_need_explicit_replay() {
     assert_eq!(after["result"]["parts"][0]["triangle_count"], 44);
     assert_eq!(after["result"]["parts"][0]["modifiers"][0]["width"], 0.25);
 }
+
+#[test]
+fn transactional_triangle_allowances_consider_prior_edits_and_replaced_geometry() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let cube = json!({"op":"create_part","id":"cube","primitive":{"type":"box","size":[1,1,1]},"transform":{"translation":[0,0.5,0]}});
+    let torus =
+        |n| json!({"type":"torus","major_radius":1,"minor_radius":0.25,"segments":n,"sides":n});
+    let part = |n| json!({"op":"create_part","id":"ring","primitive":torus(n),"transform":{"translation":[3,2,0]}});
+    let small = part(16);
+    let large = part(512);
+    let graph = json!({"op":"geo_node_graph","id":"world","graph":{"nodes":[{"type":"primitive","primitive":torus(512)}],"output":0}});
+    let planned = rpc.plan(json!({"commands":[cube]}));
+    let token = planned["result"]["planHash"].as_str().unwrap();
+    let check = |response: &Value, pointer: &str| {
+        let issue = &response["diagnostic"];
+        assert_eq!(issue["code"], "geometry.triangle_limit", "{response}");
+        assert_eq!(issue["path"], pointer);
+        assert_eq!(issue["requested"], 524_288);
+        assert_eq!(issue["limit"], 349_988);
+        assert!(issue["message"]
+            .as_str()
+            .unwrap()
+            .contains("at least 524288 triangles"));
+        assert!(response.get("state_delta").is_none());
+    };
+    for (cmd, field) in [(&large, "primitive"), (&graph, "graph")] {
+        let estimate = rpc.plan(json!({"preflight":cmd}));
+        assert_eq!(
+            estimate["result"]["transaction_triangles"]["status"], "over_limit",
+            "{estimate}"
+        );
+        check(
+            &rpc.plan(json!({"commands":[cube,cmd],"review_only":true})),
+            &format!("/commands/1/{field}"),
+        );
+    }
+    assert_eq!(
+        rpc.tool("inspect_scene", json!({}))["result"]["revision"],
+        0
+    );
+    assert_eq!(rpc.plan(json!({"planHash":token}))["ok"], true);
+    assert_eq!(rpc.tool("create_part", small)["ok"], true);
+    for op in ["add_modifier", "apply_modifier"] {
+        // A 16x16 torus contains 512 triangles. Subdivision replaces those
+        // triangles; the retained 12 triangles are from the other part only.
+        let command = json!({"op":op,"id":"ring","modifier":{"type":"subdivision","levels":5}});
+        let forecast = rpc.plan(json!({"preflight":command}));
+        let budget = &forecast["result"]["transaction_triangles"];
+        assert_eq!(budget["before"], 524, "{forecast}");
+        assert_eq!(budget["after"]["min"], 524_300);
+        assert_eq!(budget["status"], "over_limit");
+        check(
+            &rpc.plan(json!({"commands":[command]})),
+            "/commands/0/modifier",
+        );
+    }
+    let unchanged = rpc.tool("inspect_scene", json!({}));
+    assert_eq!(unchanged["result"]["revision"], 2);
+    assert_eq!(unchanged["result"]["parts"][1]["triangle_count"], 512);
+    assert_eq!(unchanged["result"]["parts"][1]["modifiers"], json!([]));
+}

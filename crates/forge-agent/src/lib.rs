@@ -512,7 +512,7 @@ impl Session {
     /// The caller owns a private draft and discards it on *any* error. Keep
     /// copy-on-write snapshots valid, but don't compute live deltas that can
     /// never be published. A transaction commit replays normal edits instead.
-    fn execute_draft(&mut self, command: Command) -> DiagnosticResult<()> {
+    fn execute_draft(&mut self, command: Command, output_limit: u64) -> DiagnosticResult<()> {
         if matches!(
             command,
             Command::Checkpoint { .. } | Command::Rollback { .. }
@@ -523,6 +523,7 @@ impl Session {
             Arc::make_mut(&mut self.scene),
             Arc::make_mut(&mut self.authoring),
             command,
+            output_limit,
             &mut Default::default(),
         )?;
         self.revision = self.revision.saturating_add(1);
@@ -533,6 +534,14 @@ impl Session {
     pub fn execute_report_detailed(
         &mut self,
         command: Command,
+    ) -> DiagnosticResult<Option<forge_geom::SimulationReport>> {
+        self.execute_bounded(command, u64::MAX)
+    }
+
+    fn execute_bounded(
+        &mut self,
+        command: Command,
+        output_limit: u64,
     ) -> DiagnosticResult<Option<forge_geom::SimulationReport>> {
         if self.live.is_some() {
             return Err(diagnostic::failed("live sessions require scoped deltas"));
@@ -570,7 +579,13 @@ impl Session {
                 // Commit atomically. Any validation, topology or placement failure preserves the old scene.
                 let mut candidate = (*self.scene).clone();
                 let mut authoring = (*self.authoring).clone();
-                apply(&mut candidate, &mut authoring, other, &mut effect)?;
+                apply(
+                    &mut candidate,
+                    &mut authoring,
+                    other,
+                    output_limit,
+                    &mut effect,
+                )?;
                 self.scene = Arc::new(candidate);
                 self.authoring = Arc::new(authoring);
             }
@@ -687,6 +702,7 @@ fn apply(
     scene: &mut Scene,
     authoring: &mut Authoring,
     command: Command,
+    output_limit: u64,
     effect: &mut author_sculpt::EditEffect,
 ) -> diagnostic::DiagnosticResult<()> {
     use diagnostic::Declaration;
@@ -746,7 +762,7 @@ fn apply(
         }
         .create(scene, || {
             primitive
-                .evaluate_detailed()
+                .evaluate_bounded(output_limit)
                 .map_err(|e| e.under("/primitive").into())
         })?,
         Command::GeoNodeGraph {
@@ -771,7 +787,7 @@ fn apply(
         }
         .create(scene, || {
             graph
-                .evaluate_detailed()
+                .evaluate_bounded(output_limit)
                 .map_err(|e| e.under("/graph").into())
         })?,
         Command::PhysicsSim(request) => request.apply(scene, authoring, effect)?,
@@ -822,10 +838,10 @@ fn apply(
             }
         }
         Command::ApplyModifier { id, modifier } => {
-            world::modify(scene, authoring, id, modifier, false)?
+            world::modify(scene, authoring, id, modifier, false, output_limit)?
         }
         Command::AddModifier { id, modifier } => {
-            world::modify(scene, authoring, id, modifier, true)?
+            world::modify(scene, authoring, id, modifier, true, output_limit)?
         }
         Command::RemoveModifier { id, index } => {
             let part = scene
@@ -1238,7 +1254,7 @@ fn read_source(path: &Path) -> DiagnosticResult<(SculptDocument, Option<Arc<Auth
                 .into_iter()
                 .enumerate()
             {
-                let result = s.execute_draft(cmd);
+                let result = s.execute_draft(cmd, u64::MAX);
                 result.map_err(|issue| issue.at(i, &op))?;
             }
             let evaluated = s.document();
