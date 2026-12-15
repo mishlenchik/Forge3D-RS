@@ -85,16 +85,19 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   through a BVH, not full moving-mesh CCD. The floor is always nonnegative.
   Cloth uses welded XPBD stretch, shear and bend links; a soft body additionally
   conserves volume per closed shell. Positive thickness enables swept
-  vertex–triangle checks between panels and for nonadjacent self-contacts;
-  this does not cover every edge–edge crossing. Pins address original render
-  vertices. Translation (m) and rotation (rad)
+  vertex–triangle and nonparallel interior edge–edge checks between panels
+  and for nonadjacent self-contacts. A single triangle BVH enumerates pairs;
+  the solver isolates coplanarity roots and distributes load at impact.
+  Exactly parallel segments and persistent coplanar sliding are not general
+  edge CCD. Pins address original render vertices. Translation (m) and rotation (rad)
   curves drive rigid motion or pin positions about the initial center, never
   rest scale. No part is published on validation or solver failure.
   `preflight_scene_motion_detailed` stages the same body geometry and pin
   constraints without advancing time, creating the static collision BVH or
   editing the scene. A diagnostic points into the original request, not the
   solver's sorted order. `minimum_work_units` includes mandatory particle
-  probes and grid walks. `max_steps_before_contacts` is optimistic: reserve
+  probes, triangle-pair tree visits and grid walks.
+  `max_steps_before_contacts` is optimistic: reserve
   headroom for actual contacts, sweep iterations and BVH traversal. A suggested
   step count on a work-limit error is a shorter trial, not a guarantee. No
   step edit is offered if even one step exceeds the fixed budget.

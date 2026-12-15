@@ -591,8 +591,9 @@ fn motion_preflight_counts_welding_fixed_work_and_pins_without_edits() {
     );
     assert_eq!((p.substeps, p.solver_passes), (4, 12));
     // 992 base units, 12*(17 particle-solid probes + 9*27+8 grid
-    // visits), 4*17 mandatory BVH root queries. Contacts cost extra.
-    assert_eq!(p.minimum_work_units, 4276);
+    // visits), 4*17 mandatory BVH root queries and 4*50 mandatory
+    // self-query visits for the 20 facets. Actual contacts cost extra.
+    assert_eq!(p.minimum_work_units, 4476);
     assert_eq!(p.max_steps_before_contacts, 4096);
     let json = serde_json::to_value(&p).unwrap();
     assert_eq!(json["work_limit"], 250_000_000);
@@ -640,13 +641,13 @@ fn motion_preflight_limits_run_before_topology_and_refine_for_contact_work() {
     let mut cfg = settings();
     let e = preflight_scene_motion_detailed(&s, &panels, 1500, &cfg, None, &[]).unwrap_err();
     assert_eq!(e.code, "simulation.work_limit");
-    assert_eq!(e.requested, Some(334_164_000));
+    assert_eq!(e.requested, Some(357_960_000));
     assert!(simulate_scene_bodies(&mut s, &panels, 1500, &cfg, None).is_err());
     assert_eq!(s, saved);
     let short = preflight_scene_motion(&s, &panels, 1, &cfg, None, &[]).unwrap();
     assert_eq!(
         short.max_steps_before_contacts as u64,
-        250_000_000 / 222_776
+        250_000_000 / 238_640
     );
     cfg.spring.thickness_m = 0.;
     let no_contact = preflight_scene_motion(&s, &panels, 1500, &cfg, None, &[]).unwrap();
@@ -901,3 +902,6 @@ fn nonuniform_parent_shear_is_addressed_before_publishing_other_staged_parts() {
     assert!(e.message.contains("shear"), "{e}");
     assert_eq!(s, saved);
 }
+
+#[path = "simulation/strips.rs"]
+mod strips;

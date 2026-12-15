@@ -13,7 +13,7 @@ pub(super) enum Stage {
     Sweep,
     Support,
     Deform(usize),
-    SurfaceContact,
+    SurfaceContact(usize, usize),
     Pair(usize, usize),
     Boundary(usize),
     Velocity(usize),
@@ -97,11 +97,21 @@ impl Failure {
                 body(slot),
                 "increase substeps and check pinned vertices and shell volume",
             ),
-            Stage::SurfaceContact => (
-                "simulation.surface_contact",
-                "/bodies".to_owned(),
-                "separate pinned surfaces or adjust their animation and thickness",
-            ),
+            Stage::SurfaceContact(left, right) => {
+                let a = spec(left);
+                let b = spec(right);
+                let message = if a == b {
+                    format!("{message} (body {a})")
+                } else {
+                    format!("{message} (bodies {a} and {b})")
+                };
+                return KernelDiagnostic::new(
+                    "simulation.surface_contact",
+                    format!("/bodies/{b}/pinned_vertices"),
+                    message,
+                    "separate pinned surfaces or adjust their animation and thickness",
+                );
+            }
             Stage::Pair(first, second) => {
                 let a = spec(first);
                 let b = spec(second);
@@ -173,11 +183,17 @@ impl Step<'_> {
         Stage::SurfaceScan.check(surfaces.detect(elastic, budget))?;
         Rigid::sweep_pairs(rigid, dt, config, proxy, budget, report)?;
         Stage::Support.check(Rigid::settle_columns(rigid, config, proxy, budget, report))?;
-        for _ in 0..config.iterations {
+        for pass in 0..config.iterations {
             for body in &mut *elastic {
                 Stage::Deform(body.slot).check(body.project(dt, config))?;
             }
-            Stage::SurfaceContact.check(surfaces.project(elastic, budget, report))?;
+            surfaces.project(elastic, budget, report, true)?;
+            if pass + 1 == config.iterations {
+                // Finish with a one-sided feasibility sweep. Relaxing a
+                // redundant contact must not retract another contact on
+                // the very last pass. No springs or BVH queries are rerun.
+                surfaces.project(elastic, budget, report, false)?;
+            }
             for i in 0..rigid.len() {
                 let (previous, b) = rigid.split_at_mut(i);
                 for a in previous {
