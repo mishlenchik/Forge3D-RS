@@ -7,7 +7,7 @@ use eframe::egui::{self, Color32, Pos2, RichText, Sense, Stroke, TextureHandle, 
 use forge_core::{BakedPbr, ForgeError, Result, Scene, SculptDocument, Vec3};
 use forge_io::{AnimatedGlb, EditablePaint, TexturedPbrPose};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use raster::{Atlas, Camera, Mode, World};
+use raster::{Aov, Atlas, Camera, Mode, World};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -51,11 +51,60 @@ pub fn preview(path: &Path) -> Result<()> {
         .then(|| forge_io::import_animated_glb(path).ok())
         .flatten()
     {
-        if !asset.clips().is_empty() || asset.paint_layers()?.is_some() {
+        if !asset.clips().is_empty()
+            || asset.has_viewport_textures()
+            || asset.paint_layers()?.is_some()
+        {
             return run(Studio::new_take(path.to_owned(), Take::new(asset)?)?);
         }
     }
     preview_document(path, forge_io::import_document(path)?, None)
+}
+/// Save the same interactive Studio shading or AOV as a GLB viewport texture,
+/// without requiring a native window. This is not the full scene-light renderer.
+pub fn snapshot(path: &Path, output: &Path, mode: &str, camera: Option<&str>) -> Result<()> {
+    if !output
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("png"))
+    {
+        return Err(error("viewport snapshots require a .png output"));
+    }
+    let mode = match mode {
+        "beauty"=>Mode::Studio,
+        "clay"=>Mode::Clay,
+        "wireframe"=>Mode::Wire,
+        "curvature"=>Mode::Curvature,
+        "albedo"=>Mode::Aov(Aov::Albedo),
+        "normal"=>Mode::Aov(Aov::WorldNormal),
+        "depth"=>Mode::Aov(Aov::Depth),
+        "roughness"=>Mode::Aov(Aov::Roughness),
+        "metallic"=>Mode::Aov(Aov::Metallic),
+        "occlusion"=>Mode::Aov(Aov::Occlusion),
+        "emission"=>Mode::Aov(Aov::Emission),
+        _=>return Err(error("expected beauty, clay, wireframe, curvature, albedo, normal, depth, roughness, metallic, occlusion or emission")),
+    };
+    let take = Take::new(forge_io::import_animated_glb(path)?)?;
+    let (world, scene) = take.geometry()?;
+    let lens = match camera {
+        Some(name) => scene
+            .cameras
+            .iter()
+            .find(|c| c.name == name)
+            .and_then(Camera::from_lens)
+            .ok_or_else(|| error(format!("unknown camera {name:?}")))?,
+        None => scene
+            .cameras
+            .first()
+            .and_then(Camera::from_lens)
+            .unwrap_or_else(|| Camera::fit(world.bounds)),
+    };
+    let image = raster::draw(&world, lens, mode, None, 1280, 800);
+    let rgba = image
+        .pixels
+        .iter()
+        .flat_map(|c| c.to_array())
+        .collect::<Vec<_>>();
+    forge_io::write_baked_png(output, 1280, 800, &rgba, true)
 }
 /// Preview an already loaded scene, using an optional legacy DSL parser for live reload.
 pub fn preview_scene(path: &Path, scene: Scene, reload: Option<ReloadScene>) -> Result<()> {
@@ -105,7 +154,14 @@ fn run(mut app: Studio) -> Result<()> {
                 Stroke::new(1.0_f32, Color32::from_rgb(50, 53, 59));
             style.spacing.item_spacing = Vec2::new(8.0, 6.0);
             cc.egui_ctx.set_style(style);
-            app.watcher = FileWatch::new(&app.path, cc.egui_ctx.clone()).ok();
+            if let Some(client) = app.live.as_mut() {
+                // A process can launch successfully even when winit/GL cannot
+                // open a window. Do not tell the MCP authority it is ready
+                // before eframe has created the native window and context.
+                client.announce_ready()?;
+            } else {
+                app.watcher = FileWatch::new(&app.path, cc.egui_ctx.clone()).ok();
+            }
             Ok(Box::new(app))
         }),
     )
@@ -167,6 +223,7 @@ struct Take {
     paint: Option<EditablePaint>,
     visibility: Vec<bool>,
     atlas: Option<Arc<Atlas>>,
+    materials: forge_io::ViewportMaterials,
 }
 impl Take {
     fn new(asset: AnimatedGlb) -> Result<Self> {
@@ -180,6 +237,11 @@ impl Take {
             .or_else(|| clip.map(|i| asset.clips()[i].start_seconds))
             .unwrap_or(0.);
         let map = asset.viewport_atlas()?.map(Arc::new);
+        let materials = if map.is_none() {
+            asset.viewport_materials()?
+        } else {
+            Default::default()
+        };
         let paint = asset.paint_layers()?;
         let visibility = paint
             .as_ref()
@@ -194,6 +256,7 @@ impl Take {
             paint,
             visibility,
             atlas: None,
+            materials,
         };
         take.recompose()?;
         Ok(take)
@@ -224,7 +287,13 @@ impl Take {
             time_seconds: self.time,
         });
         let (scene, tangents) = self.asset.viewport_frame(pose.as_ref())?;
-        let world = World::with_atlas(&scene, Some(&tangents), self.atlas.clone(), true)?;
+        let mut world = World::with_atlas(
+            &scene,
+            Some(&tangents),
+            self.atlas.clone(),
+            self.clip.is_some(),
+        )?;
+        world.bind_materials(&scene, &self.materials);
         Ok((world, scene))
     }
     fn advance(&mut self, now: Instant) -> bool {
@@ -263,6 +332,7 @@ struct Studio {
     #[cfg(test)]
     layer_slider: Option<egui::Rect>,
     camera: Camera,
+    bookmarks: Vec<Camera>,
     mode: Mode,
     selected: Option<usize>,
     status: String,
@@ -277,7 +347,11 @@ impl Studio {
     fn new(path: PathBuf, document: SculptDocument, reload: Loader) -> Result<Self> {
         let scene = forge_io::evaluate_document_scene(&document)?;
         let world = World::from_scene(&scene)?;
-        let camera = Camera::fit(world.bounds);
+        let camera = scene
+            .cameras
+            .first()
+            .and_then(Camera::from_lens)
+            .unwrap_or_else(|| Camera::fit(world.bounds));
         let selected = scene.parts.iter().position(|p| {
             document
                 .sculpt
@@ -295,6 +369,7 @@ impl Studio {
             watcher: None,
             live: None,
             camera,
+            bookmarks: Vec::new(),
             mode: Mode::Studio,
             selected,
             status: "Ready".into(),
@@ -310,7 +385,11 @@ impl Studio {
     }
     fn new_take(path: PathBuf, take: Take) -> Result<Self> {
         let (world, scene) = take.geometry()?;
-        let camera = Camera::fit(world.bounds);
+        let camera = scene
+            .cameras
+            .first()
+            .and_then(Camera::from_lens)
+            .unwrap_or_else(|| Camera::fit(world.bounds));
         Ok(Self {
             scene,
             take: Some(take),
@@ -322,6 +401,7 @@ impl Studio {
             watcher: None,
             live: None,
             camera,
+            bookmarks: Vec::new(),
             mode: Mode::Studio,
             selected: None,
             status: "Animation / textured GLB".into(),
@@ -585,6 +665,51 @@ impl Studio {
             }
         }
     }
+    fn view_menu(&mut self, ui: &mut egui::Ui) {
+        let mut selection = None;
+        ui.menu_button("Cameras", |ui| {
+            for lens in &self.scene.cameras {
+                if ui.button(&lens.name).clicked() {
+                    selection = Camera::from_lens(lens);
+                    ui.close_menu();
+                }
+            }
+            if !self.scene.cameras.is_empty() {
+                ui.separator();
+            }
+            for (i, camera) in self.bookmarks.iter().enumerate() {
+                if ui.button(format!("Bookmark {}", i + 1)).clicked() {
+                    selection = Some(*camera);
+                    ui.close_menu();
+                }
+            }
+            ui.separator();
+            if ui
+                .add_enabled(
+                    self.bookmarks.len() < 16,
+                    egui::Button::new("Save current view"),
+                )
+                .clicked()
+            {
+                self.bookmarks.push(self.camera);
+                ui.close_menu();
+            }
+            if ui
+                .add_enabled(
+                    !self.bookmarks.is_empty(),
+                    egui::Button::new("Remove last bookmark"),
+                )
+                .clicked()
+            {
+                self.bookmarks.pop();
+            }
+        });
+        if let Some(camera) = selection {
+            self.camera = camera;
+            self.dirty = true;
+        }
+    }
+
     fn frame_model(&mut self) {
         self.camera = Camera::fit(self.world.bounds);
         self.dirty = true;
@@ -607,7 +732,7 @@ impl Studio {
         }
         if pressed(egui::PointerButton::Middle) || pressed(egui::PointerButton::Secondary) {
             let (_, right, up, _) = self.camera.axes();
-            let scale = self.camera.distance / (r.rect.height().max(50.0) * 1.1);
+            let scale = self.camera.distance / (r.rect.height().max(50.0) * self.camera.focal);
             self.camera.target += (-right * delta.x + up * delta.y) * scale;
             self.dirty = true;
         }
@@ -739,16 +864,34 @@ impl Studio {
                 ui.label(RichText::new("STUDIO PREVIEW").monospace().small());
                 ui.separator();
                 for (m, label) in [
-                    (Mode::Studio, "AgX PBR"),
-                    (Mode::Clay, "MatCap Clay"),
-                    (Mode::Curvature, "Curvature Heatmap"),
+                    (Mode::Studio, "Beauty AgX"),
+                    (Mode::Clay, "Cavity Clay"),
+                    (Mode::Curvature, "Curvature"),
                     (Mode::Wire, "Wireframe"),
                 ] {
                     if ui.selectable_value(&mut self.mode, m, label).changed() {
                         self.dirty = true;
                     }
                 }
+                ui.menu_button(
+                    match self.mode {
+                        Mode::Aov(pass) => pass.label(),
+                        _ => "AOV passes",
+                    },
+                    |ui| {
+                        for pass in Aov::ALL {
+                            if ui
+                                .selectable_value(&mut self.mode, Mode::Aov(pass), pass.label())
+                                .clicked()
+                            {
+                                self.dirty = true;
+                                ui.close_menu();
+                            }
+                        }
+                    },
+                );
                 ui.separator();
+                self.view_menu(ui);
                 if ui.button("Frame all").clicked() {
                     self.frame_model();
                 }

@@ -301,6 +301,45 @@ fn authoring_help_schema_and_executable_example() {
     }
 }
 
+#[cfg(feature = "viewer")]
+#[test]
+fn glb_viewport_snapshot_is_headless_and_fails_closed() {
+    let dir = Temp::new();
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../forge-viewer/tests/fixtures/live_rig.glb");
+    let render = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_forge3d"))
+            .current_dir(&dir.0)
+            .args(["preview", "--snapshot"])
+            .arg(&fixture)
+            .arg("map.png")
+            .args(extra)
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .output()
+            .unwrap()
+    };
+    let out = render(&["--mode", "normal"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let metadata: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(metadata["headless"], true);
+    let before = fs::read(dir.0.join("map.png")).unwrap();
+    assert_eq!(&before[..8], b"\x89PNG\r\n\x1a\n");
+    for flags in [
+        &["--mode", "none"][..],
+        &["--mode", "normal", "--mode", "beauty"],
+        &["--camera", "missing"],
+        &["--camera"],
+    ] {
+        assert!(!render(flags).status.success());
+        assert_eq!(fs::read(dir.0.join("map.png")).unwrap(), before);
+    }
+}
+
 #[test]
 fn diagnostic_label_pagination_preserves_existing_outputs_on_invalid_pages() {
     let dir = Temp::new();

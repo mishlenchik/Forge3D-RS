@@ -63,6 +63,16 @@ impl LiveAsset {
             time,
         })
     }
+    /// Load static, per-primitive maps for the local viewport only. A
+    /// read-only GLB material must never become a writable live paint layer.
+    pub fn viewport_materials(&self) -> Result<crate::ViewportMaterials> {
+        if self.atlas.is_none() {
+            if let Some(asset) = &self.asset {
+                return asset.viewport_materials();
+            }
+        }
+        Ok(crate::ViewportMaterials::default())
+    }
     pub fn scene(&self) -> &Scene {
         &self.scene
     }

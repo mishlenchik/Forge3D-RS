@@ -9,6 +9,40 @@ pub(crate) enum Mode {
     Clay,
     Curvature,
     Wire,
+    Aov(Aov),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Aov {
+    Albedo,
+    WorldNormal,
+    Depth,
+    Roughness,
+    Metallic,
+    Occlusion,
+    Emission,
+}
+impl Aov {
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Albedo,
+        Self::WorldNormal,
+        Self::Depth,
+        Self::Roughness,
+        Self::Metallic,
+        Self::Occlusion,
+        Self::Emission,
+    ];
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Albedo => "Albedo",
+            Self::WorldNormal => "World normal",
+            Self::Depth => "Depth",
+            Self::Roughness => "Roughness",
+            Self::Metallic => "Metallic",
+            Self::Occlusion => "Occlusion",
+            Self::Emission => "Emission",
+        }
+    }
 }
 #[derive(Clone, Copy)]
 pub(crate) struct Camera {
@@ -16,21 +50,47 @@ pub(crate) struct Camera {
     pub(crate) yaw: f32,
     pub(crate) pitch: f32,
     pub(crate) distance: f32,
+    /// Vertical focal length measured in viewport heights.
+    pub(crate) focal: f32,
 }
 impl Camera {
+    pub(crate) fn from_lens(lens: &forge_core::SceneCamera) -> Option<Self> {
+        lens.validate().ok()?;
+        let eye = lens.position - lens.target;
+        let distance = eye.length();
+        let horiz = eye.x.hypot(eye.z);
+        let yaw = if horiz > 0. {
+            eye.x.atan2(eye.z)
+        } else if eye.y > 0. {
+            std::f32::consts::PI
+        } else {
+            0.
+        };
+        let focal = 0.5 / (lens.fov_deg.to_radians() * 0.5).tan();
+        (focal.is_finite() && focal > 0. && distance.is_finite() && distance > 0.).then(|| Self {
+            target: lens.target,
+            yaw,
+            pitch: eye.y.atan2(horiz),
+            distance,
+            focal,
+        })
+    }
     pub(crate) fn fit(bounds: Aabb) -> Self {
         Self {
             target: bounds.center(),
             yaw: 0.7,
             pitch: 0.38,
             distance: bounds.size().length().max(0.02) * 1.22,
+            focal: 1.10,
         }
     }
     pub(crate) fn axes(self) -> (Vec3, Vec3, Vec3, Vec3) {
         let (sy, cy) = self.yaw.sin_cos();
         let (sp, cp) = self.pitch.sin_cos();
         let forward = -Vec3::new(sy * cp, sp, cy * cp);
-        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        // Derive the horizontal axis from yaw, including a straight-down
+        // bookmark where crossing the forward vector with Y degenerates.
+        let right = Vec3::new(cy, 0., -sy);
         let up = right.cross(forward);
         (self.target - forward * self.distance, right, up, forward)
     }
@@ -82,6 +142,7 @@ pub(crate) struct World {
     triangles: Vec<Triangle>,
     pub(crate) bounds: Aabb,
     pub(crate) atlas: Option<Arc<Atlas>>,
+    part_atlases: Vec<Option<Atlas>>,
 }
 
 pub(crate) struct Atlas {
@@ -116,6 +177,19 @@ impl Atlas {
     }
 }
 impl World {
+    pub(crate) fn bind_materials(&mut self, scene: &Scene, bindings: &forge_io::ViewportMaterials) {
+        self.part_atlases = scene
+            .parts
+            .iter()
+            .map(|part| {
+                bindings.get(&part.id).map(|maps| Atlas {
+                    maps: Arc::clone(maps),
+                    color_override: None,
+                })
+            })
+            .collect();
+    }
+
     pub(crate) fn from_scene(scene: &Scene) -> Result<Self> {
         Self::with_atlas(scene, None, None, false)
     }
@@ -194,6 +268,7 @@ impl World {
             triangles,
             bounds,
             atlas,
+            part_atlases: Vec::new(),
         })
     }
 }
@@ -241,6 +316,8 @@ struct ViewShade {
     right: Vec3,
     up: Vec3,
     mode: Mode,
+    forward: Vec3,
+    target_depth: f32,
 }
 fn shade(
     t: &Triangle,
@@ -251,6 +328,26 @@ fn shade(
     selected: bool,
     painted: Option<(Surface, f32)>,
 ) -> Color32 {
+    if let Mode::Aov(pass) = view.mode {
+        let (s, ao) = painted.unwrap_or((t.surf, 1.));
+        return match pass {
+            Aov::Albedo => pixel(Vec3::from_array(s.base.to_array().map(|x| {
+                if x <= 0.0031308 {
+                    12.92 * x
+                } else {
+                    1.055 * x.powf(1. / 2.4) - 0.055
+                }
+            }))),
+            Aov::WorldNormal => pixel(normal * 0.5 + Vec3::splat(0.5)),
+            Aov::Depth => pixel(Vec3::splat(
+                1. - (pos - view.eye).dot(view.forward) / (2. * view.target_depth),
+            )),
+            Aov::Roughness => pixel(Vec3::splat(s.rough)),
+            Aov::Metallic => pixel(Vec3::splat(s.metal)),
+            Aov::Occlusion => pixel(Vec3::splat(ao)),
+            Aov::Emission => display(s.emit),
+        };
+    }
     let v = (view.eye - pos).normalize_or_zero();
     let normal = if normal.dot(v) < 0.0 { -normal } else { normal };
     let mode = view.mode;
@@ -401,8 +498,10 @@ fn draw_with_workers(
         right,
         up,
         mode,
+        forward,
+        target_depth: camera.distance,
     };
-    let focal = h as f32 * 1.10;
+    let focal = h as f32 * camera.focal;
     let center = Vec2::new(w as f32 * 0.5, h as f32 * 0.5);
     let near = (camera.distance * 0.002).max(1e-5);
     let project = |p: Vec3| -> Option<Projected> {
@@ -509,7 +608,11 @@ fn draw_with_workers(
             .zip(depth.chunks_exact_mut(w))
             .enumerate()
         {
-            render_floor_row(start + y, pixels, depth);
+            if matches!(mode, Mode::Aov(_)) {
+                pixels.fill(Color32::BLACK);
+            } else {
+                render_floor_row(start + y, pixels, depth);
+            }
         }
         for &(tri, [a, b, c], area, [left, right, top, bottom], chosen, reciprocal) in &projected {
             let y0 = top.max(start);
@@ -543,7 +646,11 @@ fn draw_with_workers(
                         + tri.v[1].curvature * weights[1]
                         + tri.v[2].curvature * weights[2])
                         * z;
-                    let painted = if let Some(a) = &world.atlas {
+                    let maps = world
+                        .atlas
+                        .as_deref()
+                        .or_else(|| world.part_atlases.get(tri.part).and_then(Option::as_ref));
+                    let painted = if let Some(a) = maps {
                         let uv = (tri.v[0].uv * weights[0]
                             + tri.v[1].uv * weights[1]
                             + tri.v[2].uv * weights[2])
@@ -551,7 +658,7 @@ fn draw_with_workers(
                         if mode == Mode::Curvature && !a.maps.curvature.is_empty() {
                             bend = a.sample(&a.maps.curvature, uv).x * 2. - 1.;
                         }
-                        if mode == Mode::Studio {
+                        if matches!(mode, Mode::Studio | Mode::Aov(_)) {
                             let mut f = tri.surf;
                             let color = a.sample(
                                 a.color_override.as_deref().unwrap_or(&a.maps.base_color),
@@ -576,7 +683,7 @@ fn draw_with_workers(
                                 * z;
                             let t = (tangent.truncate() - normal * tangent.truncate().dot(normal))
                                 .normalize_or_zero();
-                            if t != Vec3::ZERO {
+                            if t != Vec3::ZERO && !a.maps.normal.is_empty() {
                                 let b = normal.cross(t) * tangent.w.signum();
                                 let nm = a.sample(&a.maps.normal, uv).truncate() * 2. - Vec3::ONE;
                                 normal = (t * nm.x + b * nm.y + normal * nm.z).normalize_or_zero();
@@ -649,7 +756,7 @@ impl World {
         height: f32,
     ) -> Option<Vec2> {
         let (eye, right, up, forward) = camera.axes();
-        let ray = forward + (right * delta.x - up * delta.y) / (1.10 * height);
+        let ray = forward + (right * delta.x - up * delta.y) / (camera.focal * height);
         let mut distance = f32::INFINITY;
         let mut hit = None;
         for t in &self.triangles {
@@ -680,6 +787,28 @@ mod tests {
     use super::*;
     use forge_core::{Mesh, Part};
     #[test]
+    fn camera_bookmarks_preserve_lens_and_overhead_basis() {
+        for position in [Vec3::new(-4., 2., 7.), Vec3::Y * 6., Vec3::NEG_Y * 3.] {
+            let lens = forge_core::SceneCamera {
+                position,
+                target: Vec3::ZERO,
+                fov_deg: 60.,
+                ..Default::default()
+            };
+            let camera = Camera::from_lens(&lens).unwrap();
+            assert!((camera.focal - 0.8660254).abs() < 1e-5);
+            let (eye, right, up, forward) = camera.axes();
+            assert!(eye.distance(position) < 1e-5);
+            assert!((right.length() - 1.).abs() < 1e-5 && (up.length() - 1.).abs() < 1e-5);
+            assert!(forward.dot(right).abs() < 1e-5 && forward.dot(up).abs() < 1e-5);
+        }
+        assert!(Camera::from_lens(&forge_core::SceneCamera {
+            position: Vec3::ZERO,
+            ..Default::default()
+        })
+        .is_none());
+    }
+    #[test]
     fn renders_real_geometry_and_shading_modes() {
         let s = Scene {
             name: "raster fixture".into(),
@@ -707,7 +836,10 @@ mod tests {
         let heat = draw(&world, camera, Mode::Curvature, None, 128, 96);
         // Fragment ordering, floor depth and wire occlusion are independent
         // of stripe boundaries, including non-divisible framebuffer heights.
-        for mode in [Mode::Studio, Mode::Clay, Mode::Curvature, Mode::Wire] {
+        for mode in [Mode::Studio, Mode::Clay, Mode::Curvature, Mode::Wire]
+            .into_iter()
+            .chain(Aov::ALL.map(Mode::Aov))
+        {
             let render =
                 |workers| draw_with_workers(&world, camera, mode, Some(0), [127, 97], workers);
             assert_eq!(render(1).pixels, render(4).pixels);

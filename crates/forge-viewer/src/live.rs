@@ -8,7 +8,7 @@ use std::{
     io::{self, Read, Write},
     path::Path,
     process::{Child, Command, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub fn now_us() -> u64 {
@@ -189,8 +189,51 @@ pub(super) struct Client {
     boot: bool,
     conflict: bool,
     drag_origin: Option<egui::Pos2>,
+    clock: Option<Instant>,
+    materials: forge_io::ViewportMaterials,
 }
 impl Client {
+    /// Playback is local-only. The authority sees no new revision and
+    /// LiveAsset::scrub reevaluates the pose with every pinned override.
+    fn advance(&mut self, now: Instant) -> Result<bool> {
+        let Some(before) = self.clock else {
+            return Ok(false);
+        };
+        let dt = now.saturating_duration_since(before);
+        if dt < Duration::from_millis(33) {
+            return Ok(false);
+        }
+        self.clock = Some(now);
+        if self.pending.is_some() || self.drag_origin.is_some() {
+            return Ok(false);
+        }
+        let Some(current) = self.asset.time() else {
+            self.clock = None;
+            return Ok(false);
+        };
+        let Some((i, clip)) = self
+            .asset
+            .clips()
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.name == current.clip)
+        else {
+            self.clock = None;
+            return Ok(false);
+        };
+        let width = clip.end_seconds - clip.start_seconds;
+        if width <= 0. {
+            self.clock = None;
+            return Ok(false);
+        }
+        let t = clip.start_seconds
+            + (current.time_seconds - clip.start_seconds + dt.as_secs_f32()).rem_euclid(width);
+        self.asset.scrub(i, t)?;
+        Ok(true)
+    }
+    pub(super) fn announce_ready(&mut self) -> Result<()> {
+        self.wire.send(json!({"kind":"ready"}))
+    }
     fn receive(&mut self, v: Value) -> Result<()> {
         if v["kind"] == "reject" {
             let base = number(&v, "base")?;
@@ -266,6 +309,12 @@ pub fn preview_client(path: &Path, headless: bool) -> Result<()> {
     let asset = LiveAsset::open(path)?;
     let wire = transport(io::stdin(), io::stdout());
     let mut client = Client {
+        materials: if headless {
+            Default::default()
+        } else {
+            asset.viewport_materials()?
+        },
+        clock: None,
         asset,
         wire,
         pending: None,
@@ -277,8 +326,8 @@ pub fn preview_client(path: &Path, headless: bool) -> Result<()> {
         conflict: false,
         drag_origin: None,
     };
-    client.wire.send(json!({"kind":"ready"}))?;
     if headless {
+        client.announce_ready()?;
         let mut b = [0; MAX_LIVE_PACKET_BYTES];
         while let Some(n) = client.wire.rx.wait(&mut b) {
             client.receive(serde_json::from_slice(&b[..n]).map_err(error)?)?
@@ -348,6 +397,7 @@ impl super::Studio {
             atlas,
             true,
         )?;
+        self.world.bind_materials(c.asset.scene(), &c.materials);
         self.scene = c.asset.scene().clone();
         self.dirty = true;
         self.quick_frame_pending = true;
@@ -364,8 +414,12 @@ impl super::Studio {
         ctx.request_repaint_after(std::time::Duration::from_millis(5));
         if let Err(e) = c
             .poll()
+            .and_then(|dirty| c.advance(Instant::now()).map(|advanced| dirty || advanced))
             .and_then(|dirty| if dirty { self.refresh_live() } else { Ok(()) })
         {
+            if let Some(c) = &mut self.live {
+                c.clock = None;
+            }
             self.status = format!("Live sync paused: {e}");
             self.error = true;
         }
@@ -418,13 +472,33 @@ impl super::Studio {
                         ui.selectable_value(&mut selected, j, &clip.name);
                     }
                 });
-            let clip = &clips[selected];
-            let mut time = t.time_seconds;
+            let Some(clip) = clips.get(selected) else {
+                return;
+            };
+            if ui
+                .add_enabled(
+                    clip.end_seconds > clip.start_seconds,
+                    egui::Button::new(if c.clock.is_some() { "Pause" } else { "Play" }),
+                )
+                .clicked()
+            {
+                c.clock = if c.clock.is_some() {
+                    None
+                } else {
+                    Some(Instant::now())
+                };
+            }
+            let mut time = if selected == i {
+                t.time_seconds
+            } else {
+                clip.start_seconds
+            };
             if ui
                 .add(egui::Slider::new(&mut time, clip.start_seconds..=clip.end_seconds).text("s"))
                 .changed()
                 || selected != i
             {
+                c.clock = None;
                 if let Err(e) = c
                     .asset
                     .scrub(selected, time)
@@ -453,7 +527,8 @@ impl super::Studio {
                     return;
                 }
                 let center = rect.center()
-                    + egui::vec2(p.dot(right), -p.dot(up)) * (rect.height() * 1.1 / z);
+                    + egui::vec2(p.dot(right), -p.dot(up))
+                        * (rect.height() * self.camera.focal / z);
                 painter.circle_stroke(center, 26., egui::Stroke::new(2_f32, ink));
                 painter.circle_filled(center, 3., ink);
                 if r.drag_started_by(egui::PointerButton::Primary) {
@@ -521,8 +596,7 @@ impl super::Studio {
 mod interaction {
     use super::*;
     use crate::{Loader, Studio};
-    #[test]
-    fn synthetic_egui_brush_and_gizmo_emit_authority_checked_locks() {
+    fn live_fixture() -> (Studio, Sender, Receiver) {
         // Generated by forge-io tests/formats.rs, two triangles/bones and a tiny PBR atlas.
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/live_rig.glb");
         let asset = LiveAsset::open(&path).unwrap();
@@ -535,9 +609,11 @@ mod interaction {
             Loader::Document(forge_io::import_document),
         )
         .unwrap();
-        let (mut parent_tx, rx) = ring();
-        let (tx, mut parent_rx) = ring();
+        let (parent_tx, rx) = ring();
+        let (tx, parent_rx) = ring();
         app.live = Some(Client {
+            materials: asset.viewport_materials().unwrap(),
+            clock: None,
             asset,
             wire: Wire { rx, tx },
             pending: None,
@@ -555,6 +631,53 @@ mod interaction {
         app.camera.pitch = 0.;
         app.camera.yaw = 0.;
         app.camera.distance = 3.;
+        (app, parent_tx, parent_rx)
+    }
+    #[test]
+    fn live_studio_paints_full_panels_and_all_passes_offscreen() {
+        use crate::{Aov, Mode};
+        let (mut app, _parent_tx, mut parent_rx) = live_fixture();
+        let ctx = egui::Context::default();
+        let mut bytes = [0; MAX_LIVE_PACKET_BYTES];
+        assert!(parent_rx.try_pop(&mut bytes).is_none());
+        app.live.as_mut().unwrap().announce_ready().unwrap();
+        let n = parent_rx.try_pop(&mut bytes).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes[..n]).unwrap()["kind"],
+            "ready"
+        );
+        for mode in [Mode::Studio, Mode::Clay, Mode::Wire, Mode::Curvature]
+            .into_iter()
+            .chain(Aov::ALL.map(Mode::Aov))
+        {
+            app.mode = mode;
+            app.dirty = true;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960., 680.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| app.paint(ctx),
+            );
+            assert!(!app.error, "{}", app.status);
+            let texture = app.texture.as_ref().unwrap().id();
+            assert!(app.frame_size[0] >= 250 && app.frame_size[1] >= 200);
+            assert!(output
+                .textures_delta
+                .set
+                .iter()
+                .any(|(id, delta)| *id == texture && delta.image.size() == app.frame_size));
+            let batches = ctx.tessellate(output.shapes, output.pixels_per_point);
+            assert!(batches.iter().any(|p|matches!(&p.primitive,egui::epaint::Primitive::Mesh(m) if m.texture_id==texture && !m.indices.is_empty())));
+        }
+        assert!(parent_rx.try_pop(&mut bytes).is_none());
+    }
+    #[test]
+    fn synthetic_egui_brush_and_gizmo_emit_authority_checked_locks() {
+        let (mut app, mut parent_tx, mut parent_rx) = live_fixture();
         let ctx = egui::Context::default();
         let center = egui::pos2(160., 120.);
         let frame = |app: &mut Studio, events: Vec<egui::Event>| {
@@ -620,7 +743,17 @@ mod interaction {
                 value: HumanOverride::ProtectedPaintMask(_)
             }
         ));
-        assert_eq!(app.live.as_ref().unwrap().asset.state().locks().len(), 2);
+        let c = app.live.as_mut().unwrap();
+        let revision = c.asset.state().revision();
+        let pin = c.asset.local_pose(LiveBoneId(1)).unwrap();
+        let start = Instant::now();
+        c.clock = Some(start);
+        assert!(!c.advance(start + Duration::from_millis(10)).unwrap());
+        assert!(c.advance(start + Duration::from_millis(175)).unwrap());
+        assert_eq!(c.asset.state().revision(), revision);
+        assert_eq!(c.asset.local_pose(LiveBoneId(1)).unwrap(), pin);
+        assert_eq!(c.asset.state().locks().len(), 2);
+        app.refresh_live().unwrap();
         assert!(app.world.atlas.as_ref().unwrap().color_override.is_some());
     }
 }
