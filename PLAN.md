@@ -87,7 +87,8 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   conserves volume per closed shell. Positive thickness enables swept
   vertex–triangle and nonparallel interior edge–edge checks between panels
   and for nonadjacent self-contacts. A single triangle BVH enumerates pairs;
-  the solver isolates coplanarity roots and distributes load at impact.
+  the solver isolates coplanarity roots, skips out-of-bounds crossings
+  and distributes load using the first finite-feature impact.
   Exactly parallel segments and persistent coplanar sliding are not general
   edge CCD. Pins address original render vertices. Translation (m) and rotation (rad)
   curves drive rigid motion or pin positions about the initial center, never
@@ -128,7 +129,8 @@ cargo run --release --locked -p forge-geom --example kernel_bench
 cargo run --release --locked -p forge-geom --example meshlet_bench -- 1024
 ```
 
-The first example measures graph replay, pinned cloth and shared-joint IK.
+The first example measures graph replay, pinned cloth, 4,096-key playback
+and shared-joint IK.
 The second builds 2,097,152 terrain triangles and measures preprocessing and
 cut selection separately. Neither measures drawing, GPU frame rate, export,
 or CLI cold start. Record those separately on the target machine.

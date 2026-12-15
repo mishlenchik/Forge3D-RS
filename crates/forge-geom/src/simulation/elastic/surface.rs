@@ -83,37 +83,34 @@ fn witness(
     now: [DVec3; 3],
     thickness: f64,
 ) -> Option<(f64, DVec3)> {
-    let start = area(rest).try_normalize()?.dot(old - rest[0]);
-    let end = area(now).try_normalize()?.dot(p - now[0]);
-    let side = if start.abs() < 1e-12 {
-        end.signum()
-    } else {
-        start.signum()
-    };
-    if side * end >= thickness {
+    // A deforming triangle can sweep across a trajectory several times
+    // even if the endpoints have the same sign. Test each candidate in a
+    // moving frame anchored at A. An earlier plane hit outside the triangle
+    // must not mask a later contact, or determine the side of that contact.
+    let frame = |x, [a, b, c]: [DVec3; 3]| [x - a, b - a, c - a];
+    let start = frame(old, rest);
+    let end = frame(p, now);
+    let hit = crossing::first(start, end, |t| {
+        let [r, e, f] = std::array::from_fn(|i| start[i].lerp(end[i], t));
+        let weights = barycentric(r, [DVec3::ZERO, e, f])?;
+        let [dr, de, df] = std::array::from_fn(|i| end[i] - start[i]);
+        let speed = dr - weights.y * de - weights.z * df;
+        let approach = speed.dot(e.cross(f).try_normalize()?);
+        // A tangent graze carries no directed crossing impulse.
+        if approach.abs() <= 1e-12 * speed.length() {
+            return None;
+        }
+        Some((-approach.signum(), weights))
+    });
+    if hit.is_some() {
+        return hit;
+    }
+    // Still prevent near misses from falling inside the collision shell.
+    let distance = area(now).try_normalize()?.dot(end[0]);
+    if distance.abs() >= thickness {
         return None;
     }
-    if side * end >= 0. || start.abs() < 1e-12 {
-        return Some((side, barycentric(p, now)?));
-    }
-    // The signed tetrahedron volume varies cubically in time. A bracket
-    // isolates a sign-changing root without relying on a plane linearization.
-    let at = |t: f64| {
-        let tri = std::array::from_fn(|i| rest[i].lerp(now[i], t));
-        (old.lerp(p, t), tri)
-    };
-    let (mut lo, mut hi) = (0., 1.);
-    for _ in 0..32 {
-        let mid = (lo + hi) * 0.5;
-        let (point, tri) = at(mid);
-        if side * area(tri).dot(point - tri[0]) > 0. {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    let (point, tri) = at((lo + hi) * 0.5);
-    Some((side, barycentric(point, tri)?))
+    Some((distance.signum(), barycentric(p, now)?))
 }
 
 struct Contact {
@@ -269,6 +266,63 @@ impl SurfaceContacts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_plane_crossing_can_be_the_first_contact_on_the_finite_face() {
+        // C(t) = (0, 1, t), P_y(t) = t, and P_z(t) = (a+b)t - ab.
+        // Coplanarity is exactly -(t-a)(t-b). The point lies outside at
+        // t=a and inside at t=b. Both endpoint signs are negative.
+        let start = [DVec3::ZERO, DVec3::X, DVec3::Y];
+        let end = [DVec3::ZERO, DVec3::X, DVec3::Y + DVec3::Z];
+        let permutations = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 2, 0],
+            [1, 0, 2],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        for i in 1..32 {
+            for j in i + 1..32 {
+                let (a, b) = (f64::from(i) / 32., f64::from(j) / 32.);
+                let x = (1. - b) * 0.5;
+                let path =
+                    |t: f64| DVec3::new((t - b) * (1. - b) / (b - a) + x, t, (a + b) * t - a * b);
+                let shift = |t: f64| DVec3::new(0.125 + 0.625 * t, 0.5 - 0.5 * t, 3. + 0.75 * t);
+                for scale in [0.001, 1., 1000.] {
+                    for order in permutations {
+                        let test = |extra: DVec3| {
+                            let at = |t| (path(t) + shift(t) - extra) * scale;
+                            let from = order.map(|k| (start[k] + shift(0.)) * scale);
+                            let to = order.map(|k| (end[k] + shift(1.)) * scale);
+                            witness(at(0.), at(1.), from, to, 1e-5 * scale)
+                        };
+                        let (side, w) = test(DVec3::ZERO).unwrap();
+                        let expected = DVec3::from_array(order.map(|k| [x, x, b][k]));
+                        assert!(w.abs_diff_eq(expected, 1e-8));
+                        let flipped = order[1] != (order[0] + 1) % 3;
+                        assert_eq!(side, if flipped { -1. } else { 1. });
+                        assert!(test(2. * DVec3::X).is_none());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tangencies_do_not_pull_a_departing_particle_back_to_the_surface() {
+        let from = [DVec3::ZERO, DVec3::X, DVec3::Y];
+        let to = [DVec3::ZERO, DVec3::X, DVec3::Y + DVec3::Z];
+        // The signed separation is -(t-.5)^2: a tangent, not a crossing.
+        let p = DVec3::new(0.125, 0., -0.25);
+        assert!(witness(p, p + DVec3::Y + DVec3::Z, from, to, 0.001).is_none());
+        let above = DVec3::new(0.125, 0.5, 0.0005);
+        for sign in [-1., 1.] {
+            let pos = above * DVec3::new(1., 1., sign);
+            let (side, _) = witness(pos, pos, from, from, 0.001).unwrap();
+            assert_eq!(side, sign);
+        }
+    }
 
     #[test]
     fn witness_uses_time_of_impact_for_a_sliding_triangle_on_either_side() {
