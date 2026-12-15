@@ -680,3 +680,6 @@ mod primitives;
 
 #[path = "graph/modifiers.rs"]
 mod modifiers;
+
+#[path = "graph/clearance.rs"]
+mod clearance;

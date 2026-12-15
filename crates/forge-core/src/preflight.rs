@@ -3,6 +3,25 @@ use crate::ForgeError;
 use serde::Serialize;
 use std::{collections::BTreeMap, fmt};
 
+/// A finite, signed length suggested for a recipe field. Serialized as a
+/// JSON number, not as a string. The private field prevents NaN values.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct SuggestedMetres(f32);
+
+impl SuggestedMetres {
+    pub fn new(value: f32) -> Option<Self> {
+        value.is_finite().then_some(Self(value))
+    }
+
+    pub fn get(self) -> f32 {
+        self.0
+    }
+}
+
+// Verified finite at construction. All inhabitable values are reflexive.
+impl Eq for SuggestedMetres {}
+
 /// Replacements offered for review, never automatically applied. Integer
 /// degrees round outward so a suggested interval contains the sampled angle.
 /// A diagnostic may offer multiple replacements that should be tried together.
@@ -10,6 +29,7 @@ use std::{collections::BTreeMap, fmt};
 #[serde(untagged)]
 pub enum KernelSuggestion {
     Integer(u64),
+    Metres(SuggestedMetres),
     Pair([u64; 2]),
     /// Restore an optional value to its default (JSON null).
     Reset,
@@ -19,6 +39,7 @@ impl fmt::Display for KernelSuggestion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Integer(n) => write!(f, "{n}"),
+            Self::Metres(n) => write!(f, "{}", n.get()),
             Self::Pair(p) => write!(f, "{p:?}"),
             Self::Reset => f.write_str("null"),
         }

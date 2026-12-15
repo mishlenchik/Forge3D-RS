@@ -196,11 +196,26 @@ fn extrude_edges(t: &HalfEdgeMesh, edges: &[[u32; 2]], offset: Vec3) -> Result<M
     Ok(out)
 }
 
-/// Intersect the two lines offset inward by a metric distance at each corner.
 fn offset_ring(m: &Mesh, f: &[u32], amount: f32, out: &mut Mesh) -> Result<Vec<u32>> {
+    let first = out.positions.len();
+    offset_face(m, f, amount, &mut out.positions, |_, before, after| {
+        check(before.dot(after) > 0., "inset/bevel exceeds face clearance")
+    })?;
+    Ok((first as u32..out.positions.len() as u32).collect())
+}
+
+/// Intersect the two offset lines per corner, then inspect each oriented
+/// edge. Preflight uses the same f32 positions without allocating faces.
+pub(super) fn offset_face(
+    m: &Mesh,
+    f: &[u32],
+    amount: f32,
+    positions: &mut Vec<Vec3>,
+    mut visit: impl FnMut(usize, Vec3, Vec3) -> Result<()>,
+) -> Result<()> {
     check(finite(amount), "expected positive inset/bevel width")?;
     let n = normal(m, f);
-    let mut ids = vec![];
+    let base = positions.len();
     for i in 0..f.len() {
         let p = point(m, f[i]);
         let a = (p - point(m, f[(i + f.len() - 1) % f.len()])).normalize();
@@ -212,16 +227,15 @@ fn offset_ring(m: &Mesh, f: &[u32], amount: f32, out: &mut Mesh) -> Result<Vec<u
         let u = n.cross(a).normalize();
         let v = n.cross(b).normalize();
         let q = p + (u + v) * (amount / (1. + u.dot(v)));
-        ids.push(vertex(out, q));
+        positions.push(q);
     }
-    for ((a, b), (i, j)) in edges(f).zip(edges(&ids)) {
-        check(
-            (point(m, b) - point(m, a)).dot(point(out, j) - point(out, i)) > 0.,
-            "inset/bevel exceeds face clearance",
-        )?;
+    for (i, (a, b)) in edges(f).enumerate() {
+        let after = positions[base + (i + 1) % f.len()] - positions[base + i];
+        visit(i, point(m, b) - point(m, a), after)?;
     }
-    Ok(ids)
+    Ok(())
 }
+
 fn inset(m: &Mesh, faces: &[usize], amount: f32) -> Result<Mesh> {
     let mask = selection(m, faces)?;
     let mut out = m.clone();

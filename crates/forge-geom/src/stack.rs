@@ -59,14 +59,19 @@ pub fn weighted_normals(m: &Mesh, angle_degrees: f32) -> Result<Mesh> {
     shade_weighted(m, cosine(angle_degrees)?)
 }
 
-pub(crate) fn solidify(t: &HalfEdgeMesh, thickness: f32, fill: bool) -> Result<Mesh> {
+pub(super) fn shell_offsets(
+    t: &HalfEdgeMesh,
+    thickness: f32,
+    positions: &mut Vec<Vec3>,
+    mut visit: impl FnMut(usize, usize, Vec3, Vec3) -> Result<()>,
+) -> Result<()> {
     let m = &t.mesh;
     check(
         finite(thickness.abs()),
         "solidify requires nonzero thickness",
     )?;
     check(m.positions.len() <= LIMIT / 2, "solidify exceeds budget")?;
-    let mut out = m.clone();
+    let base = positions.len();
     let mut normals = vec![Vec3::ZERO; m.positions.len()];
     let mut count = vec![0usize; m.positions.len()];
     for f in &m.faces {
@@ -81,16 +86,28 @@ pub(crate) fn solidify(t: &HalfEdgeMesh, thickness: f32, fill: bool) -> Result<M
     for (i, &v) in m.positions.iter().enumerate() {
         let n = normals[i] / count[i] as f32;
         check(n.length_squared() > 1e-8, "undefined shell direction")?;
-        vertex(&mut out, v - thickness * n / n.length_squared());
+        positions.push(v - thickness * n / n.length_squared());
     }
+    for (fi, f) in m.faces.iter().enumerate() {
+        for (i, (a, b)) in edges(f).enumerate() {
+            let after = positions[base + b as usize] - positions[base + a as usize];
+            visit(fi, i, point(m, b) - point(m, a), after)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn solidify(t: &HalfEdgeMesh, thickness: f32, fill: bool) -> Result<Mesh> {
+    let m = &t.mesh;
+    let mut out = m.clone();
+    shell_offsets(t, thickness, &mut out.positions, |_, _, before, after| {
+        check(
+            before.dot(after) > 0.,
+            "solidify inverts an edge; reduce thickness",
+        )
+    })?;
     let k = m.positions.len() as u32;
     for f in &m.faces {
-        for (a, b) in edges(f) {
-            check(
-                (point(m, b) - point(m, a)).dot(point(&out, b + k) - point(&out, a + k)) > 0.,
-                "solidify inverts an edge; reduce thickness",
-            )?;
-        }
         out.faces.push(f.iter().rev().map(|i| i + k).collect());
     }
     if fill {
@@ -266,12 +283,31 @@ pub(crate) fn array(
 /// Per-half-edge setbacks. A zero width leaves the edge unsplit; the two
 /// incident faces share its trimmed endpoints. This permits one-edge
 /// chamfers, feature-only rims and weighted transitions without T-junctions.
-pub(crate) fn limited(
+pub(super) struct LimitedLayout {
+    out: Mesh,
+    widths: Vec<f32>,
+    corners: Vec<[u32; 2]>,
+}
+
+impl LimitedLayout {
+    pub fn directions(&self, t: &HalfEdgeMesh, i: usize) -> (Vec3, Vec3) {
+        let h = &t.half_edges[i];
+        let next = &t.half_edges[h.next];
+        let before = point(&t.mesh, next.origin) - point(&t.mesh, h.origin);
+        let after =
+            point(&self.out, self.corners[h.next][0]) - point(&self.out, self.corners[i][1]);
+        (before, after)
+    }
+}
+
+/// Resolve edge weights, miters and tips once. The same layout drives
+/// geometric clearance checks and actual polygon emission.
+pub(super) fn limited_layout(
     t: &HalfEdgeMesh,
     width: f32,
     angle: f32,
     weights: &[EdgeWeight],
-) -> Result<Mesh> {
+) -> Result<Option<LimitedLayout>> {
     check(
         finite(width) && t.closed(),
         "limited bevel needs positive width and a closed mesh",
@@ -316,7 +352,7 @@ pub(crate) fn limited(
         "bevel weight references a missing edge",
     )?;
     if widths.iter().all(|&v| v == 0.) {
-        return Ok(m.clone());
+        return Ok(None);
     }
     let mut out = Mesh {
         positions: m.positions.clone(),
@@ -366,25 +402,43 @@ pub(crate) fn limited(
             [a, b]
         });
     }
+    Ok(Some(LimitedLayout {
+        out,
+        widths,
+        corners,
+    }))
+}
+
+pub(crate) fn limited(
+    t: &HalfEdgeMesh,
+    width: f32,
+    angle: f32,
+    weights: &[EdgeWeight],
+) -> Result<Mesh> {
+    let Some(mut layout) = limited_layout(t, width, angle, weights)? else {
+        return Ok(t.mesh.clone());
+    };
+    let es = &t.half_edges;
+    let m = &t.mesh;
     for (fi, f) in m.faces.iter().enumerate() {
         let mut poly = vec![];
         for j in 0..f.len() {
             let i = t.face_heads[fi] + j;
-            let h = &es[i];
-            let [a, b] = corners[i];
+            let [a, b] = layout.corners[i];
             poly.push(a);
             if b != a {
-                poly.push(b)
+                poly.push(b);
             }
-            let c = corners[h.next][0];
-            let expected = point(m, es[h.next].origin) - point(m, h.origin);
-            check(
-                expected.dot(point(&out, c) - point(&out, b)) > 0.,
-                "bevel exceeds edge clearance",
-            )?;
+            let (before, after) = layout.directions(t, i);
+            check(before.dot(after) > 0., "bevel exceeds edge clearance")?;
         }
-        out.faces.push(poly);
+        layout.out.faces.push(poly);
     }
+    let LimitedLayout {
+        mut out,
+        widths,
+        corners,
+    } = layout;
     for (i, h) in es.iter().enumerate() {
         let j = h.twin.unwrap();
         if widths[i] > 0. && i < j {
