@@ -242,6 +242,8 @@ fn authoring_help_schema_and_executable_example() {
     let help = String::from_utf8(run(&dir, &["--help"]).stdout).unwrap();
     let bench = String::from_utf8(run(&dir, &["bench", "--help"]).stdout).unwrap();
     for hidden in [
+        "startup",
+        "review-plan",
         "stage6-checkpoint",
         "stage7-rtx",
         "demo-owl",

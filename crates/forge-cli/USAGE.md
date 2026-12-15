@@ -118,6 +118,11 @@ Always inspect a full-resolution render before delivery.
 - `render --beauty --samples 4` supersamples at twice each dimension (up to 3 MP output); `--samples 1` requests a single sample. For the default diagnostic sheet use `--label-page N` (one-based) and read `label_pages` from the result. In MCP, set `beauty: true` with `samples: 4` or pass `label_page` to `render_preview`.
 - `forge3d preview --snapshot scene.glb albedo.png --camera postcard --mode albedo` checks embedded GLB maps headlessly. It uses the [viewport](../forge-viewer/README.md), not the lit renderer. `forge3d bench --help` lists development-only studies.
 
+## Measuring the CLI and MCP separately
+
+- `forge3d bench startup` measures 21 fresh processes each for `doctor`, `--help`, `--version`, and `schema --list`, in that order. It checks real responses, including both interchange formats. JSON includes raw nanoseconds, first run, median, 95th percentile and binary SHA-256. Includes process exit and output capture. No discarded starts and no OS cache flush, so this is not a cold boot. Use `bench startup --enforce` to fail after reporting if debug assertions are enabled or the median `doctor` wall time is at least 5 ms.
+- `forge3d bench review-plan` measures an existing in-process MCP session with a sphere and 23 environment edits in one read-only batch. Each of two scenes has one warmup and five measured requests. The check covers parsing, geometry, QA and serialization, not process creation or interprocess transport. Results must match byte for byte and the live revision must stay zero.
+
 ## Hard-surface workflows
 
 ```sh

@@ -1,3 +1,4 @@
+mod bench;
 mod demo;
 mod doctor;
 mod helio;
@@ -39,6 +40,8 @@ Version: forge3d --version
 ";
 
 const BENCH_HELP: &str = "USAGE: forge3d bench <command> [arguments]
+  startup [--enforce]
+  review-plan
   gpu-smoke <output.png> [--input <helio_v2_textured.glb>]
   textured-preview <output.png> --input <helio_v2_textured.glb>
   helio-pbr <new-output-directory>
@@ -74,7 +77,9 @@ fn run() -> Result<()> {
     if bench
         != matches!(
             command,
-            "gpu-smoke"
+            "startup"
+                | "review-plan"
+                | "gpu-smoke"
                 | "textured-preview"
                 | "helio-pbr"
                 | "analyze-imported"
@@ -103,6 +108,16 @@ fn run() -> Result<()> {
         "-V" | "--version" | "version" if args.len() == 1 => {
             println!("forge3d {}", env!("CARGO_PKG_VERSION"))
         }
+        "startup" => match &args[1..] {
+            [] => bench::startup(false)?,
+            [flag] if flag == "--enforce" => bench::startup(true)?,
+            _ => {
+                return Err(ForgeError(
+                    "usage: forge3d bench startup [--enforce]".into(),
+                ))
+            }
+        },
+        "review-plan" if args.len() == 1 => bench::review()?,
         "gpu-smoke" if args.len() == 2 => surface::smoke(Path::new(arg(1)?))?,
         "gpu-smoke" | "textured-preview" if args.len() == 4 && args[2] == "--input" => {
             helio_pbr::textured_frame(
