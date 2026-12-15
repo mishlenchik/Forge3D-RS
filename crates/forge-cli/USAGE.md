@@ -67,6 +67,24 @@ When present, `suggested_values` maps pointers to proposed replacements. Check t
 3. Compare `result.candidate` (bounds and counts), `qa`, `critique` and `planned_adjustments`. This evaluates the real commands, unlike a cost estimate. It cannot publish a scene, issue a token or invalidate another plan. On a QA refusal, inspect `diagnostic.qa`: counts cover all detected failures, with up to four examples per category. On `transaction.stale_revision`, inspect again and reassess the proposed edit instead of incrementing the revision yourself.
 4. Send the chosen commands with the same `if_revision` and no `review_only` flag to request a new plan. An ordinary preview replaces the pending plan. Review its exact result, then send only `{"planHash":"…"}`. A token is single-use, and no other field is accepted on commit.
 
+### Review an image without writing a file
+
+Add `"frame":"image"` to a `plan_scene_edit` preview to see the candidate **after** any reviewed adjustments. Keep `"review_only":true` while comparing alternatives. Use `"frame":"metrics"` instead for a text-only client. To inspect the current scene, pass these arguments to `inspect_scene`:
+
+```json
+{"view":"frame","camera":"street","aspect_ratio":1.6,"include_image":true}
+```
+
+Omit `camera` to use the first camera or automatic framing. Omit `include_image` for measurements only. Use `if_revision` to guard an inspection. Read `structuredContent.result.frame`; an optional PNG is the separate MCP image in `content[1]`. It is never repeated in the JSON or written by this call.
+
+The probe renders a deterministic, single-sample **CPU beauty** frame with a 256-pixel long side. It accepts at most 4,096 parts and 350,000 triangles. Visibility counts the front-most rasterized surface at each pixel centre. A tiny, transparent or occluded object may not be represented accurately. `bounds_xywh_px` starts at the upper left; `centroid_uv` and `coverage` are normalized to the image. Only geometry pixels contribute to the display luma percentiles. Flags are prompts for inspection, not automatic defects:
+
+- `no_visible_geometry`: verify camera position and target before changing lights.
+- `small_projection` (under 2% coverage) or `touches_frame`: compare a closer or wider view. Intended close-ups and ground planes often touch an edge.
+- `dark_shadows` or `bright_highlights`: at least 20% of geometry pixels are at or below 5 or at or above 250 on the 0–255 luma scale. `narrow_tone_range` means the 5th and 95th percentiles differ by fewer than 16 levels. Check intent before changing exposure.
+
+Always inspect a full-resolution render before delivery.
+
 ## Lights, effects and output
 
 - Use `set_environment` for sky, relative HDRI and height fog. Fog density is specified at `fog_base_height` and falls exponentially with `fog_height_falloff` per metre above it. `add_light` supports point, directional and spot lights. `set_camera` uses a named perspective camera.

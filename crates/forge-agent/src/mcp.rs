@@ -12,6 +12,7 @@ use std::{
 };
 
 pub(crate) mod catalog;
+pub(crate) mod frame;
 mod inspect;
 mod recipe;
 mod world;
@@ -714,7 +715,7 @@ fn schemas(profile: McpToolsetProfile) -> Value {
     );
     add!(
         "inspect_scene",
-        "Pass view:summary for counts and camera names, or view:parts for filtered pages. Follow next.arguments unchanged. Compact views are read-only and skip QA. Empty arguments return full part details and QA.",
+        "Use view:summary for counts, view:parts for pages (follow next.arguments), or view:frame for measured CPU beauty, optionally include_image:true. Compact views are read-only and skip geometry QA. Empty arguments return full detail and QA.",
         inspect::input_schema()
     );
     add!(
@@ -805,6 +806,7 @@ fn schemas(profile: McpToolsetProfile) -> Value {
                 "description":"Same fields as the named MCP tool plus op. For physics, supply active part ids. Costs are bounds, not a topology guarantee."},
             "if_revision":{"type":"integer","minimum":0,"description":"Reject a stale commands batch before resolving assets. Use the revision from inspect_scene."},
             "review_only":{"type":"boolean","default":false,"description":"Evaluate the full candidate without changing the current plan token. Send the chosen commands again without this flag to request a planHash."},
+            "frame":{"enum":["metrics","image"],"type":"string","description":"Measure the candidate with a CPU beauty pass. image attaches PNG as separate MCP content. Omit for geometry-only QA."},
             "floor_y_m":number(),"planHash":string(),"auto_fix":{"type":"boolean"},"camera":string(),
             "aspect_ratio":scalar_limits(0.1,10.),"min_wall_m":scalar_limits(1e-6,1.)}),&[]);
         input["oneOf"]=json!([{"required":["commands"]},{"required":["planHash"]},{"required":["preflight"]}]);
@@ -927,11 +929,28 @@ fn resolve_assets(command: &mut Value, root: &Path) -> DiagnosticResult<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn run_tool(
+    name: &str,
+    args: Value,
+    session: &mut Session,
+    root: &Path,
+) -> DiagnosticResult<Value> {
+    run_recording(
+        name,
+        args,
+        session,
+        root,
+        &mut frame::Recorder::new(Some(root)),
+    )
+}
+
+fn run_recording(
     name: &str,
     mut args: Value,
     session: &mut Session,
     root: &Path,
+    recorder: &mut frame::Recorder<'_>,
 ) -> DiagnosticResult<Value> {
     if session.live.is_some() && !crate::live::permitted(name) {
         return Err(diagnostic::field(
@@ -942,10 +961,10 @@ fn run_tool(
         ));
     }
     if name == "inspect_scene" && args != json!({}) {
-        return inspect::query(args, session);
+        return inspect::query(args, session, recorder);
     }
     if name == "plan_scene_edit" {
-        return crate::transaction::execute_resolving(args, session, |command| {
+        return crate::transaction::execute_resolving(args, session, recorder, |command| {
             resolve_assets(command, root)
         });
     }
@@ -1564,10 +1583,13 @@ fn dispatch(raw: Value, session: &mut Session, root: Option<&Path>) -> Result<Op
                         || args["if_revision"]
                             .as_u64()
                             .is_some_and(|expected| expected != revision));
+                let mut recorder = frame::Recorder::new(root);
                 let result = match root {
-                    Some(root) => run_tool(name, args, session, root),
+                    Some(root) => run_recording(name, args, session, root, &mut recorder),
                     // The in-memory doctor has no filesystem capability.
-                    None if name == "inspect_scene" => run_tool(name, args, session, Path::new("")),
+                    None if name == "inspect_scene" => {
+                        run_recording(name, args, session, Path::new(""), &mut recorder)
+                    }
                     None => Err(diagnostic::failed(
                         "tool is unavailable in the in-memory probe",
                     )),
@@ -1590,8 +1612,7 @@ fn dispatch(raw: Value, session: &mut Session, root: Option<&Path>) -> Result<Op
                     }
                     return Ok(Some(success(
                         id,
-                        json!({"content":[{"type":"text","text":structured.to_string()}],
-                            "structuredContent":structured,"isError":result.is_err()}),
+                        recorder.packet(structured, result.is_err()),
                     )));
                 }
                 let t = session.telemetry()?;
@@ -1610,10 +1631,7 @@ fn dispatch(raw: Value, session: &mut Session, root: Option<&Path>) -> Result<Op
                     structured["state_delta"] = json!(session.last_delta());
                     structured["delta_notes"]=json!("Wall minimum is measured by sampled exact inward rays; AABB and volume scope is edited part for sculpt/pose, otherwise entire scene.");
                 }
-                success(
-                    id,
-                    json!({"content":[{"type":"text","text":structured.to_string()}],"structuredContent":structured,"isError":result.is_err()}),
-                )
+                success(id, recorder.packet(structured, result.is_err()))
             }
         },
         _ => failure(id, -32601, "method not found"),

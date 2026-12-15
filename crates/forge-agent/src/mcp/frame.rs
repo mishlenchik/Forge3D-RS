@@ -1,0 +1,130 @@
+//! Optional evidence for MCP inspection and transactional review. The text
+//! payload carries measurements only. The PNG is a separate content block,
+//! not a data URI in diagnostics, state history, a plan hash or a file.
+use super::*;
+use crate::diagnostic::field;
+use forge_core::Scene;
+use serde::Deserialize;
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Mode {
+    Metrics,
+    Image,
+}
+
+#[derive(Default)]
+pub(crate) struct Recorder<'a> {
+    root: Option<&'a Path>,
+    png: Option<String>,
+}
+
+pub(crate) fn validate_view(
+    scene: &Scene,
+    camera: Option<&str>,
+    aspect: Option<f32>,
+) -> DiagnosticResult<()> {
+    if aspect.is_some_and(|v| !(0.1..=10.).contains(&v)) {
+        return Err(field(
+            "frame.aspect",
+            "/aspect_ratio",
+            "invalid frame aspect ratio",
+            "Pass width divided by height, between 0.1 and 10.",
+        ));
+    }
+    if camera.is_some_and(|name| !scene.cameras.iter().any(|c| c.name == name)) {
+        return Err(field("frame.camera","/camera","no camera with that exact name",
+            "Use an existing camera name from inspect_scene with view: summary, or omit camera for automatic selection."));
+    }
+    Ok(())
+}
+
+impl<'a> Recorder<'a> {
+    pub(super) fn new(root: Option<&'a Path>) -> Self {
+        Self { root, png: None }
+    }
+    /// A scene might predate the current request. Recheck root confinement
+    /// and regular files before a new read, not just when an edit is parsed.
+    fn assets(&self, scene: &Scene) -> DiagnosticResult<()> {
+        let check = |raw: &str, extensions: &[&str]| {
+            let reject = || {
+                field("frame.asset","","image asset is missing or outside this session",
+                "Supply a regular image under this session directory and update the decal or environment.")
+            };
+            let root = self.root.ok_or_else(reject)?;
+            let file = Path::new(raw);
+            let relative = file
+                .strip_prefix(root)
+                .ok()
+                .and_then(|p| p.to_str())
+                .ok_or_else(reject)?;
+            let current = crate::asset_path(root, relative, extensions).map_err(|_| reject())?;
+            if Path::new(&current) != file {
+                return Err(reject());
+            }
+            Ok(())
+        };
+        if let Some(path) = scene
+            .environment
+            .as_ref()
+            .and_then(|env| env.hdri_path.as_deref())
+        {
+            check(path, &["hdr", "exr", "png"])?;
+        }
+        for path in scene.decals.iter().filter_map(|d| d.image.as_deref()) {
+            check(path, &["png"])?;
+        }
+        Ok(())
+    }
+    pub(crate) fn capture(
+        &mut self,
+        scene: &Scene,
+        camera: Option<&str>,
+        aspect: Option<f32>,
+        mode: Mode,
+    ) -> DiagnosticResult<Value> {
+        validate_view(scene, camera, aspect)?;
+        if scene.triangle_count() == 0 {
+            return Err(field(
+                "frame.empty",
+                "",
+                "no renderable geometry",
+                "Create a part first or include one in a review-only candidate.",
+            ));
+        }
+        if scene.parts.len() > 4096 || scene.triangle_count() > 350_000 {
+            return Err(field(
+                "frame.budget",
+                "",
+                "frame exceeds 4096 parts or 350000 triangles",
+                "Inspect summary or parts first, then measure a simplified study.",
+            ));
+        }
+        self.assets(scene)?;
+        let probe=forge_render::probe_beauty(scene,camera,aspect.unwrap_or(4./3.)).map_err(|_|field(
+            "frame.render","","could not render this scene",
+            "Validate geometry and source images. Try an existing camera and a supported HDR or PNG asset."))?;
+        let mut measurements = probe.measurements;
+        if matches!(mode, Mode::Image) {
+            let encoded = forge_io::preview_png_base64(probe.width, probe.height, &probe.rgb)
+                .map_err(|_| {
+                    field(
+                        "frame.encode",
+                        "",
+                        "could not encode the preview",
+                        "Request metrics without an image.",
+                    )
+                })?;
+            self.png = Some(encoded);
+            measurements["image_content_index"] = 1.into();
+        }
+        Ok(measurements)
+    }
+    pub(super) fn packet(self, structured: Value, error: bool) -> Value {
+        let mut content = vec![json!({"type":"text","text":structured.to_string()})];
+        if let (false, Some(data)) = (error, self.png) {
+            content.push(json!({"type":"image","mimeType":"image/png","data":data}));
+        }
+        json!({"content":content, "structuredContent":structured,"isError":error})
+    }
+}

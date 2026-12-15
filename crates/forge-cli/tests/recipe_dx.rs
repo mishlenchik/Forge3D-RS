@@ -604,6 +604,7 @@ struct RpcClient {
     input: Option<std::process::ChildStdin>,
     output: std::io::BufReader<std::process::ChildStdout>,
     id: u64,
+    last_image: Option<String>,
 }
 impl RpcClient {
     fn start(dir: &Scratch) -> Self {
@@ -620,6 +621,7 @@ impl RpcClient {
             input: Some(input),
             output,
             id: 0,
+            last_image: None,
         }
     }
     fn tool(&mut self, name: &str, arguments: Value) -> Value {
@@ -644,6 +646,16 @@ impl RpcClient {
             serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap(),
             *structured
         );
+        let blocks = result["content"].as_array().unwrap();
+        self.last_image = match blocks.as_slice() {
+            [_] => None,
+            [_, png] => {
+                assert_eq!(png["type"], "image");
+                assert_eq!(png["mimeType"], "image/png");
+                Some(png["data"].as_str().unwrap().to_string())
+            }
+            _ => panic!("unexpected MCP content"),
+        };
         structured.clone()
     }
     fn plan(&mut self, args: Value) -> Value {
@@ -743,5 +755,99 @@ fn reviews_compare_candidates_and_keep_pending_hash_even_on_qa_or_revision_failu
         rpc.plan(json!({"commands":alt,"if_revision":0}))["diagnostic"]["code"],
         "transaction.stale_revision"
     );
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
+fn probe_mcp_review_image_matches_committed_scene_without_writing_the_png() {
+    let dir = Scratch::new();
+    let mut rpc = RpcClient::start(&dir);
+    let empty = rpc.tool(
+        "inspect_scene",
+        json!({"view":"frame","include_image":true}),
+    );
+    assert_eq!(empty["diagnostic"]["code"], "frame.empty");
+    assert!(rpc.last_image.is_none());
+    let commands = json!([
+        {"op":"create_part","id":"tower","primitive":{"type":"box","size":[1,1,1]},
+            "transform":{"translation":[0,0.5,0]},"material":{"name":"slate","base_color":[0.02,0.05,0.2,1]}},
+        {"op":"set_camera","camera":{"name":"front","position":[0,0.5,4],"target":[0,0.5,0]}},
+        {"op":"set_camera","camera":{"name":"away","position":[0,0.5,4],"target":[0,0.5,8]}}
+    ]);
+    let preview=rpc.plan(json!({"commands":commands,"frame":"image","camera":"front","aspect_ratio":2,"if_revision":0}));
+    assert_eq!(preview["ok"], true, "{preview}");
+    let probe = &preview["result"]["frame"];
+    assert_eq!(probe["backend"], "cpu");
+    assert_eq!(probe["width"], 256);
+    assert_eq!(probe["height"], 128);
+    assert_eq!(probe["image_content_index"], 1);
+    assert_eq!(probe["visible_parts"], 1);
+    assert_eq!(probe["largest_visible"][0]["id"], "tower");
+    let png = rpc.last_image.take().unwrap();
+    assert!(png.starts_with("iVBORw0KGgo") && png.len() < 384 * 1024);
+    assert!(!preview.to_string().contains("iVBORw"));
+    let metrics =
+        rpc.plan(json!({"commands":commands,"frame":"metrics","review_only":true,"camera":"away"}));
+    assert_eq!(
+        metrics["result"]["frame"]["flags"],
+        json!(["no_visible_geometry"]),
+        "{metrics}"
+    );
+    assert!(rpc.last_image.is_none());
+    assert!(metrics["result"].get("planHash").is_none());
+    assert_eq!(
+        rpc.plan(
+            json!({"commands":commands,"frame":"image","review_only":true,"camera":"missing"})
+        )["diagnostic"]["code"],
+        "frame.camera"
+    );
+    assert!(rpc.last_image.is_none());
+    let info = rpc.tool("inspect_scene", json!({"view":"summary"}));
+    assert_eq!(info["result"]["part_count"], 0);
+    let commit = rpc.plan(json!({"planHash":preview["result"]["planHash"]}));
+    assert_eq!(commit["result"]["published"], true, "{commit}");
+    let revision = commit["result"]["revision"].as_u64().unwrap();
+    assert!(rpc.last_image.is_none());
+    let observed = rpc.tool(
+        "inspect_scene",
+        json!({"view":"frame","include_image":true,"aspect_ratio":2,
+        "camera":"front","if_revision":revision}),
+    );
+    assert_eq!(&observed["result"]["frame"], probe);
+    assert_eq!(rpc.last_image.take().unwrap(), png);
+    assert!(observed.to_string().len() < 2048);
+    for (args, code) in [
+        (
+            json!({"view":"frame","include_image":true,"if_revision":0}),
+            "inspect.stale_revision",
+        ),
+        (
+            json!({"view":"frame","include_bounds":false}),
+            "inspect.frame_options",
+        ),
+        (json!({"view":"frame","limit":3}), "inspect.frame_options"),
+        (
+            json!({"view":"summary","include_image":true}),
+            "inspect.frame_options",
+        ),
+        (json!({"view":"frame","aspect_ratio":0.01}), "frame.aspect"),
+        (json!({"view":"frame","camera":"unknown"}), "frame.camera"),
+    ] {
+        let rejected = rpc.tool("inspect_scene", args);
+        assert_eq!(rejected["diagnostic"]["code"], code, "{rejected}");
+        assert!(rpc.last_image.is_none());
+    }
+    let report = rpc.tool(
+        "inspect_scene",
+        json!({"view":"frame","camera":"front","aspect_ratio":2}),
+    );
+    assert_eq!(
+        report["result"]["frame"]["geometry_pixels"],
+        probe["geometry_pixels"]
+    );
+    assert!(report["result"]["frame"]
+        .get("image_content_index")
+        .is_none());
+    assert!(rpc.last_image.is_none());
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
 }

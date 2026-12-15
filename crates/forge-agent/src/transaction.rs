@@ -35,6 +35,7 @@ struct PlanArgs {
     if_revision: Option<u64>,
     #[serde(default)]
     review_only: bool,
+    frame: Option<crate::mcp::frame::Mode>,
 }
 
 #[derive(Serialize)]
@@ -202,7 +203,12 @@ fn plan_hash(revision: u64, sequence: u64, floor: f32, commands: &[Value]) -> Re
 
 #[cfg(test)]
 pub(crate) fn execute(args: Value, session: &mut Session) -> DiagnosticResult<Value> {
-    execute_resolving(args, session, |_| Ok(()))
+    execute_resolving(
+        args,
+        session,
+        &mut crate::mcp::frame::Recorder::default(),
+        |_| Ok(()),
+    )
 }
 
 /// Check the request and its expected revision before touching asset paths.
@@ -210,6 +216,7 @@ pub(crate) fn execute(args: Value, session: &mut Session) -> DiagnosticResult<Va
 pub(crate) fn execute_resolving(
     args: Value,
     session: &mut Session,
+    recorder: &mut crate::mcp::frame::Recorder<'_>,
     mut resolve: impl FnMut(&mut Value) -> DiagnosticResult<()>,
 ) -> DiagnosticResult<Value> {
     if session.live.is_some() {
@@ -232,6 +239,13 @@ pub(crate) fn execute_resolving(
             "expected an unsigned scene revision",
             "Supply the integer revision returned by inspect_scene.",
         ));
+    }
+    if args
+        .get("frame")
+        .is_some_and(|v| !matches!(v.as_str(), Some("metrics" | "image")))
+    {
+        return Err(diagnostic::field("frame.mode","/frame","unknown frame mode",
+            "Use metrics for a small report, image to attach a PNG, or omit frame to skip rendering."));
     }
     let request: PlanArgs = serde_json::from_value(args).map_err(|e| {
         diagnostic::field(
@@ -279,6 +293,13 @@ pub(crate) fn execute_resolving(
                 session.pending_edit = None;
             }
             let mut proposed = candidate(session, &commands)?;
+            if request.frame.is_some() {
+                crate::mcp::frame::validate_view(
+                    &proposed.scene,
+                    request.camera.as_deref(),
+                    request.aspect_ratio,
+                )?;
+            }
             let auto_fix = request.auto_fix.unwrap_or(false);
             let options = crate::critique::Options {
                 focus: auto_fix.then_some("visual"),
@@ -329,6 +350,14 @@ pub(crate) fn execute_resolving(
                 "candidate":{"part_count":proposed.scene.parts.len(),"triangle_count":proposed.scene.triangle_count(),
                     "world_aabb_m":proposed.scene.bounds()?,"lights":proposed.scene.lights.len(),"cameras":proposed.scene.cameras.len()},
                 "floor":{"axis":"world_y","height_m":floor,"tolerance_m":FLOOR_TOLERANCE_M}});
+            if let Some(mode) = request.frame {
+                report["frame"] = recorder.capture(
+                    &proposed.scene,
+                    request.camera.as_deref(),
+                    request.aspect_ratio,
+                    mode,
+                )?;
+            }
             if request.review_only {
                 report["phase"] = "reviewed".into();
                 report["read_only"] = true.into();

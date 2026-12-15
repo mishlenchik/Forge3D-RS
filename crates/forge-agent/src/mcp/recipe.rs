@@ -360,6 +360,23 @@ pub fn example_requests() -> Result<Vec<Value>> {
 mod tests {
     use super::*;
     #[test]
+    fn complete_dusk_recipe_passes_review_without_publishing_or_weakening_qa() {
+        let example: Value = serde_yaml::from_str(YAML_EXAMPLE).unwrap();
+        let mut session = Session::new("Dusk review");
+        let review = crate::transaction::execute(
+            json!({"commands":example["commands"],
+            "if_revision":0,"review_only":true}),
+            &mut session,
+        )
+        .unwrap();
+        assert_eq!(review["candidate"]["part_count"], 3);
+        assert_eq!(review["qa"]["self_contact_pairs_by_part"], json!({}));
+        assert!(review.get("planHash").is_none());
+        assert_eq!(session.revision(), 0);
+        assert!(session.scene().parts.is_empty());
+    }
+
+    #[test]
     fn schema_matches_command_discovery_and_reference_recipe() {
         let schema = recipe_schema();
         assert_eq!(schema["$defs"].as_object().unwrap().len(), 26);
