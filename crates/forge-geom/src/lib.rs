@@ -4,7 +4,9 @@
 use forge_core::{ForgeError, Mesh, Result, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 mod atlas;
+mod bvh;
 mod preflight;
+mod profile;
 pub use preflight::KernelDiagnostic;
 mod graph;
 pub use graph::{

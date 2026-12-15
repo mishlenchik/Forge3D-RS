@@ -72,6 +72,12 @@ pub(super) fn sketch_profile(
 
 /// Build centered analytic primitives or custom profiles in the given coordinates.
 pub fn primitive(spec: &Primitive) -> Result<Mesh> {
+    spec.evaluate_detailed().map_err(Into::into)
+}
+
+/// Only for already validated authored profiles. Generated circular and
+/// transported rings do not need to repeat an authored-section check.
+pub(super) fn after_profile_check(spec: &Primitive) -> Result<Mesh> {
     use Primitive::*;
     let mut m = match *spec {
         Box { size } => {

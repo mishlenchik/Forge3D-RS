@@ -905,3 +905,6 @@ fn nonuniform_parent_shear_is_addressed_before_publishing_other_staged_parts() {
 
 #[path = "simulation/strips.rs"]
 mod strips;
+
+#[path = "simulation/hinge.rs"]
+mod hinge;

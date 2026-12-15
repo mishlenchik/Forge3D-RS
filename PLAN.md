@@ -33,6 +33,11 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   metres; zero falloff restores homogeneous fog. The brick scalar uses
   dominant-normal world projection, metric cell size and a mortar width
   strictly smaller than half the shorter side.
+  Use `ShaderNodeGraph::validate_detailed()` for literal and socket failures
+  before compiling a material. Mount its pointers under `/binding/graph`.
+  A replacement node index is suggested only when exactly one producer
+  has the required output type and is available to the consumer. Review
+  the intended look before accepting a replacement.
 - `validation_diagnostics` keeps direct joints and surface overlays connected
   without hiding sibling collisions. Shallow classification needs a separating
   translation below 5 mm, not just two nearby vertices: BVH support tests
@@ -46,6 +51,19 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   reject excessive fan-out and impossible packing instead of silently truncating.
   Joining concatenates shells, not a solid union. Keep a normal or UV channel
   only if every input supplies it.
+  Sweep sections and loft rings close themselves: omit a repeated last
+  sample. A lathe meridian includes the implicit radial end caps unless
+  open. Reject crossings, reversals along the same edge and duplicate
+  samples before building faces; a topologically closed star can still
+  self-intersect. Check finite edges in 3D, not just their projection.
+  A per-profile CPU budget of 16 million broad-phase visits covers all
+  rings of a single loft. This does not test distant parts of a sweep or
+  different rings against each other for global self-intersection.
+  `Primitive::preflight_detailed()` and `Primitive::evaluate_detailed()`
+  use the same checks for one shape; mount their paths under `/primitive`
+  for a standalone creation command. Sample-count hints are optional
+  replacements, not automatic edits. Recheck the rest of a recipe after
+  changing tessellation, especially face or vertex selections.
   Call `GeoNodeGraph::preflight_detailed` to check resource bounds before
   generating meshes. Its diagnostics carry a stable `code`, a JSON Pointer
   relative to the graph, a repair hint, and counts for exceeded budgets.
@@ -87,7 +105,8 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   conserves volume per closed shell. Positive thickness enables swept
   vertex–triangle and nonparallel interior edge–edge checks between panels
   and for nonadjacent self-contacts. A single triangle BVH enumerates pairs;
-  the solver isolates coplanarity roots and distributes load at impact.
+  the solver isolates coplanarity roots, skips out-of-bounds crossings
+  and distributes load using the first finite-feature impact.
   Exactly parallel segments and persistent coplanar sliding are not general
   edge CCD. Pins address original render vertices. Translation (m) and rotation (rad)
   curves drive rigid motion or pin positions about the initial center, never
@@ -128,7 +147,8 @@ cargo run --release --locked -p forge-geom --example kernel_bench
 cargo run --release --locked -p forge-geom --example meshlet_bench -- 1024
 ```
 
-The first example measures graph replay, pinned cloth and shared-joint IK.
+The first example measures graph replay, pinned cloth, 4,096-key playback
+and shared-joint IK.
 The second builds 2,097,152 terrain triangles and measures preprocessing and
 cut selection separately. Neither measures drawing, GPU frame rate, export,
 or CLI cold start. Record those separately on the target machine.

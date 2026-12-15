@@ -45,7 +45,7 @@ fn splits([_, c, q, k]: [f64; 4]) -> [f64; 3] {
 }
 
 /// First interior hit that also satisfies the caller's finite-feature test.
-/// A root of the infinite supporting lines can lie outside either segment.
+/// An infinite-line or plane hit may lie outside the segments or triangle.
 pub(super) fn first<T>(
     start: [DVec3; 3],
     end: [DVec3; 3],

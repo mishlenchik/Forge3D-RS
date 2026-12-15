@@ -671,3 +671,9 @@ fn no_unproven_repeat_edit_when_prior_uncertainty_already_spans_the_work_limit()
     assert_eq!(e.code, "graph.vertex_limit");
     assert!(e.suggested_values.is_none());
 }
+
+#[path = "graph/profiles.rs"]
+mod profiles;
+
+#[path = "graph/primitives.rs"]
+mod primitives;

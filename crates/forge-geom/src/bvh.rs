@@ -1,9 +1,13 @@
 //! A deterministic median BVH in double precision. Swept triangle bounds are
-//! refitted each substep; rigid normal-map arcs stay in body-local space.
-use super::Budget;
-use forge_core::Result;
+//! refitted each substep; rigid normal-map arcs and profile edges stay local.
 use glam::DVec3;
 use std::ops::Range;
+
+/// Queries and self-pairs use their caller's work meter and error domain.
+pub(super) trait WorkMeter {
+    type Error;
+    fn charge(&mut self, operations: usize) -> Result<(), Self::Error>;
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Bounds {
@@ -79,13 +83,13 @@ impl Tree {
         self.bounds
     }
 
-    pub fn query(
+    pub fn query<B: WorkMeter>(
         &self,
         path: Bounds,
         items: &[impl Bounded],
         hits: &mut Vec<usize>,
-        budget: &mut Budget,
-    ) -> Result<()> {
+        budget: &mut B,
+    ) -> Result<(), B::Error> {
         budget.charge(1)?;
         if self.bounds.overlaps(path) {
             match &self.region {
@@ -120,22 +124,22 @@ impl Tree {
         }
     }
 
-    pub fn pairs<T: Bounded>(
+    pub fn pairs<T: Bounded, B: WorkMeter>(
         &self,
         items: &[T],
-        budget: &mut Budget,
-        mut visit: impl FnMut(&T, &T, &mut Budget) -> Result<()>,
-    ) -> Result<()> {
+        budget: &mut B,
+        mut visit: impl FnMut(&T, &T, &mut B) -> Result<(), B::Error>,
+    ) -> Result<(), B::Error> {
         self.walk_pairs(self, items, budget, &mut visit)
     }
 
-    fn walk_pairs<T: Bounded>(
+    fn walk_pairs<T: Bounded, B: WorkMeter>(
         &self,
         rhs: &Self,
         items: &[T],
-        budget: &mut Budget,
-        visit: &mut impl FnMut(&T, &T, &mut Budget) -> Result<()>,
-    ) -> Result<()> {
+        budget: &mut B,
+        visit: &mut impl FnMut(&T, &T, &mut B) -> Result<(), B::Error>,
+    ) -> Result<(), B::Error> {
         budget.charge(1)?;
         let same = std::ptr::eq(self, rhs);
         if !same && !self.bounds.overlaps(rhs.bounds) {
@@ -186,6 +190,14 @@ impl Tree {
 mod pair_tests {
     use super::*;
     use std::collections::BTreeSet;
+    struct Counter(usize);
+    impl WorkMeter for Counter {
+        type Error = std::convert::Infallible;
+        fn charge(&mut self, operations: usize) -> Result<(), Self::Error> {
+            self.0 += operations;
+            Ok(())
+        }
+    }
     struct Entry(usize, Bounds);
     impl Bounded for Entry {
         type Key = usize;
@@ -227,14 +239,14 @@ mod pair_tests {
                     }
                 }
                 let mut actual = BTreeSet::new();
-                let mut budget = Budget::new(1_000_000);
+                let mut budget = Counter(0);
                 tree.pairs(&items, &mut budget, |a, b, _| {
                     assert!(actual.insert((a.0, b.0)));
                     Ok(())
                 })
                 .unwrap();
                 assert_eq!(actual, expected);
-                let charged = (1_000_000 - budget.remaining) as u64;
+                let charged = budget.0 as u64;
                 assert!(charged >= Tree::minimum_pair_work(n));
                 if width == 0.1 {
                     assert_eq!(charged, Tree::minimum_pair_work(n));
