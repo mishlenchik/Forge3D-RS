@@ -31,6 +31,8 @@ pub enum KernelSuggestion {
     Integer(u64),
     Metres(SuggestedMetres),
     Pair([u64; 2]),
+    /// A complete replacement for a short selection, in caller order.
+    Indices(Vec<usize>),
     /// Restore an optional value to its default (JSON null).
     Reset,
 }
@@ -41,6 +43,7 @@ impl fmt::Display for KernelSuggestion {
             Self::Integer(n) => write!(f, "{n}"),
             Self::Metres(n) => write!(f, "{}", n.get()),
             Self::Pair(p) => write!(f, "{p:?}"),
+            Self::Indices(ids) => write!(f, "{ids:?}"),
             Self::Reset => f.write_str("null"),
         }
     }

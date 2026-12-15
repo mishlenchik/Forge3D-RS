@@ -81,6 +81,11 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   using exact world coordinates and opposite winding. A real source gives
   an exact remaining triangle count before emitting polygons. Abstract
   graph inputs, mirror clipping and normal splits may retain intervals.
+  Extruded face regions may be separate but must not pinch together at
+  a single vertex. For a short selection, a checked one-face bridge may
+  be offered as a complete replacement array. Parallel boundary extrusion
+  can suggest transverse offset components in metres. These fixes check
+  the local defect, not every later intersection or modeling constraint.
   Inset, full and weighted bevel, and solidify inspect each offset edge.
   `modifier.clearance` can suggest a smaller signed value in metres after
   a second pass over all relevant edges. It is a local clearance check;
