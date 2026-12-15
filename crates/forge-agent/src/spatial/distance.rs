@@ -17,19 +17,55 @@ impl Tri {
         [(a, b), (b, c), (c, a)]
     }
 }
+/// Triangle bounds are shared by every split and leaf comparison. Retain only
+/// the final leaf payload, never the capacity of a partially split parent.
+#[derive(Clone, Copy)]
+struct Bounded {
+    tri: Tri,
+    bounds: Aabb,
+}
 pub(crate) struct Tree {
     b: Aabb,
     node: Node,
 }
 enum Node {
-    Leaf(Vec<Tri>),
+    Leaf(Box<[Bounded]>),
     Branch(Box<Tree>, Box<Tree>),
+}
+#[derive(Clone, Copy)]
+enum Query {
+    Nearest,
+    Count,
 }
 impl Tree {
     pub(crate) fn from_mesh(mesh: &Mesh) -> Result<Self> {
-        let mut welded = std::collections::HashMap::new();
-        let canonical: Vec<_> = mesh
-            .positions
+        Self::with_positions(mesh, &mesh.positions, Query::Nearest)
+    }
+
+    /// Scene QA only needs positions and indices. A reflected polygon reverses
+    /// the fan anchor, so preserve exactly the ordinary transformed winding there.
+    pub(crate) fn world_contacts(
+        mesh: &Mesh,
+        world: forge_core::Mat4,
+        tolerance_m: f32,
+    ) -> Result<usize> {
+        let tree = if world.determinant() < 0.0 {
+            let reflected = crate::transform_mesh(mesh, world);
+            Self::with_positions(&reflected, &reflected.positions, Query::Count)?
+        } else {
+            let positions: Vec<_> = mesh
+                .positions
+                .iter()
+                .map(|&p| world.transform_point3(p))
+                .collect();
+            Self::with_positions(mesh, &positions, Query::Count)?
+        };
+        Ok(tree.self_contacts(tolerance_m))
+    }
+
+    fn with_positions(mesh: &Mesh, positions: &[Vec3], query: Query) -> Result<Self> {
+        let mut welded = std::collections::HashMap::with_capacity(positions.len());
+        let canonical: Vec<_> = positions
             .iter()
             .map(|&v| {
                 let k = v.to_array().map(|x| if x == 0. { 0 } else { x.to_bits() });
@@ -37,19 +73,21 @@ impl Tree {
                 *welded.entry(k).or_insert(next)
             })
             .collect();
-        let tris = mesh
-            .triangles()
-            .map(|ids| {
-                Tri(
-                    ids.map(|i| mesh.positions[i as usize]),
-                    ids.map(|i| canonical[i as usize]),
-                )
-            })
-            .collect::<Vec<_>>();
+        let mut tris = Vec::with_capacity(mesh.triangle_count());
+        for ids in mesh.triangles() {
+            let tri = Tri(
+                ids.map(|i| positions[i as usize]),
+                ids.map(|i| canonical[i as usize]),
+            );
+            tris.push(Bounded {
+                tri,
+                bounds: tri.bounds(),
+            });
+        }
         if tris.is_empty() {
             return Err(err("mesh has no triangles"));
         }
-        Ok(Self::build(tris))
+        Ok(Self::build(&mut tris, query))
     }
     pub(crate) fn between(&self, other: &Self) -> Separation {
         let mut best = Candidate {
@@ -79,10 +117,10 @@ impl Tree {
             }
             (Node::Leaf(aa), Node::Leaf(bb)) => {
                 let mut count = 0;
-                for (i, &x) in aa.iter().enumerate() {
-                    for &y in &bb[if same { i + 1 } else { 0 }..] {
-                        if x.1.iter().any(|v| y.1.contains(v))
-                            || lower(x.bounds(), y.bounds()) > tolerance2
+                for (i, x) in aa.iter().enumerate() {
+                    for y in &bb[if same { i + 1 } else { 0 }..] {
+                        if lower(x.bounds, y.bounds) > tolerance2
+                            || x.tri.1.iter().any(|v| y.tri.1.contains(v))
                         {
                             continue;
                         }
@@ -91,7 +129,7 @@ impl Tree {
                             a: Vec3::ZERO,
                             b: Vec3::ZERO,
                         };
-                        compare_tri(x, y, &mut nearest);
+                        compare_tri(x.tri, y.tri, &mut nearest);
                         count += usize::from(nearest.d <= tolerance2);
                     }
                 }
@@ -105,21 +143,33 @@ impl Tree {
             }
         }
     }
-    fn build(mut tris: Vec<Tri>) -> Self {
+    fn build(tris: &mut [Bounded], query: Query) -> Self {
         let b = tris
             .iter()
             .skip(1)
-            .fold(tris[0].bounds(), |a, t| a.union(t.bounds()));
+            .fold(tris[0].bounds, |a, t| a.union(t.bounds));
         let node = if tris.len() <= 6 {
-            Node::Leaf(tris)
+            Node::Leaf(Box::from(&*tris))
         } else {
             let d = b.size();
             let dim = (0..3).max_by(|&a, &b| d[a].total_cmp(&d[b])).unwrap_or(0);
-            tris.sort_unstable_by(|a, z| {
-                a.bounds().center()[dim].total_cmp(&z.bounds().center()[dim])
-            });
-            let right = tris.split_off(tris.len() / 2);
-            Node::Branch(Box::new(Self::build(tris)), Box::new(Self::build(right)))
+            let middle = tris.len() / 2;
+            let compare = |a: &Bounded, z: &Bounded| {
+                a.bounds.center()[dim].total_cmp(&z.bounds.center()[dim])
+            };
+            // Nearest-point ties are observable, so retain the original ordering
+            // there. Counting self-contacts only requires a median partition.
+            match query {
+                Query::Nearest => tris.sort_unstable_by(compare),
+                Query::Count => {
+                    tris.select_nth_unstable_by(middle, compare);
+                }
+            }
+            let (left, right) = tris.split_at_mut(middle);
+            Node::Branch(
+                Box::new(Self::build(left, query)),
+                Box::new(Self::build(right, query)),
+            )
         };
         Self { b, node }
     }
@@ -170,8 +220,8 @@ fn compare(a: &Tree, b: &Tree, best: &mut Candidate) {
         (Node::Leaf(aa), Node::Leaf(bb)) => {
             for x in aa {
                 for y in bb {
-                    if lower(x.bounds(), y.bounds()) < best.d {
-                        compare_tri(*x, *y, best);
+                    if lower(x.bounds, y.bounds) < best.d {
+                        compare_tri(x.tri, y.tri, best);
                     }
                 }
             }
@@ -307,6 +357,66 @@ fn pair_segments(p: Vec3, q: Vec3, r: Vec3, s: Vec3) -> (Vec3, Vec3) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn brute_contacts(mesh: &Mesh, tolerance: f32) -> usize {
+        let triangles = mesh
+            .triangles()
+            .map(|ids| Tri(ids.map(|id| mesh.positions[id as usize]), [0; 3]))
+            .collect::<Vec<_>>();
+        let mut count = 0;
+        for (i, &a) in triangles.iter().enumerate() {
+            for &b in &triangles[i + 1..] {
+                if a.0.iter().any(|p| b.0.contains(p)) {
+                    continue;
+                }
+                let mut best = Candidate::new(a.0[0], b.0[0]);
+                compare_tri(a, b, &mut best);
+                count += usize::from(best.d <= tolerance * tolerance);
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn compact_bvh_preserves_exact_pair_counts_under_reflection_seams_and_near_gaps() {
+        use forge_core::Mat4;
+        let mut mesh = Mesh::default();
+        // Rows of quads with independent vertex indices at common seams, a
+        // nearly coplanar second layer, and inclined quads crossing both.
+        for i in 0..6 {
+            for j in 0..3 {
+                let a = Vec3::new(i as f32, j as f32, 0.);
+                for offset in [0., 0.000_001_5] {
+                    let p = a + Vec3::Z * offset;
+                    let start = mesh.positions.len() as u32;
+                    mesh.positions
+                        .extend([p, p + Vec3::X, p + Vec3::X + Vec3::Y, p + Vec3::Y]);
+                    mesh.faces.push((start..start + 4).collect());
+                }
+            }
+            let start = mesh.positions.len() as u32;
+            let p = Vec3::new(i as f32 + 0.3, 0.2, -0.5);
+            mesh.positions
+                .extend([p, p + 2. * Vec3::Y, p + Vec3::Z + 2. * Vec3::Y, p + Vec3::Z]);
+            mesh.faces.push((start..start + 4).collect());
+        }
+        for matrix in [
+            Mat4::IDENTITY,
+            Mat4::from_scale(Vec3::new(-0.8, 1.2, 0.5)),
+            Mat4::from_translation(Vec3::new(4., 1., 2.)) * Mat4::from_rotation_y(0.37),
+        ] {
+            let world = crate::transform_mesh(&mesh, matrix);
+            for tol in [0.000_000_5, 0.000_004] {
+                let expected = brute_contacts(&world, tol);
+                assert!(expected > 0);
+                assert_eq!(Tree::world_contacts(&mesh, matrix, tol).unwrap(), expected);
+                assert_eq!(
+                    Tree::from_mesh(&world).unwrap().self_contacts(tol),
+                    expected
+                );
+            }
+        }
+    }
+
     #[test]
     fn transformed_cylinder_has_no_nonincident_cap_contacts() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mcp/example.yaml");

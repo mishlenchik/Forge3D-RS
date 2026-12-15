@@ -138,9 +138,11 @@ fn check(scene: &Scene, floor: f32) -> Result<Check> {
     result.intersecting_parts.sort();
     result.non_manifold_or_boundary_edges = diagnostic.non_manifold_edges;
     for part in scene.parts.iter().filter(|p| !p.mesh.faces.is_empty()) {
-        let mesh = spatial::part_mesh(scene, &part.id)?;
-        let contact_count =
-            spatial::distance::Tree::from_mesh(&mesh)?.self_contacts(COLLISION_TOLERANCE_M);
+        let contact_count = spatial::distance::Tree::world_contacts(
+            &part.mesh,
+            scene.world_matrix(&part.id)?,
+            COLLISION_TOLERANCE_M,
+        )?;
         if contact_count != 0 {
             result
                 .self_contact_pairs_by_part
