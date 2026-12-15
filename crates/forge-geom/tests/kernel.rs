@@ -519,3 +519,6 @@ fn consecutive_welded_positions_are_rejected_before_twin_lookup() {
         }
     }
 }
+
+#[path = "kernel/audit.rs"]
+mod audit;

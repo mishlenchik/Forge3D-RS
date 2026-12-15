@@ -1,5 +1,6 @@
 use super::*;
 use glam::DVec3;
+pub(crate) mod audit;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 pub(crate) fn area_vector(m: &Mesh, f: &[u32]) -> DVec3 {
@@ -178,7 +179,7 @@ pub fn is_manifold(m: &Mesh) -> bool {
     HalfEdgeMesh::new(m).is_ok()
 }
 pub fn is_watertight(m: &Mesh) -> bool {
-    HalfEdgeMesh::new(m).is_ok_and(|t| t.closed() && signed_volume(&t.mesh).abs() > 0.)
+    audit::watertight(m)
 }
 
 fn corner(t: &HalfEdgeMesh, i: usize, n: DVec3) -> f64 {

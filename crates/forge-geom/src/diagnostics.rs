@@ -3,7 +3,7 @@
 use super::*;
 use forge_core::{Mat4, Scene};
 use glam::DVec3;
-use std::collections::{BTreeMap, HashMap};
+use std::{cell::LazyCell, collections::BTreeMap};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Diagnostics {
@@ -135,6 +135,19 @@ enum Contact {
     Penetration,
 }
 
+trait HasBounds {
+    fn extent(&self) -> Bounds;
+}
+impl HasBounds for Triangle {
+    fn extent(&self) -> Bounds {
+        self.bounds
+    }
+}
+impl HasBounds for Bounds {
+    fn extent(&self) -> Bounds {
+        *self
+    }
+}
 struct Tree {
     bounds: Bounds,
     start: usize,
@@ -142,10 +155,10 @@ struct Tree {
     branch: Option<Box<[Tree; 2]>>,
 }
 impl Tree {
-    fn new(faces: &mut [Triangle], start: usize) -> Self {
+    fn new<T: HasBounds>(faces: &mut [T], start: usize) -> Self {
         let bounds = faces
             .iter()
-            .map(|f| f.bounds)
+            .map(HasBounds::extent)
             .reduce(Bounds::union)
             .unwrap();
         let branch = if faces.len() <= 8 {
@@ -153,7 +166,10 @@ impl Tree {
         } else {
             let k = (bounds.hi - bounds.lo).max_position();
             let mid = faces.len() / 2;
-            let key = |f: &Triangle| f.bounds.lo[k] + f.bounds.hi[k];
+            let key = |f: &T| {
+                let b = f.extent();
+                b.lo[k] + b.hi[k]
+            };
             faces.select_nth_unstable_by(mid, |a, b| key(a).total_cmp(&key(b)));
             let (left, right) = faces.split_at_mut(mid);
             Some(Box::new([
@@ -198,12 +214,12 @@ impl Tree {
 
     /// Query a small incident region, not a Cartesian product of all edges.
     /// A visitor can stop immediately on a separating axis or budget limit.
-    fn visit_near(
+    fn visit_near<T: HasBounds>(
         &self,
         query: Bounds,
-        faces: &[Triangle],
+        faces: &[T],
         tolerance: f64,
-        visit: &mut impl FnMut(&Triangle) -> Option<bool>,
+        visit: &mut impl FnMut(&T) -> Option<bool>,
     ) -> Option<bool> {
         if !self.bounds.near(query, tolerance) {
             return None;
@@ -216,7 +232,7 @@ impl Tree {
             }
         } else {
             for face in &faces[self.start..self.end] {
-                if face.bounds.near(query, tolerance) {
+                if face.extent().near(query, tolerance) {
                     if let Some(done) = visit(face) {
                         return Some(done);
                     }
@@ -268,6 +284,7 @@ struct Body {
     faces: Vec<Triangle>,
     tree: Tree,
     samples: Vec<DVec3>,
+    components: Option<(Vec<Bounds>, Tree)>,
     bad: usize,
 }
 fn root(parent: &mut [usize], mut i: usize) -> usize {
@@ -277,73 +294,114 @@ fn root(parent: &mut [usize], mut i: usize) -> usize {
     }
     i
 }
-impl Body {
-    fn new(m: &Mesh, world: Mat4) -> Result<Self> {
-        topology::check_mesh(m)?;
-        let mut canonical = HashMap::new();
-        let ids: Vec<_> = m
+/// Validate each part independently. The broad phase reuses these world
+/// positions; only an actual OBB candidate needs triangles and an index.
+struct Prepared<'a> {
+    mesh: &'a Mesh,
+    points: Vec<Vec3>,
+    weld: topology::audit::Weld,
+    reverse: bool,
+    bad: usize,
+}
+
+impl<'a> Prepared<'a> {
+    fn new(mesh: &'a Mesh, world: Mat4) -> Result<Self> {
+        topology::check_mesh(mesh)?;
+        let points: Vec<_> = mesh
             .positions
             .iter()
-            .map(|&v| {
-                let key = v.to_array().map(|x| if x == 0. { 0 } else { x.to_bits() });
-                let next = canonical.len();
-                *canonical.entry(key).or_insert(next)
-            })
-            .collect();
-        let mut parent: Vec<_> = (0..canonical.len()).collect();
-        let mut incidents = HashMap::<(usize, usize), (usize, i32)>::new();
-        for f in &m.faces {
-            for (a, b) in edges(f) {
-                let (i, j) = (ids[a as usize], ids[b as usize]);
-                let entry = incidents.entry((i.min(j), i.max(j))).or_default();
-                entry.0 += 1;
-                entry.1 += if i < j { 1 } else { -1 };
-                let u = root(&mut parent, i);
-                parent[u] = root(&mut parent, j);
-            }
-        }
-        let bad = incidents
-            .values()
-            .filter(|&&(n, w)| n != 2 || w != 0)
-            .count();
-        let points: Vec<_> = m
-            .positions
-            .iter()
-            .map(|&p| world.transform_point3(p).as_dvec3())
+            .map(|&p| world.transform_point3(p))
             .collect();
         check(
             points.iter().all(|p| p.is_finite()),
             "non-finite world transform",
         )?;
+        let weld = topology::audit::Weld::new(mesh);
+        let bad = weld.bad_edges(mesh);
+        let prepared = Self {
+            mesh,
+            points,
+            weld,
+            reverse: world.determinant() < 0.,
+            bad,
+        };
+        // An isolated part must still reject a wholly collapsed transform.
+        check(
+            mesh.triangles()
+                .any(|f| prepared.triangle(f).n != DVec3::ZERO),
+            "empty or collapsed world mesh",
+        )?;
+        Ok(prepared)
+    }
+
+    fn triangle(&self, face: [u32; 3]) -> Triangle {
+        Triangle::new(
+            face.map(|i| self.points[i as usize].as_dvec3()),
+            self.reverse,
+        )
+    }
+
+    fn index(self) -> Body {
+        let mut parent: Vec<_> = (0..self.weld.count).collect();
+        let id = |i: u32| self.weld.ids[i as usize] as usize;
+        for face in &self.mesh.faces {
+            for (a, b) in edges(face) {
+                let u = root(&mut parent, id(a));
+                parent[u] = root(&mut parent, id(b));
+            }
+        }
         let mut samples = vec![];
-        let mut visited = vec![false; canonical.len()];
-        let reverse = world.determinant() < 0.;
-        let mut faces = vec![];
-        for f in m.triangles() {
-            let tri = Triangle::new(f.map(|i| points[i as usize]), reverse);
+        let mut visited = vec![usize::MAX; self.weld.count];
+        let mut bounds = Vec::new();
+        let mut faces = Vec::with_capacity(self.mesh.triangle_count());
+        for f in self.mesh.triangles() {
+            let tri = self.triangle(f);
             if tri.n == DVec3::ZERO {
                 continue;
             }
-            let group = root(&mut parent, ids[f[0] as usize]);
-            if !visited[group] {
-                visited[group] = true;
+            let group = root(&mut parent, id(f[0]));
+            let slot = &mut visited[group];
+            if *slot == usize::MAX {
+                *slot = bounds.len();
+                bounds.push(tri.bounds);
                 samples.push(tri.p.iter().sum::<DVec3>() / 3.);
                 samples.push(tri.p[0]);
+            } else {
+                bounds[*slot] = bounds[*slot].union(tri.bounds);
             }
             faces.push(tri);
         }
-        check(!faces.is_empty(), "empty or collapsed world mesh")?;
         let tree = Tree::new(&mut faces, 0);
-        Ok(Self {
+        let components = (self.bad == 0 && bounds.len() > 1).then(|| {
+            let index = Tree::new(&mut bounds, 0);
+            (bounds, index)
+        });
+        Body {
             faces,
             tree,
             samples,
-            bad,
-        })
+            components,
+            bad: self.bad,
+        }
     }
+}
+
+impl Body {
     fn contains(&self, p: DVec3, t: f64) -> bool {
         if self.bad > 0 || !self.tree.bounds.near(Bounds { lo: p, hi: p }, 0.) {
             return false;
+        }
+        // Winding is zero outside every closed component. A city block
+        // can cover empty streets with its overall AABB; avoid summing all
+        // buildings for such probes. Any candidate still uses the original
+        // signed sum over every shell (including reversed cavity walls).
+        if let Some((bounds, tree)) = &self.components {
+            if tree
+                .visit_near(Bounds { lo: p, hi: p }, bounds, t, &mut |_| Some(true))
+                .is_none()
+            {
+                return false;
+            }
         }
         let mut omega = 0.;
         for f in &self.faces {
@@ -473,7 +531,9 @@ fn diagnose(
     intentional: &[[String; 2]],
     validation: bool,
 ) -> Result<Diagnostics> {
+    spatial::valid_tolerance(tolerance)?;
     let mut bodies = BTreeMap::new();
+    let mut entries = Vec::with_capacity(scene.parts.len());
     let mut result = Diagnostics {
         triangles: scene.triangle_count(),
         ..Default::default()
@@ -482,16 +542,25 @@ fn diagnose(
         if p.mesh.positions.is_empty() {
             continue;
         }
-        let body = Body::new(&p.mesh, scene.world_matrix(&p.id)?)?;
-        result.non_manifold_edges += body.bad;
+        let world = scene.world_matrix(&p.id)?;
+        let prepared = Prepared::new(&p.mesh, world)?;
+        result.non_manifold_edges += prepared.bad;
         result.quads += p.mesh.faces.iter().filter(|f| f.len() == 4).count();
+        let points = prepared.points.iter().copied();
+        let obb = Obb::from_world_points(world, points.clone())?;
+        let bounds = forge_core::Aabb::from_points(points)
+            .ok_or_else(|| ForgeError("nonfinite bounds".into()))?;
+        entries.push((p.id.as_str(), bounds, obb));
+        // LazyCell consumes the prepared arrays at first use. Multiple
+        // neighboring parts share a single immutable narrow-phase tree.
+        let body = LazyCell::new(move || prepared.index());
         check(
             bodies.insert(p.id.as_str(), (p, body)).is_none(),
             "duplicate part id",
         )?;
     }
     let mut contacts = Vec::new();
-    result.report = spatial::report_with(scene, tolerance, |a, b, depth| {
+    result.report = spatial::report_with(entries, tolerance, |a, b, depth| {
         let (pa, left) = &bodies[a];
         let (pb, right) = &bodies[b];
         let contact = left.relation(right, tolerance as f64);

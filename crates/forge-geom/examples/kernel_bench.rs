@@ -6,7 +6,7 @@ use forge_core::{
     SceneBodyKind, Skeleton, Transform, Vec3,
 };
 use forge_geom::{
-    evaluate_fcurve, preflight_scene_motion, primitive, simulate_scene_bodies,
+    diagnostics, evaluate_fcurve, preflight_scene_motion, primitive, simulate_scene_bodies,
     simulate_scene_motion, solve_ik_chains, GeoNode, GeoNodeGraph, Primitive,
 };
 use std::{hint::black_box, time::Instant};
@@ -166,7 +166,78 @@ fn rig() -> (Skeleton, [IkChain; 2]) {
     (s, [request("x"), request("y")])
 }
 
+/// Geometric QA only: no parser, renderer, MCP or viewport startup.
+fn audit() -> forge_core::Result<()> {
+    let sphere = primitive(&Primitive::UvSphere {
+        radius: 1.,
+        segments: 96,
+        rings: 48,
+    })?;
+    let mut scene = Scene {
+        parts: vec![Part {
+            id: "object".into(),
+            transform: Transform {
+                translation: Vec3::Y,
+                ..Default::default()
+            },
+            mesh: sphere,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let run = |case: &str, scene: &Scene, expected: usize| -> forge_core::Result<()> {
+        let report = diagnostics(scene, 1e-6)?;
+        assert_eq!(report.triangles, expected);
+        assert_eq!(report.non_manifold_edges, 0);
+        assert_eq!(report.intersections, 0);
+        let mut times = Vec::new();
+        for _ in 0..9 {
+            let start = Instant::now();
+            let actual = diagnostics(black_box(scene), 1e-6)?;
+            times.push(start.elapsed());
+            assert_eq!(report, actual);
+        }
+        times.sort_unstable();
+        println!("audit {case} triangles={expected} median={:?}", times[4]);
+        Ok(())
+    };
+    run("sphere", &scene, 9024)?;
+
+    // Interleaved grids share an OBB but no building occupies a street.
+    let grid = GeoNodeGraph {
+        nodes: vec![
+            GeoNode::Primitive {
+                primitive: Primitive::Box { size: Vec3::ONE },
+            },
+            GeoNode::City {
+                input: 0,
+                grid: [32, 32],
+                spacing: [4., 4.],
+                floors: [1, 1],
+                seed: 0,
+            },
+        ],
+        output: 1,
+    }
+    .evaluate()?;
+    scene.parts.clear();
+    for (id, x) in [("even", 0.), ("odd", 2.)] {
+        scene.parts.push(Part {
+            id: id.into(),
+            mesh: grid.clone(),
+            transform: Transform {
+                translation: Vec3::X * x,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    }
+    assert_eq!(diagnostics(&scene, 1e-6)?.floating_parts, 2);
+    run("empty-streets", &scene, 24_576)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    audit()?;
     let graph = city();
     let json = serde_json::to_string(&graph)?;
     let start = Instant::now();

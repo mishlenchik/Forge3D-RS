@@ -42,7 +42,13 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
   without hiding sibling collisions. Shallow classification needs a separating
   translation below 5 mm, not just two nearby vertices: BVH support tests
   include skew edge pairs. On inconclusive dense edge sets keep the warning.
-  `diagnostics` remains the strict physical audit.
+  `diagnostics` remains the strict physical audit. Validate positions,
+  topology and transforms even for isolated geometry, but create a triangle
+  BVH only for parts reaching the narrow phase. A point outside all closed
+  component bounds has zero winding; otherwise keep the signed sum over
+  every shell so reversed cavity walls cancel. The read-only watertight
+  check requires a single fan per welded vertex, opposite edge pairs and
+  nonzero signed volume, not just an even number of incident faces.
 - `GeoNodeGraph` is a producer-first list of up to 256 nodes and a zero-based
   output index. Every reference points backward. Primitive, modifier, boolean,
   transform, join, spline sweep and loft can feed a recursive transform rule,
