@@ -5,10 +5,8 @@ use super::{
     add_report, rotation_to_engine, to_engine, BodyReport, Budget, Drive, SimulationReport,
 };
 use crate::{check, topology, HalfEdgeMesh, MeshCollider};
-use forge_core::{
-    Mat4, Mesh, Part, PhysicsSimConfig, Result, RigidContactConfig, SceneBody, Transform,
-};
-use glam::{DMat3, DQuat, DVec3};
+use forge_core::{Mesh, Part, PhysicsSimConfig, Result, RigidContactConfig, SceneBody, Transform};
+use glam::{DMat3, DMat4, DQuat, DVec3};
 
 mod gauss;
 mod sweep;
@@ -96,7 +94,13 @@ struct Contact {
 }
 
 impl Rigid {
-    pub fn new(slot: usize, spec: &SceneBody, top: &HalfEdgeMesh, driver: Drive) -> Result<Self> {
+    pub fn new(
+        slot: usize,
+        spec: &SceneBody,
+        top: &HalfEdgeMesh,
+        driver: Drive,
+        position: DVec3,
+    ) -> Result<Self> {
         let mesh = &top.mesh;
         check(
             top.closed()
@@ -152,6 +156,7 @@ impl Rigid {
                 (b - a).cross(c - a).normalize_or_zero().dot(a)
             })
             .fold(radius, f64::min);
+        let origin = origin + position;
         let pose = Pose {
             center: origin,
             rotation: DQuat::IDENTITY,
@@ -613,7 +618,13 @@ impl Rigid {
         )
     }
 
-    pub fn publish(&self, part: &mut Part, parent: Mat4, spec: &SceneBody) -> Result<BodyReport> {
+    pub fn publish(
+        &self,
+        part: &mut Part,
+        parent: DMat4,
+        spec: &SceneBody,
+        frame: super::SolverFrame,
+    ) -> Result<BodyReport> {
         let q = rotation_to_engine(self.pose.rotation);
         let origin = to_engine(self.origin);
         let center = to_engine(self.pose.center);
@@ -622,11 +633,13 @@ impl Rigid {
         // Preserve the original TRS (including reflected scales) when the
         // motion is translational. For a rotating child verify that its local
         // matrix still has a TRS representation rather than silently shearing.
-        if q == forge_core::Quat::IDENTITY {
-            part.transform.translation += inv.transform_vector3(center - origin);
+        if q == DQuat::IDENTITY {
+            part.transform.translation = (part.transform.translation.as_dvec3()
+                + inv.transform_vector3(center - origin))
+            .as_vec3();
         } else {
-            let delta = Mat4::from_rotation_translation(q, center - q * origin);
-            let local = inv * delta * parent * current.matrix();
+            let delta = DMat4::from_rotation_translation(q, center - q * origin);
+            let local = (inv * delta * parent * current.matrix().as_dmat4()).as_mat4();
             let (scale, rotation, translation) = local.to_scale_rotation_translation();
             let next = Transform {
                 translation,
@@ -641,7 +654,7 @@ impl Rigid {
             )?;
             part.transform = next;
         }
-        let mut report = add_report(spec, self.pose.center, self.velocity)?;
+        let mut report = add_report(spec, frame.absolute(self.pose.center), self.velocity)?;
         report.angular_velocity_rad_s = self.omega.as_vec3();
         check(
             report.angular_velocity_rad_s.is_finite(),

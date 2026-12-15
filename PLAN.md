@@ -155,6 +155,12 @@ Forge3D-RS is an independent Rust implementation. [sculta](https://github.com/wr
 - `simulate_scene_motion` stages 1–64 selected bodies for 1–4,096 steps within
   a shared work budget. Part vertices, transforms and animation channels use
   engine Y-up; gravity, initial velocity and reported motion use authored Z-up.
+  Rest shapes exclude world translation. The solver uses a shared horizontal
+  origin from the first canonical body; floor heights and report centers stay
+  absolute. Parent composition and publication use double precision before
+  converting back to f32 local transforms and mesh samples. For fine details
+  far from zero, author positions relative to a nearby parent; the wire
+  format cannot encode submillimetre changes to a distant absolute f32.
   Mass is per body. Rigid parts need closed convex shells. Fast translating
   pairs use swept SAT in impact order; other pairs use discrete SAT with
   bottom-up support for stationary vertical loads. Increase substeps for

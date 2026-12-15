@@ -1,0 +1,134 @@
+use super::{
+    block, drive, preflight_scene_motion_detailed, scene, settings, simulate_scene_motion_detailed,
+    AnimationCurveChannel, Axis3, Part, Quat, SceneBody, SceneBodyKind, Transform, Vec3,
+};
+
+fn frame(x: f32) -> Part {
+    Part {
+        id: "origin".into(),
+        transform: Transform {
+            translation: Vec3::new(x, 0., -x),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+#[test]
+fn small_rotated_bodies_keep_a_tenth_millimetre_translation_at_eight_kilometres() {
+    let mut cfg = settings();
+    cfg.gravity_m_s2 = Vec3::ZERO;
+    cfg.substeps = 1;
+    cfg.iterations = 2;
+    cfg.spring.thickness_m = 0.;
+    cfg.spring.damping_ns_m = 0.;
+    let expected = Vec3::X * 0.0001;
+    for kind in [
+        SceneBodyKind::Rigid,
+        SceneBodyKind::Cloth,
+        SceneBodyKind::SoftBody,
+    ] {
+        for side in [0.001, 0.01, 0.1] {
+            let mut p = block("part", Vec3::Y, Vec3::splat(side));
+            p.transform.rotation = Quat::from_rotation_x(0.13)
+                * Quat::from_rotation_y(0.14)
+                * Quat::from_rotation_z(0.16);
+            p.parent = Some("origin".into());
+            let body = SceneBody {
+                kind,
+                velocity_m_s: Vec3::X * 0.001,
+                ..SceneBody::rigid("part")
+            };
+            let mut s = scene(vec![p.clone(), frame(8192.)]);
+            let saved = s.clone();
+            let bodies = [body];
+            let estimate =
+                preflight_scene_motion_detailed(&s, &bodies, 6, &cfg, None, &[]).unwrap();
+            assert_eq!(estimate.welded_vertices, 8);
+            assert_eq!(s, saved);
+            let report =
+                simulate_scene_motion_detailed(&mut s, &bodies, 6, &cfg, None, &[]).unwrap();
+            assert!(report.bodies[0]
+                .center_m
+                .abs_diff_eq(Vec3::new(8192., 8192., 1.), 1e-6));
+            assert_eq!(report.floor_contacts, 0);
+            assert_eq!(s.parts[1], saved.parts[1]);
+            let next = &s.parts[0];
+            for (&a, &b) in p.mesh.positions.iter().zip(&next.mesh.positions) {
+                let before = p.transform.matrix().transform_point3(a);
+                let after = next.transform.matrix().transform_point3(b);
+                assert!(
+                    (after - before).abs_diff_eq(expected, 1e-6),
+                    "{kind:?} {side} {before} {after}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn floor_correction_and_proxy_motion_do_not_depend_on_horizontal_coordinates() {
+    let mut cfg = settings();
+    cfg.contact.floor_z_m = 0.2;
+    for proxy in [None, Some("platform")] {
+        let at = |x| {
+            let mut p = block("part", Vec3::Y * 1.293, Vec3::splat(0.5));
+            p.parent = Some("origin".into());
+            let mut platform = block("platform", Vec3::Y * 0.4, Vec3::new(3., 0.2, 3.));
+            platform.parent = Some("origin".into());
+            let mut s = scene(vec![p, platform, frame(x)]);
+            let result = simulate_scene_motion_detailed(
+                &mut s,
+                &[SceneBody::rigid("part")],
+                64,
+                &cfg,
+                proxy,
+                &[],
+            )
+            .unwrap();
+            assert_eq!(result.floor_contacts > 0, proxy.is_none());
+            assert_eq!(result.proxy_contacts > 0, proxy.is_some());
+            let min = s.part_world_bounds("part").unwrap().unwrap().min.y;
+            assert_eq!(min, result.minimum_z_m);
+            assert!(min >= cfg.contact.floor_z_m);
+            (
+                s.parts[0].transform,
+                min,
+                result.floor_contacts,
+                result.proxy_contacts,
+            )
+        };
+        let reference = at(0.);
+        assert_eq!(at(8192.), reference);
+        assert_eq!(at(-8192.), reference);
+    }
+}
+
+#[test]
+fn a_curve_rotation_about_the_body_does_not_orbit_a_distant_parent() {
+    let cfg = settings();
+    let at = |x| {
+        let mut p = block("part", Vec3::new(0.17, 1.6, 0.15), Vec3::splat(0.01));
+        p.parent = Some("origin".into());
+        p.transform.rotation = Quat::from_rotation_x(0.2);
+        let before = p.transform;
+        let mut s = scene(vec![frame(x), p]);
+        let mut binding = drive("part", Axis3::Y, 0.03);
+        binding.channel = AnimationCurveChannel::Rotation { axis: Axis3::Y };
+        binding.curve.keys[1].time_s = cfg.timestep_s;
+        simulate_scene_motion_detailed(
+            &mut s,
+            &[SceneBody::rigid("part")],
+            1,
+            &cfg,
+            None,
+            &[binding],
+        )
+        .unwrap();
+        let after = s.parts[1].transform;
+        assert_eq!(after.translation, before.translation);
+        assert_ne!(after.rotation, before.rotation);
+        after
+    };
+    assert_eq!(at(0.), at(8192.));
+}

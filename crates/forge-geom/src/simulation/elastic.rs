@@ -5,8 +5,8 @@ pub(super) mod surface;
 use super::rigid::Rigid;
 use super::{add_report, to_engine, BodyReport, Budget, Drive, SimulationReport};
 use crate::{check, pair, topology, HalfEdgeMesh, MeshCollider};
-use forge_core::{ForgeError, Mat4, Part, PhysicsSimConfig, Result, SceneBody, SceneBodyKind};
-use glam::{DQuat, DVec3};
+use forge_core::{ForgeError, Part, PhysicsSimConfig, Result, SceneBody, SceneBodyKind};
+use glam::{DMat4, DQuat, DVec3};
 use std::collections::{BTreeMap, HashMap};
 
 struct Link {
@@ -190,8 +190,9 @@ impl Elastic {
         top: HalfEdgeMesh,
         driver: Drive,
         cfg: &PhysicsSimConfig,
+        position: DVec3,
     ) -> Result<Self> {
-        let points: Vec<_> = top.mesh.positions.iter().map(|p| p.as_dvec3()).collect();
+        let mut points: Vec<_> = top.mesh.positions.iter().map(|p| p.as_dvec3()).collect();
         let n = points.len();
         check(
             !driver.active() || !spec.pinned_vertices.is_empty(),
@@ -224,6 +225,9 @@ impl Elastic {
         } else {
             vec![]
         };
+        for p in &mut points {
+            *p += position;
+        }
         Ok(Self {
             slot,
             driver,
@@ -430,11 +434,19 @@ impl Elastic {
         Ok(())
     }
 
-    pub fn publish(&self, part: &mut Part, parent: Mat4, spec: &SceneBody) -> Result<BodyReport> {
-        let inverse = (parent * part.transform.matrix()).inverse();
+    pub fn publish(
+        &self,
+        part: &mut Part,
+        parent: DMat4,
+        spec: &SceneBody,
+        frame: super::SolverFrame,
+    ) -> Result<BodyReport> {
+        let inverse = (parent * part.transform.matrix().as_dmat4()).inverse();
         let mesh = &mut part.mesh;
         for (dst, &i) in mesh.positions.iter_mut().zip(&self.source) {
-            *dst = inverse.transform_point3(to_engine(self.points[i as usize]));
+            *dst = inverse
+                .transform_point3(to_engine(self.points[i as usize]))
+                .as_vec3();
         }
         topology::check_mesh(mesh)?;
         if !mesh.normals.is_empty() {
@@ -457,7 +469,7 @@ impl Elastic {
         let n = self.points.len() as f64;
         let mut report = add_report(
             spec,
-            self.points.iter().sum::<DVec3>() / n,
+            frame.absolute(self.points.iter().sum::<DVec3>() / n),
             self.velocity.iter().sum::<DVec3>() / n,
         )?;
         report.max_strain = self

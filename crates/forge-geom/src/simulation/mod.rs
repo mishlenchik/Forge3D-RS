@@ -11,9 +11,9 @@ use elastic::{surface::SurfaceContacts, Elastic};
 pub use estimate::{preflight_scene_motion, preflight_scene_motion_detailed, SimulationEstimate};
 use forge_core::{
     AnimationCurveBinding, FloorContactConstraint as Frame, ForgeError, Mat4, Mesh, Part,
-    PhysicsSimConfig, Quat, Result, Scene, SceneBody, SceneBodyKind, Vec3,
+    PhysicsSimConfig, Result, Scene, SceneBody, SceneBodyKind, Vec3,
 };
-use glam::{DQuat, DVec3};
+use glam::{DMat4, DQuat, DVec3};
 use rigid::Rigid;
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -64,12 +64,43 @@ fn add_report(spec: &SceneBody, center: DVec3, velocity: DVec3) -> Result<BodyRe
     })
 }
 
-fn to_engine(p: DVec3) -> Vec3 {
-    Frame::authored_to_engine(p.as_vec3())
+fn to_engine(p: DVec3) -> DVec3 {
+    DVec3::new(p.x, p.z, -p.y)
+}
+fn to_authored(p: DVec3) -> DVec3 {
+    DVec3::new(p.x, -p.z, p.y)
+}
+fn rotation_to_engine(q: DQuat) -> DQuat {
+    DQuat::from_xyzw(q.x, q.z, -q.y, q.w).normalize()
 }
 
-fn rotation_to_engine(q: DQuat) -> Quat {
-    Quat::from_xyzw(q.x as f32, q.z as f32, -q.y as f32, q.w as f32).normalize()
+#[derive(Clone, Copy)]
+struct Placement {
+    world: DMat4,
+    parent: DMat4,
+}
+
+/// Shared horizontal origin of the solver. Heights retain their absolute
+/// floor datum; positions in reports are always absolute authored Z-up.
+#[derive(Clone, Copy)]
+struct SolverFrame {
+    origin: DVec3,
+}
+
+impl SolverFrame {
+    fn new(first: Placement) -> Self {
+        let p = first.world.w_axis.truncate();
+        Self {
+            origin: DVec3::new(p.x, 0., p.z),
+        }
+    }
+    fn relative(self, mut world: DMat4) -> DMat4 {
+        world.w_axis -= self.origin.extend(0.);
+        world
+    }
+    fn absolute(self, center: DVec3) -> DVec3 {
+        center + to_authored(self.origin)
+    }
 }
 
 struct Budget {
@@ -132,19 +163,14 @@ impl Drive {
 
 /// Bake only the solver's private proxy. Reverse mirrored faces about their
 /// original fan root, so the collision side stays consistent with the source.
-fn world_mesh(scene: &Scene, part: &Part) -> Result<Mesh> {
+fn world_mesh(part: &Part, world: DMat4) -> Result<Mesh> {
     topology::check_mesh(&part.mesh)?;
-    let world = scene.world_matrix(&part.id)?;
-    check(
-        world.is_finite() && world.inverse().is_finite(),
-        "singular simulation transform",
-    )?;
     let mut mesh = Mesh {
         positions: part
             .mesh
             .positions
             .iter()
-            .map(|&p| world.transform_point3(p))
+            .map(|&p| world.transform_point3(p.as_dvec3()).as_vec3())
             .collect(),
         faces: part.mesh.faces.clone(),
         ..Default::default()
@@ -157,10 +183,15 @@ fn world_mesh(scene: &Scene, part: &Part) -> Result<Mesh> {
     Ok(mesh)
 }
 
-fn check_hierarchy(scene: &Scene, part: &Part, selected: &BTreeSet<&str>) -> Result<()> {
-    let world = scene.world_matrix(&part.id)?;
+fn check_hierarchy<'a>(
+    scene: &'a Scene,
+    part: &'a Part,
+    selected: &BTreeSet<&str>,
+    worlds: &mut crate::spatial::Worlds<'a>,
+) -> Result<Placement> {
+    let world = worlds.matrix(&part.id)?;
     check(
-        world.is_finite() && world.inverse().is_finite(),
+        world.as_mat4().inverse().is_finite(),
         "singular simulation transform",
     )?;
     let mut parent = part.parent.as_deref();
@@ -171,7 +202,13 @@ fn check_hierarchy(scene: &Scene, part: &Part, selected: &BTreeSet<&str>) -> Res
         )?;
         parent = scene.part(id).and_then(|p| p.parent.as_deref());
     }
-    Ok(())
+    let parent = part
+        .parent
+        .as_deref()
+        .map(|id| worlds.matrix(id))
+        .transpose()?
+        .unwrap_or(DMat4::IDENTITY);
+    Ok(Placement { world, parent })
 }
 
 fn measure_floor(part: &mut Part, parent: Mat4, floor: f32, report: &mut BodyReport) -> Result<()> {
@@ -180,16 +217,22 @@ fn measure_floor(part: &mut Part, parent: Mat4, floor: f32, report: &mut BodyRep
     for _ in 0..3 {
         let world = parent * part.transform.matrix();
         let mut min = f32::INFINITY;
+        // Only the height row contributes to roundoff in the floor
+        // measurement. A far horizontal origin must not lift the body.
+        let row = Vec3::new(world.x_axis.y, world.y_axis.y, world.z_axis.y).abs();
+        let mut scale = 1.;
         for &x in &part.mesh.positions {
             let p = world.transform_point3(x);
             check(p.is_finite(), "non-finite simulated vertex")?;
-            min = min.min(p.y);
+            if p.y < min {
+                min = p.y;
+                scale = (world.w_axis.y.abs() + row.dot(x.abs())).max(1.);
+            }
         }
         if min >= floor {
             report.minimum_z_m = min;
             return Ok(());
         }
-        let scale = world.w_axis.truncate().abs().max_element().max(1.);
         let tolerance = scale * f32::EPSILON * 8.;
         check(floor - min <= tolerance, "simulated surface crossed floor")?;
         let offset = (floor - min) + scale * f32::EPSILON;
@@ -262,8 +305,8 @@ pub fn simulate_scene_motion_detailed(
     let substeps = plan.estimate.substeps;
     let proxy = plan
         .collider
-        .map(|i| {
-            world_mesh(scene, &scene.parts[i])
+        .map(|(i, placement)| {
+            world_mesh(&scene.parts[i], plan.frame.relative(placement.world))
                 .and_then(|mesh| MeshCollider::from_engine_mesh(&mesh))
         })
         .transpose()
@@ -302,6 +345,8 @@ pub fn simulate_scene_motion_detailed(
     }
     let estimate::Plan {
         ordered,
+        placements,
+        frame,
         rigid,
         elastic,
         ..
@@ -312,22 +357,22 @@ pub fn simulate_scene_motion_detailed(
         let index = selected.part;
         let stage = || -> Result<(Part, BodyReport)> {
             let mut part = scene.parts[index].clone();
-            let parent = part
-                .parent
-                .as_deref()
-                .map(|id| scene.world_matrix(id))
-                .transpose()?
-                .unwrap_or(Mat4::IDENTITY);
+            let parent = frame.relative(placements[i].parent);
             let mut result = if let Some(body) = rigid.iter().find(|body| body.slot == i) {
-                body.publish(&mut part, parent, spec)?
+                body.publish(&mut part, parent, spec, frame)?
             } else {
                 let body = elastic
                     .iter()
                     .find(|body| body.slot == i)
                     .ok_or_else(|| ForgeError("missing simulation body".into()))?;
-                body.publish(&mut part, parent, spec)?
+                body.publish(&mut part, parent, spec, frame)?
             };
-            measure_floor(&mut part, parent, config.contact.floor_z_m, &mut result)?;
+            measure_floor(
+                &mut part,
+                placements[i].parent.as_mat4(),
+                config.contact.floor_z_m,
+                &mut result,
+            )?;
             Ok((part, result))
         };
         let (part, result) = stage().map_err(|e| {

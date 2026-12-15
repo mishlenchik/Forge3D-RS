@@ -207,7 +207,14 @@ mod dense_tests {
             })
             .collect();
         (
-            Rigid::new(0, &SceneBody::rigid("test"), &top, Default::default()).unwrap(),
+            Rigid::new(
+                0,
+                &SceneBody::rigid("test"),
+                &top,
+                Default::default(),
+                DVec3::ZERO,
+            )
+            .unwrap(),
             edges,
         )
     }

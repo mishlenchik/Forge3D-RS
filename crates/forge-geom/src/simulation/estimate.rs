@@ -1,7 +1,10 @@
 //! Stage a complete request before constructing the static collision BVH or
 //! stepping time. Preflight and execution deliberately share validation, body
 //! preparation and accounting so their acceptance criteria cannot drift.
-use super::{check_hierarchy, world_mesh, Budget, Drive, Elastic, Frame, HalfEdgeMesh, Rigid};
+use super::{
+    check_hierarchy, to_authored, world_mesh, Budget, Drive, Elastic, Frame, HalfEdgeMesh,
+    Placement, Rigid, SolverFrame,
+};
 use crate::{preflight::Forecast, topology, CurveSampler, KernelDiagnostic};
 use forge_core::{
     AnimationCurveBinding, AnimationCurveChannel, KernelSuggestion, PhysicsSimConfig, Result,
@@ -80,7 +83,9 @@ pub(super) struct Plan<'a> {
     pub curves: Vec<CurveSampler<'a>>,
     pub estimate: SimulationEstimate,
     pub ordered: Vec<Selection>,
-    pub collider: Option<usize>,
+    pub placements: Vec<Placement>,
+    pub frame: SolverFrame,
+    pub collider: Option<(usize, Placement)>,
     pub rigid: Vec<Rigid>,
     pub elastic: Vec<Elastic>,
     pub budget: Budget,
@@ -285,9 +290,10 @@ pub(super) fn prepare<'a>(
         });
     }
     ordered.sort_unstable_by_key(|s| &bodies[s.spec].part);
-    let hierarchy =
+    let mut worlds = crate::spatial::Worlds::new(scene);
+    let mut hierarchy =
         |i: usize, path: &str| {
-            check_hierarchy(scene, &scene.parts[i], &selected).map_err(|e| {
+            check_hierarchy(scene, &scene.parts[i], &selected, &mut worlds).map_err(|e| {
                 KernelDiagnostic::new("simulation.hierarchy",path,e.0,
             "use a valid parent chain; do not simulate a parent and its descendant together")
             })
@@ -302,8 +308,7 @@ pub(super) fn prepare<'a>(
             ));
         }
         let i = find(id, "/collider")?;
-        hierarchy(i, "/collider")?;
-        Some(i)
+        Some((i, hierarchy(i, "/collider")?))
     } else {
         None
     };
@@ -346,6 +351,7 @@ pub(super) fn prepare<'a>(
     };
     let mut per_pass = (bodies.len() * bodies.len()) as u64;
     let mut surfaces = 0;
+    let mut placements = Vec::with_capacity(ordered.len());
     let contact = config.spring.thickness_m > 0.;
     for &Selection { spec: i, part: j } in &ordered {
         let spec = &bodies[i];
@@ -384,7 +390,7 @@ pub(super) fn prepare<'a>(
             "/bodies",
             "simplify or select fewer bodies",
         )?;
-        hierarchy(j, &path)?;
+        placements.push(hierarchy(j, &path)?);
         match spec.kind {
             SceneBodyKind::Rigid => {
                 limit(
@@ -417,13 +423,20 @@ pub(super) fn prepare<'a>(
     let base = per_step(per_pass, 0);
     check_work(base, steps)?;
 
+    let frame = SolverFrame::new(placements[0]);
     let mut rigid = vec![];
     let mut elastic = vec![];
     let mut particle_count = 0u64;
     for (slot, &Selection { spec: i, part: j }) in ordered.iter().enumerate() {
         let spec = &bodies[i];
         let path = format!("/bodies/{i}/part");
-        let mut mesh = world_mesh(scene, &scene.parts[j]).map_err(|e| {
+        // Do not bake a world translation into f32 proxy vertices.
+        // A rotated 1 mm box at kilometre offsets would no longer be
+        // planar, and distinct UV-seam positions could collapse together.
+        let mut basis = frame.relative(placements[slot].world);
+        let position = to_authored(basis.w_axis.truncate());
+        basis.w_axis = glam::DVec4::W;
+        let mut mesh = world_mesh(&scene.parts[j], basis).map_err(|e| {
             KernelDiagnostic::new(
                 "simulation.mesh",
                 &path,
@@ -453,7 +466,7 @@ pub(super) fn prepare<'a>(
                 &path,
                 "supply a simpler convex proxy",
             )?;
-            let body = Rigid::new(slot, spec, &top, driver).map_err(|e| {
+            let body = Rigid::new(slot, spec, &top, driver, position).map_err(|e| {
                 KernelDiagnostic::new(
                     "simulation.rigid_shape",
                     &path,
@@ -478,7 +491,7 @@ pub(super) fn prepare<'a>(
                 ));
             }
             estimate.pinned_particles += pins;
-            let body = Elastic::new(slot, spec, top, driver, config).map_err(|e| {
+            let body = Elastic::new(slot, spec, top, driver, config, position).map_err(|e| {
                 KernelDiagnostic::new(
                     "simulation.deformable_shape",
                     &path,
@@ -506,7 +519,7 @@ pub(super) fn prepare<'a>(
     let minimum = per_step(per_pass, fixed_sweep + root_queries + pair_visits);
     estimate.minimum_work_units = minimum * u64::from(steps);
     estimate.max_steps_before_contacts = check_work(minimum, steps)?;
-    if let Some(j) = collider {
+    if let Some((j, _)) = collider {
         let proxy = &scene.parts[j];
         topology::check_mesh(&proxy.mesh).map_err(|e| {
             KernelDiagnostic::new(
@@ -524,6 +537,8 @@ pub(super) fn prepare<'a>(
         curves,
         estimate,
         ordered,
+        placements,
+        frame,
         collider,
         rigid,
         elastic,

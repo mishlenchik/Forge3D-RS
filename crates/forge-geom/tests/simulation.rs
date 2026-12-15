@@ -908,3 +908,6 @@ mod strips;
 
 #[path = "simulation/hinge.rs"]
 mod hinge;
+
+#[path = "simulation/precision.rs"]
+mod precision;
